@@ -1,6 +1,7 @@
 server:
-  # 默认只监听回环地址，由同机 Nginx 的唯一对外端口代理；
-  # 如果 Nginx 在其他机器上，设置 SERVER_ADDRESS=0.0.0.0 并用防火墙限制来源
+  # 默认监听所有网卡，便于局域网内的浏览器/手机直接体验或由同机 Nginx 代理；
+  # 生产环境建议设置 SERVER_ADDRESS=127.0.0.1 只由同机 Nginx 的唯一对外端口转发；
+  # 如果 Nginx 在其他机器上，保持 0.0.0.0 并用防火墙限制来源
   address: ${SERVER_ADDRESS:0.0.0.0}
   port: 22222
   # 解析 X-Forwarded-For / Proto / Host / Prefix，代理后 RemoteAddr、生成的 URL 才正确

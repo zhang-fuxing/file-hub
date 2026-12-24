@@ -10,13 +10,153 @@
 - 同步流式输出（JDK 21 虚拟线程）+ 可选单连接限速
 - 管理页面 `/admin/`：共享目录切换、面包屑浏览、新建文件夹、删除文件/空目录、文件直接下载（支持 Range）；大目录支持分页加载、虚拟滚动、搜索（当前目录 / 当前目录及子目录 / 所有共享目录及子目录）和排序（名称 / 大小 / 修改时间，升降序）
 - 分片断点上传：原始请求体分片 PUT，不经过 multipart，支持乱序/重复分片、暂停、续传、失败重试、同名覆盖；单个文件上限默认 1TB（几百 GB 场景按需调整）
+- 安卓客户端（`android-client/`）：Kotlin + Jetpack Compose + Material 3 原生客户端，支持共享目录浏览、文件搜索/排序/下拉刷新、分片断点上传与下载、图片查看/幻灯片播放、视频流式播放、动态共享目录管理、外观与自定义背景等
 
 > **安全提示**：按当前需求，管理页面与 `/api/admin/**` 管理接口**未启用用户认证**，仅适合内网/受信任环境或由上层网关限制访问来源；生产环境暴露到公网前请增加认证与访问控制。原下载登记接口 `/api/download-links` 的 `X-API-Key` 鉴权保持不变。
 
-## 环境要求
+## 快速体验
 
-- JDK 21+（`spring.threads.virtual.enabled=true` 需要 JDK 21 及以上，推荐 24+）
-- Maven 3.9+
+想最快跑起来可以先不接 Redis，也不改前端：仓库已提交构建好的 Vue 管理页静态资源，只需 JDK 21+ 和 Maven 3.9+（或使用项目内的 `mvnw`/`mvnw.cmd`），数据库先用内置 SQLite 或 H2。
+
+### 1. 启动后端
+
+Windows PowerShell：
+
+```powershell
+$env:DOWNLOAD_STORE_TYPE = "sqlite"              # 可选 sqlite / h2 / redis，默认 redis
+$env:DOWNLOAD_SQLITE_PATH = "./data/download.db"
+$env:DOWNLOAD_ROOTS_MISSING_POLICY = "create"    # 共享目录不存在时自动创建；默认 fail 会阻止启动
+mvn spring-boot:run
+```
+
+Linux / macOS：
+
+```bash
+export DOWNLOAD_STORE_TYPE=sqlite
+export DOWNLOAD_SQLITE_PATH=./data/download.db
+export DOWNLOAD_ROOTS_MISSING_POLICY=create
+./mvnw spring-boot:run
+```
+
+- 服务默认端口 `22222`，`application.yml` 中 `server.address` 默认 `0.0.0.0`（监听所有网卡），同一局域网的手机可以直接访问；生产环境建议按“单端口反向代理部署”设置 `SERVER_ADDRESS=127.0.0.1` 并由 Nginx 暴露唯一对外端口。
+- 如使用默认的 `redis` 存储，请先启动 Redis 并设置 `REDIS_HOST` / `REDIS_PORT`，有密码时设置 `SPRING_DATA_REDIS_PASSWORD`；也可把 `DOWNLOAD_STORE_TYPE` 改为 `h2`。
+- 需要页面动态增删改共享目录时，启动前设置 `DOWNLOAD_DYNAMIC_ROOTS_ENABLED=true`（默认关闭）。
+- 默认共享目录为 `local` → `./data/files`；`DOWNLOAD_ROOT_PATH` 可覆盖该路径。
+
+### 2. 打开管理页面
+
+浏览器访问 <http://127.0.0.1:22222/admin/>（手机访问把 `127.0.0.1` 换成电脑局域网 IP，并允许系统防火墙入站 `22222` 端口）：
+
+- 上传文件/文件夹、新建目录、删除文件/空目录、直接下载文件（支持 Range）；
+- 大目录分页加载、虚拟滚动、搜索和排序；上传队列支持暂停、继续、断点恢复；
+- 动态共享目录管理：确认启动时已设置 `DOWNLOAD_DYNAMIC_ROOTS_ENABLED=true`。
+
+### 3. 体验短链下载（可选）
+
+先在管理页向 `local` 共享目录上传一个文件（例如 `demo.txt`），然后调用登记接口生成短链：
+
+```bash
+curl -X POST http://127.0.0.1:22222/api/download-links \
+  -H "Content-Type: application/json" \
+  -H "X-API-Key: change-me" \
+  -d '{"root":"local","path":"demo.txt","ttlSeconds":3600}'
+```
+
+返回 JSON 中的 `url` 即完整下载短链（本地直连如 `http://127.0.0.1:22222/d/{code}`），`/d/{code}` 支持 `Range` 断点续传。Windows PowerShell 中请把 `curl` 换成 `curl.exe`。`X-API-Key` 对应 `download.api-token`，默认 `change-me`，非体验环境请修改。
+
+### 4. 体验安卓客户端
+
+1. 准备一台 Android 10（API 29）及以上的手机，与后端服务处于同一局域网；
+2. 安装 APK：如果已有构建产物，可直接安装共享目录中的 `data/files/download-client-v1.4.0-debug.apk`（该文件属于构建产物，不纳入 Git；其他机器从源码构建的方法见下文）；
+3. 首次启动填写服务器地址：直连后端填 `http://<电脑局域网IP>:22222`；如果经过单端口路径前缀代理填 `http://<域名或IP>:<端口>/download`；
+4. 点击“测试连接”，通过后保存即可浏览共享目录、上传/下载文件、查看图片和播放视频。
+
+## 开发环境要求
+
+| 模块 | 环境 | 要求/说明 |
+|---|---|---|
+| 后端 | JDK | 21+（虚拟线程与 `jpackage` 必需；已用 JDK 21 验证） |
+| 后端 | Maven | 3.9+（也可使用项目内 Maven Wrapper：Windows 用 `mvnw.cmd`，Linux/macOS 用 `./mvnw`） |
+| 后端（可选） | Redis | 默认 `download.store.type=redis` 时需要；快速体验可切换 SQLite/H2。有密码时用 `SPRING_DATA_REDIS_PASSWORD`，可选 `SPRING_DATA_REDIS_DATABASE` |
+| 管理页前端（可选） | Node.js + npm | 仅修改 `frontend/` 源码时需要：Node.js 20 LTS+、npm 9+（已用 Node v22 / npm 10 验证）；只运行后端不需要 Node.js |
+| Android 客户端 | JDK | 17+（Android Gradle Plugin 8.7.3 要求；建议使用 JDK 17） |
+| Android 客户端 | Android SDK | 需安装 `platform-tools`、`platforms;android-35`、`build-tools;35.0.0`；`compileSdk = 35`、`targetSdk = 35`、`minSdk = 29` |
+| Android 客户端 | Gradle | 无需单独安装，项目自带 Gradle Wrapper（Gradle 8.9，首次构建自动下载）；手动安装时需 Gradle 8.9+ |
+| Android 客户端 | 工具/设备 | 可选 Android Studio（支持 AGP 8.7 的版本，如 Ladybug 2024.2+）或纯命令行；真机/模拟器 Android 10（API 29）及以上 |
+| 服务端安装包（可选） | JDK + 平台工具 | `jpackage` 需要 JDK 21+；Windows 生成 exe/msi 需安装 WiX Toolset 并加入 `PATH`；Linux deb/rpm 需 `dpkg-deb`、`fakeroot`、`rpm-build` 等，详见 `packaging/README.md` |
+| 其他 | Git / 网络 | Git 用于拉取代码；首次 Maven/Gradle/npm 构建需联网下载依赖（Gradle 已配置阿里云/腾讯云镜像） |
+
+> 如果一台机器同时开发后端和 Android 客户端，可安装 JDK 21（后端）和 JDK 17（Android）两套，按需切换 `JAVA_HOME`；Android 构建不要使用低于 JDK 17 的版本。
+
+## 构建与运行
+
+### 后端（Spring Boot）
+
+```powershell
+# 以 Windows PowerShell 为例，JAVA_HOME 指向 JDK 21+
+$env:JAVA_HOME = "D:\env\java\21"
+mvn clean package
+java -jar target\download-service-0.0.1.jar
+```
+
+- 产物：`target/download-service-0.0.1.jar`（可执行 fat jar，内置 Tomcat 与管理页静态资源）；
+- `mvn clean package` 会执行默认测试（SQLite/H2 等；Redis 测试默认跳过，开启方式见下文“测试”）；
+- 本地开发可直接 `mvn spring-boot:run`，通过环境变量或 `src/main/resources/application.yml` 调整配置；
+- 认证、存储、共享目录、过期时间、限速等配置见下文“配置”。
+
+### 管理页面（Vue 3 + Vite，可选）
+
+`frontend/` 源码构建产物位于 `src/main/resources/static/admin/`，已随仓库提交并打进后端 jar；修改前端源码后需要重新构建并打包后端：
+
+```powershell
+cd frontend
+npm install
+npm run dev       # 可选：http://localhost:5173，/api 与 /d 自动代理到 127.0.0.1:22222
+npm run build     # 构建到 ../src/main/resources/static/admin
+cd ..
+mvn clean package # 把新的管理页面打进 jar
+```
+
+### Android 客户端
+
+工程位于 `android-client/`（包名 `cn.com.kingshine.downloadclient`，Kotlin + Jetpack Compose + Material 3）。
+
+**SDK 配置（任选其一）：**
+
+- 设置环境变量 `ANDROID_HOME`（以及可选 `ANDROID_SDK_ROOT`）指向 Android SDK 目录；
+- 在 `android-client/local.properties` 中写入 `sdk.dir=...`（Windows 示例：`sdk.dir=D\:\\env\\android-sdk`）；
+- 用 Android Studio 打开 `android-client/` 目录并同步 SDK。
+
+`android-client/local.properties`、`.gradle/`、`build/`、`app/build/`、`.kotlin/` 均为本机文件，不纳入 Git。
+
+**Windows PowerShell 构建：**
+
+```powershell
+cd android-client
+$env:JAVA_HOME = "D:\env\java\17"        # 按本机 JDK 17+ 路径修改
+$env:ANDROID_HOME = "D:\env\android-sdk" # 按本机 Android SDK 路径修改
+.\gradlew.bat :app:testDebugUnitTest :app:assembleDebug :app:lintDebug
+```
+
+**Linux / macOS 构建：**
+
+```bash
+cd android-client
+export JAVA_HOME=/path/to/jdk-17
+export ANDROID_HOME=/path/to/android-sdk
+./gradlew :app:testDebugUnitTest :app:assembleDebug :app:lintDebug
+```
+
+- 调试 APK 输出：`android-client/app/build/outputs/apk/debug/download-client-v1.4.0-debug.apk`；
+- 版本号在 `android-client/app/build.gradle.kts` 的 `appVersionName` / `appVersionCode` 中修改，APK 文件名自动带版本号；
+- 真机安装：开启 USB 调试后执行 `adb install -r android-client\app\build\outputs\apk\debug\download-client-v1.4.0-debug.apk`；
+- 如需通过共享目录分发 APK：把 APK 复制到 `data/files/`（例如 `Copy-Item ... D:\workspace\kingshine\download-service\data\files\`），`data/` 不纳入 Git；
+- 仅配置了 debug 签名，适合内网/自用体验；正式发布请在 Android Studio 中生成签名 APK 或自行配置 release 签名；
+- 客户端图片/视频播放依赖后端 `/api/admin/files/content`（inline + Range）和 `/api/admin/files/thumbnail` 接口，当前仓库后端代码已包含。
+
+### 服务端安装包与 Windows 服务（可选）
+
+`jpackage` 可生成自带 Java 运行时的桌面/服务端安装包（目标机器无需安装 JDK），详见下文“jpackage 打包”和 `packaging/README.md`；长期在 Windows 运行建议用项目内置 WinSW 注册为服务，详见 `packaging/windows-service/README.md` 与 `WinSW-guide.md`。
 
 ## 配置
 
@@ -51,7 +191,7 @@
 
 | 配置项 | 值 | 说明 |
 |---|---|---|
-| `server.address` | `${SERVER_ADDRESS:127.0.0.1}` | 默认只监听回环地址，由同机 Nginx 代理；代理在其他机器时设 `SERVER_ADDRESS=0.0.0.0` 并用防火墙限制来源 |
+| `server.address` | `${SERVER_ADDRESS:0.0.0.0}` | 默认监听所有网卡（便于局域网手机直连体验）；生产环境建议设为 `127.0.0.1` 由同机 Nginx 代理，代理在其他机器时保持 `0.0.0.0` 并用防火墙限制来源 |
 | `server.port` | `22222` | 内部端口，不对外暴露 |
 | `server.request.header.forwarded.strategy` | `framework` | 解析 `X-Forwarded-For / Proto / Host / Prefix` |
 | `server.request.header.forwarded.use-prefix` | `true` | 启用 `X-Forwarded-Prefix`，自动生成的短链才会带上 `/download` 前缀 |
@@ -226,7 +366,9 @@ npm run dev         # 可选：http://localhost:5173，/api 与 /d 代理到 127
 | `GET` | `/api/admin/files` | 分页浏览/搜索目录。查询参数：`root`、`path`（目录路径，默认空）、`keyword`（文件名关键字，默认空）、`scope=directory\|subtree\|all`（默认 `directory`）、`sort=name\|size\|lastModified`（默认 `name`）、`order=asc\|desc`（默认 `asc`）、`page`（默认 `0`）、`size`（默认 `200`，范围 1–500）。返回 `{root, path, entries:[{root, name, path, type, size, lastModified}], page, size, total, hasMore, keyword, scope, sort, order}`；`scope=all` 时不要求 `root`，响应 `root`/`path` 为空串，条目携带所属 `root`；目录优先排序，内部目录 `.download-service` 不可见；`page<0`、`size` 越界或非法枚举参数返回 `400` |
 | `POST` | `/api/admin/directories` | 请求体 `{root, path}` 创建目录，成功 `201`，已存在返回 `409`；创建时校验父目录真实路径，防止符号链接逃出共享目录 |
 | `DELETE` | `/api/admin/files?root=&path=` | 删除文件或**空目录**，成功 `204`，非空目录返回 `409` |
-| `GET` / `HEAD` | `/api/admin/files/download?root=&path=` | 直接下载共享目录内文件，支持与 `/d/{code}` 相同的 `Range`（单段）、`If-Range`、`HEAD` 语义 |
+| `GET` / `HEAD` | `/api/admin/files/download?root=&path=` | 直接下载共享目录内文件，支持与 `/d/{code}` 相同的 `Range`（单段）、`If-Range`、`HEAD` 语义；`Content-Disposition: attachment`、`Cache-Control: no-store` |
+| `GET` / `HEAD` | `/api/admin/files/content?root=&path=` | 媒体内联访问接口（供安卓客户端图片查看器、视频播放器使用）：`Content-Disposition: inline`、`Cache-Control: private, no-cache`、`ETag`、`Last-Modified`，同样支持 `Range`（单段）、`If-Range`、`HEAD` |
+| `GET` | `/api/admin/files/thumbnail?root=&path=&size=320` | 服务端生成图片缩略图（JPEG，`size` 范围 64–1024，按比例缩放）；内存 LRU 缓存最多 256 项，响应 `Cache-Control: private, max-age=600`；不支持的图片格式回退原图（不超过 50MB） |
 | `POST` | `/api/admin/uploads` | 初始化上传：`{root, targetPath, fileName, size, overwrite?}`；`targetPath` 不存在时自动创建，`overwrite` 默认 `false`；目标已存在且不覆盖返回 `409`，超出 `max-file-size` 返回 `413` |
 | `GET` | `/api/admin/uploads/{uploadId}` | 查询上传会话与已上传分片；不存在/已过期/已完成返回 `404` |
 | `PUT` | `/api/admin/uploads/{uploadId}/parts/{partNumber}` | 上传分片，`partNumber` 从 0 开始，`Content-Type: application/octet-stream`，请求体为分片原始字节；长度必须与该分片预期长度一致，重复上传同一分片幂等成功 |
@@ -382,7 +524,7 @@ mvn test -Ddownload.test.redis=true -Ddownload.test.redis.port=6379 -Ddownload.t
 
 > 服务连接带密码的 Redis 时，通过环境变量 `SPRING_DATA_REDIS_PASSWORD` 传入密码（Spring Boot 标准配置），可选 `SPRING_DATA_REDIS_DATABASE` 指定数据库编号。
 
-测试覆盖：三种存储下的注册/下载、HEAD、Range（首段/中段/末尾/开放区间/后缀/越界 416/非法 Range/多段/If-Range）、多共享目录、共享目录缺失策略（全局策略、单目录覆盖、非法策略与副作用顺序）、鉴权与路径越界校验、TTL 默认值/上限/过期 404、文件变化 410、过期记录物理清理、`ForwardedUrlApiTest` 验证单端口代理场景下按 `X-Forwarded-*` 生成外部短链、`SyncDownloadApiTest` 验证慢速下载超过异步超时配置时不会被截断、`AdminFileUploadApiTest` 验证目录浏览/创建/删除/越界拦截、管理下载 Range、分片断点上传（乱序、重复幂等、缺片 409、短分片 400）、覆盖写入冲突 409 与 `overwrite=true` 覆盖、取消会话，`AdminFileBrowseSearchTest` 验证分页、三种搜索范围、大小写不敏感、目录匹配、跨共享目录结果、排序升降序、隐藏目录排除和非法参数 400；`DynamicRootStartupTest` 验证动态配置加载、缺失策略/损坏配置与启动行为，`DynamicRootDisabledTest` 验证关闭开关后的只读限制，`DynamicRootApiTest` 验证动态目录完整生命周期（静态只读、增删改落盘、旧链接与上传清理、业务文件保留、参数/冲突/失败回滚），以及三种存储下按目录删除映射（默认共 64 个测试，其中 11 个 Redis 测试跳过、53 个通过；启用 Redis 后全部执行）。
+测试覆盖：三种存储下的注册/下载、HEAD、Range（首段/中段/末尾/开放区间/后缀/越界 416/非法 Range/多段/If-Range）、多共享目录、共享目录缺失策略（全局策略、单目录覆盖、非法策略与副作用顺序）、鉴权与路径越界校验、TTL 默认值/上限/过期 404、文件变化 410、过期记录物理清理、`ForwardedUrlApiTest` 验证单端口代理场景下按 `X-Forwarded-*` 生成外部短链、`SyncDownloadApiTest` 验证慢速下载超过异步超时配置时不会被截断、`AdminFileUploadApiTest` 验证目录浏览/创建/删除/越界拦截、管理下载 Range、分片断点上传（乱序、重复幂等、缺片 409、短分片 400）、覆盖写入冲突 409 与 `overwrite=true` 覆盖、取消会话，`AdminFileBrowseSearchTest` 验证分页、三种搜索范围、大小写不敏感、目录匹配、跨共享目录结果、排序升降序、隐藏目录排除和非法参数 400；`AdminMediaApiTest` 验证安卓客户端依赖的 `/api/admin/files/content`（inline、HEAD、Range、ETag 缓存响应）与 `/api/admin/files/thumbnail`（JPEG 缩略图、参数校验、不支持的格式回退）；`DynamicRootStartupTest` 验证动态配置加载、缺失策略/损坏配置与启动行为，`DynamicRootDisabledTest` 验证关闭开关后的只读限制，`DynamicRootApiTest` 验证动态目录完整生命周期（静态只读、增删改落盘、旧链接与上传清理、业务文件保留、参数/冲突/失败回滚），以及三种存储下按目录删除映射（默认共 68 个测试，其中 11 个 Redis 测试跳过、57 个通过；启用 Redis 后全部执行）。
 
 前端管理页构建校验（Vue 3 + Vite）：
 
@@ -393,3 +535,30 @@ npm run build
 ```
 
 构建成功后会生成 `src/main/resources/static/admin/index.html` 与 `assets/`，随后执行 `mvn package` 即可打包进可执行 jar。
+
+## Android 客户端
+
+项目新增独立安卓客户端目录 `android-client/`，采用 Kotlin + Jetpack Compose + Material 3，最低支持 Android 10（API 29），targetSdk / compileSdk 35。
+
+### 已实现功能
+
+- 服务器连接配置：填写基础地址（支持单端口反向代理路径前缀，例如 `http://192.168.1.10:22222/download`），支持测试连接与保存；允许内网 HTTP 明文访问
+- 共享目录：切换静态/动态共享目录、面包屑导航、下拉刷新
+- 文件浏览：分页加载、虚拟滚动（LazyColumn）、搜索（当前目录/当前目录及子目录/全部共享目录）、排序（名称/大小/修改时间，升降序）
+- 文件操作：新建文件夹、删除文件/空目录（需确认）、下载到系统下载目录
+- 上传：选择文件或文件夹（SAF）、按服务端分片大小分片断点上传、暂停/继续/取消/重试、409 冲突提供“覆盖并重试”、任务持久化到本地，未完成任务重启后可继续；上传完成自动刷新目录
+- 动态共享目录管理：查看静态/动态目录与缺失策略、动态开关状态与配置文件路径；动态开启时支持新增、编辑、删除，删除/修改后提示失效链接数、清理上传任务数，静态目录只读
+- 图片查看器：HorizontalPager 左右滑动切换上一张/下一张、双指缩放、双击放大/还原、拖动平移、相邻图片预加载；目录缩略图走 `/api/admin/files/thumbnail`，大图走 `/api/admin/files/content`
+- 图片自动播放：可开关幻灯片轮播，间隔可选 2/3/5/10 秒，用户手动滑动时自动暂停
+- 视频播放：Media3 ExoPlayer 直接通过服务端 `/api/admin/files/content` 的 Range 接口流式播放 MP4/WebM/MKV 等 Android 支持的格式；支持拖动进度条、播放/暂停、前进/后退 10 秒、音量滑块与静音、倍速（0.5x–2x）、全屏横屏切换、缓冲/错误重试
+- 传输任务面板：集中查看上传/下载进度、状态与操作按钮；支持多选文件上传、清空已结束任务；传输完成不再弹出 Snackbar 提示，失败/冲突/下载失败任务在传输按钮上显示红色感叹号角标，打开面板时异常任务优先置顶展示；支持“自动清理已完成任务”开关（持久化保存，开启后完成的上传/下载任务直接静默移除，仅保留异常与进行中的任务）
+- 界面与交互：固定面包屑导航（根目录显示共享目录名）、折叠搜索面板（搜索入口在顶栏，默认不占空间）、排序与面包屑同行、多选文件上传、列表下拉刷新（顶栏不再放刷新按钮）；主界面透明 Scaffold + 半透明圆角卡片
+- 外观与背景：顶栏调色板入口进入“外观与背景”，支持默认渐变背景、纯色背景（预设色板 + 色相/饱和度/亮度滑杆）、本地图片背景（系统文件选择器选择/更换/移除，并支持 0%–100% 透明度滑块）；设置持久化保存并实时生效
+
+### 构建与安装
+
+Android 客户端所需 JDK 17 / Android SDK 35 / Gradle Wrapper 环境要求、命令行构建与测试命令、APK 输出路径及真机安装步骤见上文 [构建与运行](#构建与运行) 中的“Android 客户端”小节。
+
+- 调试 APK 输出：`android-client/app/build/outputs/apk/debug/download-client-v1.4.0-debug.apk`（版本号由 `app/build.gradle.kts` 的 `appVersionName` 控制，文件名自动带版本；debug 签名仅用于测试，正式发布需自行配置 release 签名）。
+- 运行单元测试与静态检查：`cd android-client` 后执行 `.\gradlew.bat :app:testDebugUnitTest :app:lintDebug`（Linux/macOS 使用 `./gradlew`）。
+- 当前验证环境无 Android 模拟器/真机，已完成 Gradle 构建、单元测试、Android Lint 以及后端接口契约联调；安装到真机后可直接在首次启动页填写服务地址使用。正式环境建议在服务端前加 HTTPS 反向代理，客户端默认允许 HTTP 仅用于内网联调。

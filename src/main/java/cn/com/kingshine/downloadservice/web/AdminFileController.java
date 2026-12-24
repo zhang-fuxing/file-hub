@@ -25,15 +25,25 @@ import org.springframework.web.bind.annotation.RequestMethod;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
+import javax.imageio.ImageIO;
+import java.awt.Color;
+import java.awt.Graphics2D;
+import java.awt.RenderingHints;
+import java.awt.image.BufferedImage;
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.ZonedDateTime;
 import java.time.format.DateTimeFormatter;
 import java.time.format.DateTimeParseException;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 
 /**
  * 管理页面的共享目录浏览、目录创建/删除与直接文件下载（无认证，仅用于内网/受信任环境）。
@@ -43,6 +53,17 @@ import java.util.List;
 public class AdminFileController {
 
     private static final MediaType DEFAULT_MEDIA_TYPE = MediaType.APPLICATION_OCTET_STREAM;
+    private static final Set<String> THUMBNAIL_EXTENSIONS = Set.of("jpg", "jpeg", "png", "gif", "bmp");
+    private static final long THUMBNAIL_FALLBACK_MAX_BYTES = 50L * 1024 * 1024;
+    private static final int THUMBNAIL_CACHE_CAPACITY = 256;
+    private static final MediaType IMAGE_JPEG = MediaType.IMAGE_JPEG;
+
+    private final Map<String, byte[]> thumbnailCache = new LinkedHashMap<>(64, 0.75f, true) {
+        @Override
+        protected boolean removeEldestEntry(Map.Entry<String, byte[]> eldest) {
+            return size() > THUMBNAIL_CACHE_CAPACITY;
+        }
+    };
 
     private final RootPathRegistry rootPathRegistry;
     private final FileBrowserService fileBrowserService;
@@ -86,14 +107,7 @@ public class AdminFileController {
 
     @RequestMapping(path = "/files/download", method = RequestMethod.HEAD)
     public ResponseEntity<Void> head(@RequestParam String root, @RequestParam String path) {
-        RootPathRegistry.ResolvedFile file = rootPathRegistry.resolve(root, path);
-        try {
-            HttpHeaders headers = buildBaseHeaders(file);
-            headers.setContentLength(Files.size(file.realPath()));
-            return ResponseEntity.ok().headers(headers).build();
-        } catch (IOException e) {
-            throw new DownloadLinkNotFoundException("文件不存在");
-        }
+        return buildHeadResponse(root, path, true);
     }
 
     @GetMapping("/files/download")
@@ -103,6 +117,40 @@ public class AdminFileController {
             @RequestHeader(value = "Range", required = false) String rangeHeader,
             @RequestHeader(value = "If-Range", required = false) String ifRangeHeader,
             HttpServletResponse response) throws IOException {
+        streamFile(root, path, rangeHeader, ifRangeHeader, response, true);
+    }
+
+    /**
+     * 媒体内联访问接口：用于 Android 客户端/播放器/图片查看器，返回 inline Content-Disposition 并允许私有缓存。
+     */
+    @RequestMapping(path = "/files/content", method = RequestMethod.HEAD)
+    public ResponseEntity<Void> headContent(@RequestParam String root, @RequestParam String path) {
+        return buildHeadResponse(root, path, false);
+    }
+
+    @GetMapping("/files/content")
+    public void content(
+            @RequestParam String root,
+            @RequestParam String path,
+            @RequestHeader(value = "Range", required = false) String rangeHeader,
+            @RequestHeader(value = "If-Range", required = false) String ifRangeHeader,
+            HttpServletResponse response) throws IOException {
+        streamFile(root, path, rangeHeader, ifRangeHeader, response, false);
+    }
+
+    private ResponseEntity<Void> buildHeadResponse(String root, String path, boolean download) {
+        RootPathRegistry.ResolvedFile file = rootPathRegistry.resolve(root, path);
+        try {
+            HttpHeaders headers = buildBaseHeaders(file, download);
+            headers.setContentLength(Files.size(file.realPath()));
+            return ResponseEntity.ok().headers(headers).build();
+        } catch (IOException e) {
+            throw new DownloadLinkNotFoundException("文件不存在");
+        }
+    }
+
+    private void streamFile(String root, String path, String rangeHeader, String ifRangeHeader,
+                            HttpServletResponse response, boolean download) throws IOException {
         RootPathRegistry.ResolvedFile file = rootPathRegistry.resolve(root, path);
         long totalSize;
         Instant lastModified;
@@ -112,7 +160,7 @@ public class AdminFileController {
         } catch (IOException e) {
             throw new DownloadLinkNotFoundException("文件不存在");
         }
-        HttpHeaders headers = buildBaseHeaders(file, totalSize, lastModified);
+        HttpHeaders headers = buildBaseHeaders(file, totalSize, lastModified, download);
         ResolvedRange range = resolveRange(rangeHeader, ifRangeHeader, totalSize, lastModified, headers);
         if (range.kind() == RangeKind.UNSATISFIABLE) {
             headers.set("Content-Range", "bytes */" + totalSize);
@@ -128,6 +176,104 @@ public class AdminFileController {
         long length = range.end() - range.start() + 1;
         headers.set("Content-Range", "bytes " + range.start() + "-" + range.end() + "/" + totalSize);
         writeFile(response, headers, HttpStatus.PARTIAL_CONTENT, length, file.realPath(), range.start(), length);
+    }
+
+    /**
+     * 图片缩略图接口：服务端按比例缩放图片，供移动端目录列表使用；不支持的图片格式回退原图。
+     */
+    @GetMapping("/files/thumbnail")
+    public ResponseEntity<byte[]> thumbnail(
+            @RequestParam String root,
+            @RequestParam String path,
+            @RequestParam(required = false, defaultValue = "320") int size) throws IOException {
+        RootPathRegistry.ResolvedFile file = rootPathRegistry.resolve(root, path);
+        Path realPath = file.realPath();
+        if (!Files.isRegularFile(realPath)) {
+            throw new DownloadLinkNotFoundException("文件不存在");
+        }
+        int target = Math.max(64, Math.min(size, 1024));
+        long fileSize = Files.size(realPath);
+        Instant lastModified = Files.getLastModifiedTime(realPath).toInstant();
+        String extension = extensionOf(file.fileName());
+
+        if (!THUMBNAIL_EXTENSIONS.contains(extension)) {
+            if (fileSize > THUMBNAIL_FALLBACK_MAX_BYTES) {
+                throw new cn.com.kingshine.downloadservice.exception.InvalidDownloadRequestException(
+                        "不支持为该格式生成缩略图: " + extension);
+            }
+            ResponseEntity.BodyBuilder builder = ResponseEntity.ok()
+                    .contentType(MediaTypeFactory.getMediaType(file.fileName()).orElse(DEFAULT_MEDIA_TYPE))
+                    .contentLength(fileSize)
+                    .header("Cache-Control", "private, max-age=300");
+            return builder.body(Files.readAllBytes(realPath));
+        }
+
+        String cacheKey = realPath + "|" + fileSize + "|" + lastModified.toEpochMilli() + "|" + target;
+        byte[] cached;
+        synchronized (thumbnailCache) {
+            cached = thumbnailCache.get(cacheKey);
+        }
+        if (cached == null) {
+            cached = generateThumbnail(realPath, target);
+        }
+        if (cached == null) {
+            if (fileSize > THUMBNAIL_FALLBACK_MAX_BYTES) {
+                throw new cn.com.kingshine.downloadservice.exception.InvalidDownloadRequestException("图片过大，无法生成缩略图");
+            }
+            ResponseEntity.BodyBuilder builder = ResponseEntity.ok()
+                    .contentType(MediaTypeFactory.getMediaType(file.fileName()).orElse(DEFAULT_MEDIA_TYPE))
+                    .contentLength(fileSize)
+                    .header("Cache-Control", "private, max-age=300");
+            return builder.body(Files.readAllBytes(realPath));
+        }
+        HttpHeaders headers = new HttpHeaders();
+        headers.setContentType(IMAGE_JPEG);
+        headers.setContentLength(cached.length);
+        headers.setCacheControl(CacheControl.maxAge(Duration.ofMinutes(10)).cachePrivate());
+        headers.setETag("\"" + Integer.toHexString(cacheKey.hashCode()) + "\"");
+        headers.set("X-Content-Type-Options", "nosniff");
+        return ResponseEntity.ok().headers(headers).body(cached);
+    }
+
+    private byte[] generateThumbnail(Path realPath, int targetSize) {
+        try {
+            BufferedImage source = ImageIO.read(realPath.toFile());
+            if (source == null || source.getWidth() <= 0 || source.getHeight() <= 0) {
+                return null;
+            }
+            double scale = Math.min(1.0, (double) targetSize / Math.max(source.getWidth(), source.getHeight()));
+            int width = Math.max(1, (int) Math.round(source.getWidth() * scale));
+            int height = Math.max(1, (int) Math.round(source.getHeight() * scale));
+            BufferedImage thumbnail = new BufferedImage(width, height, BufferedImage.TYPE_INT_RGB);
+            Graphics2D graphics = thumbnail.createGraphics();
+            try {
+                graphics.setColor(Color.WHITE);
+                graphics.fillRect(0, 0, width, height);
+                graphics.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BILINEAR);
+                graphics.setRenderingHint(RenderingHints.KEY_RENDERING, RenderingHints.VALUE_RENDER_QUALITY);
+                graphics.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
+                graphics.drawImage(source, 0, 0, width, height, null);
+            } finally {
+                graphics.dispose();
+            }
+            ByteArrayOutputStream output = new ByteArrayOutputStream();
+            if (!ImageIO.write(thumbnail, "jpg", output)) {
+                return null;
+            }
+            byte[] bytes = output.toByteArray();
+            synchronized (thumbnailCache) {
+                thumbnailCache.put(realPath + "|" + Files.size(realPath) + "|"
+                        + Files.getLastModifiedTime(realPath).toInstant().toEpochMilli() + "|" + targetSize, bytes);
+            }
+            return bytes;
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    private static String extensionOf(String fileName) {
+        int index = fileName.lastIndexOf('.');
+        return index < 0 ? "" : fileName.substring(index + 1).toLowerCase(java.util.Locale.ROOT);
     }
 
     private void writeFile(HttpServletResponse response, HttpHeaders headers, HttpStatus status,
@@ -150,23 +296,29 @@ public class AdminFileController {
         });
     }
 
-    private HttpHeaders buildBaseHeaders(RootPathRegistry.ResolvedFile file) throws IOException {
+    private HttpHeaders buildBaseHeaders(RootPathRegistry.ResolvedFile file, boolean download) throws IOException {
         long size = Files.size(file.realPath());
         Instant lastModified = Files.getLastModifiedTime(file.realPath()).toInstant();
-        return buildBaseHeaders(file, size, lastModified);
+        return buildBaseHeaders(file, size, lastModified, download);
     }
 
     private HttpHeaders buildBaseHeaders(RootPathRegistry.ResolvedFile file, long size, Instant lastModified) {
+        return buildBaseHeaders(file, size, lastModified, true);
+    }
+
+    private HttpHeaders buildBaseHeaders(RootPathRegistry.ResolvedFile file, long size, Instant lastModified,
+                                         boolean download) {
         HttpHeaders headers = new HttpHeaders();
         headers.set("Accept-Ranges", "bytes");
         headers.setContentType(MediaTypeFactory.getMediaType(file.fileName()).orElse(DEFAULT_MEDIA_TYPE));
-        headers.setContentDisposition(ContentDisposition.attachment()
+        ContentDisposition.Builder disposition = download ? ContentDisposition.attachment() : ContentDisposition.inline();
+        headers.setContentDisposition(disposition
                 .filename(file.fileName(), StandardCharsets.UTF_8)
                 .build());
         String etag = "\"" + Long.toHexString(size) + "-" + Long.toHexString(lastModified.toEpochMilli()) + "\"";
         headers.setETag(etag);
         headers.setLastModified(lastModified.toEpochMilli());
-        headers.setCacheControl(CacheControl.noStore());
+        headers.setCacheControl(download ? CacheControl.noStore() : CacheControl.noCache().cachePrivate());
         headers.set("X-Content-Type-Options", "nosniff");
         return headers;
     }
