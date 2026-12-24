@@ -8,7 +8,8 @@ const props = defineProps({
   root: { type: String, required: true },
   size: { type: Number, default: 160 },
   iconSize: { type: [Number, String], default: 22 },
-  revision: { type: Number, default: 0 }
+  revision: { type: Number, default: 0 },
+  folderEnabled: { type: Boolean, default: false }
 })
 
 const IMAGE_EXTENSIONS = new Set(['jpg', 'jpeg', 'png', 'gif', 'bmp', 'webp', 'avif'])
@@ -16,7 +17,12 @@ const VIDEO_EXTENSIONS = new Set([
   'mp4', 'm4v', 'mov', 'mkv', 'webm', '3gp', 'avi', 'flv', 'ts', 'mpg', 'mpeg', 'wmv'
 ])
 
+const isFolder = computed(() => props.entry?.type === 'directory')
+
 const kind = computed(() => {
+  if (isFolder.value) {
+    return props.folderEnabled && !props.entry?.isVirtualRootEntry ? 'folder' : ''
+  }
   const name = props.entry?.name || ''
   const index = name.lastIndexOf('.')
   if (index < 0) return ''
@@ -42,6 +48,7 @@ watch(src, () => {
 })
 
 const fallbackIcon = computed(() => {
+  if (kind.value === 'folder' || isFolder.value) return 'folder'
   if (kind.value === 'video') return 'video'
   if (kind.value === 'image') return 'image'
   return 'file'
@@ -64,7 +71,7 @@ const fallbackIcon = computed(() => {
       @load="loaded = true"
       @error="failed = true"
     />
-    <span v-if="kind && !failed && !loaded" class="thumb-skeleton" aria-hidden="true"></span>
+    <span v-if="kind && kind !== 'folder' && !failed && !loaded" class="thumb-skeleton" aria-hidden="true"></span>
     <span v-if="kind === 'video' && loaded" class="thumb-play" aria-hidden="true">
       <AppIcon name="play" :size="9" />
     </span>

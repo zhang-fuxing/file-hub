@@ -35,6 +35,7 @@ import cn.com.zhangfuxing.filehub.client.data.UpdateRootRequest
 import cn.com.zhangfuxing.filehub.client.data.UploadSessionInfo
 import cn.com.zhangfuxing.filehub.client.data.UploadStatus
 import cn.com.zhangfuxing.filehub.client.data.UploadTask
+import cn.com.zhangfuxing.filehub.client.util.NaturalOrder
 import cn.com.zhangfuxing.filehub.client.util.isDirectory
 import cn.com.zhangfuxing.filehub.client.util.isImage
 import cn.com.zhangfuxing.filehub.client.util.isVideo
@@ -86,6 +87,7 @@ data class BrowserState(
     val refreshing: Boolean = false,
     val error: String? = null,
     val initialized: Boolean = false,
+    val folderThumbnailsEnabled: Boolean = false,
     val thumbnailRevisions: Map<String, Int> = emptyMap()
 )
 
@@ -431,7 +433,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun buildVirtualRootEntries(roots: List<RootInfo>, order: String): List<FileEntry> {
-        val sorted = roots.sortedBy { it.name.lowercase() }
+        val sorted = roots.sortedWith(Comparator { left, right -> NaturalOrder.compare(left.name, right.name) })
         val ordered = if (order == "desc") sorted.reversed() else sorted
         return ordered.map { root ->
             FileEntry(
@@ -486,6 +488,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                         page = response.page,
                         total = response.total,
                         hasMore = response.hasMore,
+                        folderThumbnailsEnabled = response.folderThumbnailsEnabled,
                         loading = false,
                         error = null
                     )
@@ -526,6 +529,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     page = response.page,
                     total = response.total,
                     hasMore = response.hasMore,
+                    folderThumbnailsEnabled = response.folderThumbnailsEnabled,
                     loading = false,
                     error = null
                 )
@@ -576,6 +580,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                         page = response.page,
                         total = response.total,
                         hasMore = response.hasMore,
+                        folderThumbnailsEnabled = response.folderThumbnailsEnabled,
                         loadingMore = false
                     )
                 }

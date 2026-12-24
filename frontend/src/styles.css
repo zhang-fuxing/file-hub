@@ -957,6 +957,11 @@ button {
   color: #475569;
 }
 
+.thumb-frame.folder {
+  background: transparent;
+  color: var(--primary);
+}
+
 .thumb-img {
   position: absolute;
   inset: 0;

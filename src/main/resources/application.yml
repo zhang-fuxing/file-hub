@@ -104,6 +104,24 @@ file-hub:
     directory: ${FILE_HUB_THUMBNAIL_DIR:./data/thumbnails}
     # 持久化封面的最大边长，请求更小尺寸时由已保存封面缩放，不重新抽帧
     size: 320
+    # 文件夹缩略图（可选）：默认关闭；启用后管理页/安卓客户端会请求文件夹缩略图，
+    # 使用文件夹内按名称自然排序找到的第一张图片（jpg/jpeg/png/gif/bmp）作为封面，找不到时客户端回退文件夹图标
+    folder:
+      enabled: ${FILE_HUB_THUMBNAIL_FOLDER_ENABLED:false}
+      # 是否递归在子目录中查找第一张图片；false 时只检查直接子文件
+      recursive: ${FILE_HUB_THUMBNAIL_FOLDER_RECURSIVE:true}
+    # 外部 ffmpeg 抽帧（可选）：默认关闭，使用内置 JCodec（仅 H.264）
+    # 启用后按 priority 顺序依次调用抽帧工具，前一个失败自动尝试下一个；
+    # ffmpeg 安装与部署方法见 README「视频封面抽帧工具（ffmpeg）」章节
+    ffmpeg:
+      enabled: ${FILE_HUB_THUMBNAIL_FFMPEG_ENABLED:false}
+      # ffmpeg 可执行文件：Windows 如 D:/env/ffmpeg/bin/ffmpeg.exe，Linux 如 /usr/bin/ffmpeg；
+      # 留空时按系统 PATH 查找 ffmpeg
+      executable: ${FILE_HUB_THUMBNAIL_FFMPEG_EXECUTABLE:}
+      # 抽帧工具优先级（逗号分隔或 YAML 列表），可选值 ffmpeg、jcodec
+      priority: ${FILE_HUB_THUMBNAIL_FFMPEG_PRIORITY:ffmpeg,jcodec}
+      # 单次 ffmpeg 抽帧超时，超时强制结束子进程并视为失败
+      timeout: ${FILE_HUB_THUMBNAIL_FFMPEG_TIMEOUT:30s}
 
 logging:
   file:

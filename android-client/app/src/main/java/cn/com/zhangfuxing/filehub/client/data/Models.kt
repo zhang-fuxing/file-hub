@@ -33,7 +33,8 @@ data class BrowseResponse(
     val keyword: String = "",
     val scope: String = "directory",
     val sort: String = "name",
-    val order: String = "asc"
+    val order: String = "asc",
+    val folderThumbnailsEnabled: Boolean = false
 )
 
 data class ThumbnailInfo(

@@ -288,6 +288,22 @@ class AdminMediaApiTest {
     }
 
     @Test
+    void folderThumbnailsAreDisabledByDefault() throws Exception {
+        Path folder = Files.createDirectories(ROOT.resolve("album-disabled"));
+        Files.copy(ROOT.resolve("photo.png"), folder.resolve("cover.png"));
+        HttpResponse<byte[]> thumbnail = getBytes(
+                "/api/admin/files/thumbnail?root=media&path=album-disabled&size=64", null);
+        assertThat(thumbnail.statusCode()).isEqualTo(404);
+
+        HttpRequest browseRequest = HttpRequest.newBuilder(
+                uri("/api/admin/files?root=media&path=&page=0&size=20")).GET().build();
+        HttpResponse<byte[]> browse = HTTP.send(browseRequest, HttpResponse.BodyHandlers.ofByteArray());
+        assertThat(browse.statusCode()).isEqualTo(200);
+        assertThat(new String(browse.body(), StandardCharsets.UTF_8))
+                .contains("\"folderThumbnailsEnabled\":false", "\"name\":\"album-disabled\"");
+    }
+
+    @Test
     void thumbnailEndpointRejectsUnreadableVideo() throws Exception {
         HttpResponse<byte[]> broken = getBytes("/api/admin/files/thumbnail?root=media&path=clip.mp4&size=64", null);
         assertThat(broken.statusCode()).isEqualTo(400);

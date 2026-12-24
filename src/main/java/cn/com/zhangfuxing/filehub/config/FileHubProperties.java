@@ -441,6 +441,10 @@ public class FileHubProperties {
 
         private int size = 320;
 
+        private Ffmpeg ffmpeg = new Ffmpeg();
+
+        private Folder folder = new Folder();
+
         public boolean isEnabled() {
             return enabled;
         }
@@ -471,6 +475,94 @@ public class FileHubProperties {
 
         public void setSize(int size) {
             this.size = size;
+        }
+
+        public Ffmpeg getFfmpeg() {
+            return ffmpeg;
+        }
+
+        public void setFfmpeg(Ffmpeg ffmpeg) {
+            this.ffmpeg = ffmpeg;
+        }
+
+        public Folder getFolder() {
+            return folder;
+        }
+
+        public void setFolder(Folder folder) {
+            this.folder = folder;
+        }
+    }
+
+    /**
+     * 文件夹缩略图配置：默认关闭；开启后使用文件夹内第一张图片作为封面。
+     */
+    public static class Folder {
+
+        private boolean enabled = false;
+
+        private boolean recursive = true;
+
+        public boolean isEnabled() {
+            return enabled;
+        }
+
+        public void setEnabled(boolean enabled) {
+            this.enabled = enabled;
+        }
+
+        public boolean isRecursive() {
+            return recursive;
+        }
+
+        public void setRecursive(boolean recursive) {
+            this.recursive = recursive;
+        }
+    }
+
+    /**
+     * 外部 ffmpeg 抽帧配置：默认关闭，关闭时使用内置 JCodec；启用后按 priority 顺序尝试抽帧工具。
+     */
+    public static class Ffmpeg {
+
+        private boolean enabled = false;
+
+        private String executable = "";
+
+        private List<String> priority = new ArrayList<>(List.of("ffmpeg", "jcodec"));
+
+        private Duration timeout = Duration.ofSeconds(30);
+
+        public boolean isEnabled() {
+            return enabled;
+        }
+
+        public void setEnabled(boolean enabled) {
+            this.enabled = enabled;
+        }
+
+        public String getExecutable() {
+            return executable;
+        }
+
+        public void setExecutable(String executable) {
+            this.executable = executable;
+        }
+
+        public List<String> getPriority() {
+            return priority;
+        }
+
+        public void setPriority(List<String> priority) {
+            this.priority = priority;
+        }
+
+        public Duration getTimeout() {
+            return timeout;
+        }
+
+        public void setTimeout(Duration timeout) {
+            this.timeout = timeout;
         }
     }
 }

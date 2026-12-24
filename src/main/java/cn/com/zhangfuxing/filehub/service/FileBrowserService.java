@@ -3,6 +3,7 @@ package cn.com.zhangfuxing.filehub.service;
 import cn.com.zhangfuxing.filehub.config.RootPathRegistry;
 import cn.com.zhangfuxing.filehub.exception.ConflictException;
 import cn.com.zhangfuxing.filehub.exception.InvalidDownloadRequestException;
+import cn.com.zhangfuxing.filehub.util.NaturalOrder;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
@@ -40,11 +41,14 @@ public class FileBrowserService {
 
     private final RootPathRegistry rootPathRegistry;
     private final VideoThumbnailService videoThumbnailService;
+    private final FolderThumbnailService folderThumbnailService;
 
     public FileBrowserService(RootPathRegistry rootPathRegistry,
-                              VideoThumbnailService videoThumbnailService) {
+                              VideoThumbnailService videoThumbnailService,
+                              FolderThumbnailService folderThumbnailService) {
         this.rootPathRegistry = rootPathRegistry;
         this.videoThumbnailService = videoThumbnailService;
+        this.folderThumbnailService = folderThumbnailService;
     }
 
     /**
@@ -109,7 +113,8 @@ public class FileBrowserService {
         boolean hasMore = to < entries.size();
 
         return new BrowseResponse(responseRoot, responsePath, paged, page, size, total, hasMore,
-                trimmedKeyword, normalizedScope, normalizedSort, normalizedOrder);
+                trimmedKeyword, normalizedScope, normalizedSort, normalizedOrder,
+                folderThumbnailService.isEnabled());
     }
 
     private void collectDirectory(String rootName, Path rootPath, Path directory,
@@ -244,10 +249,11 @@ public class FileBrowserService {
         Comparator<FileEntry> primary = switch (sort) {
             case "size" -> Comparator.comparingLong(FileEntry::size);
             case "lastModified" -> Comparator.comparing(FileEntry::lastModified);
-            default -> Comparator.comparing(entry -> entry.name().toLowerCase(Locale.ROOT));
+            // 按名称排序使用自然排序：c1, c2, c3, c12, c23, c33
+            default -> Comparator.comparing(FileEntry::name, NaturalOrder.COMPARATOR);
         };
         Comparator<FileEntry> tieBreaker = Comparator
-                .comparing((FileEntry entry) -> entry.name().toLowerCase(Locale.ROOT))
+                .comparing(FileEntry::name, NaturalOrder.COMPARATOR)
                 .thenComparing(entry -> entry.root().toLowerCase(Locale.ROOT))
                 .thenComparing(FileEntry::path);
         if ("desc".equals(order)) {
@@ -319,7 +325,8 @@ public class FileBrowserService {
 
     public record BrowseResponse(String root, String path, List<FileEntry> entries,
                                  int page, int size, long total, boolean hasMore,
-                                 String keyword, String scope, String sort, String order) {
+                                 String keyword, String scope, String sort, String order,
+                                 boolean folderThumbnailsEnabled) {
     }
 
     public record FileEntry(String root, String name, String path, String type, long size, Instant lastModified) {

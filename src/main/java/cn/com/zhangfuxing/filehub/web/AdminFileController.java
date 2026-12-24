@@ -5,6 +5,7 @@ import cn.com.zhangfuxing.filehub.exception.DownloadLinkNotFoundException;
 import cn.com.zhangfuxing.filehub.exception.InvalidDownloadRequestException;
 import cn.com.zhangfuxing.filehub.service.DownloadStreamer;
 import cn.com.zhangfuxing.filehub.service.FileBrowserService;
+import cn.com.zhangfuxing.filehub.service.FolderThumbnailService;
 import cn.com.zhangfuxing.filehub.service.VideoThumbnailService;
 import jakarta.servlet.http.HttpServletResponse;
 import org.springframework.http.CacheControl;
@@ -36,6 +37,7 @@ import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.time.Instant;
@@ -71,15 +73,18 @@ public class AdminFileController {
     private final FileBrowserService fileBrowserService;
     private final DownloadStreamer streamer;
     private final VideoThumbnailService videoThumbnailService;
+    private final FolderThumbnailService folderThumbnailService;
 
     public AdminFileController(RootPathRegistry rootPathRegistry,
                                FileBrowserService fileBrowserService,
                                DownloadStreamer streamer,
-                               VideoThumbnailService videoThumbnailService) {
+                               VideoThumbnailService videoThumbnailService,
+                               FolderThumbnailService folderThumbnailService) {
         this.rootPathRegistry = rootPathRegistry;
         this.fileBrowserService = fileBrowserService;
         this.streamer = streamer;
         this.videoThumbnailService = videoThumbnailService;
+        this.folderThumbnailService = folderThumbnailService;
     }
 
     @GetMapping("/files")
@@ -186,45 +191,79 @@ public class AdminFileController {
     /**
      * 缩略图接口：图片按比例缩放为 JPEG；视频封面持久化到磁盘与 SQLite 元数据（按原视频大小/修改时间复用，
      * 支持 H.264 的常见容器）；不支持的图片格式回退原图（不超过 50MB），视频无法抽帧时返回 400 由客户端展示占位图标。
+     * 开启 file-hub.thumbnail.folder.enabled 后也支持传入文件夹路径，返回文件夹内第一张图片的缩略图。
      */
     @GetMapping("/files/thumbnail")
     public ResponseEntity<byte[]> thumbnail(
             @RequestParam String root,
             @RequestParam String path,
             @RequestParam(required = false, defaultValue = "320") int size) throws IOException {
-        RootPathRegistry.ResolvedFile file = rootPathRegistry.resolve(root, path);
-        Path realPath = file.realPath();
+        String rootName = root == null ? "" : root.trim();
+        if (!StringUtils.hasText(rootName) || !StringUtils.hasText(path)) {
+            throw new InvalidDownloadRequestException("root 和 path 不能为空");
+        }
+        Path rootPath = rootPathRegistry.rootPath(rootName);
+        Path realPath = rootPathRegistry.resolveExisting(rootName, path);
+        int target = Math.max(64, Math.min(size, 1024));
+
+        if (Files.isDirectory(realPath)) {
+            return folderThumbnail(rootName, rootPath, realPath, target);
+        }
         if (!Files.isRegularFile(realPath)) {
             throw new DownloadLinkNotFoundException("文件不存在");
         }
-        int target = Math.max(64, Math.min(size, 1024));
+        String relativePath = rootPathRegistry.relativePath(rootPath, realPath);
+        return fileThumbnail(rootName, relativePath, realPath, target);
+    }
+
+    private ResponseEntity<byte[]> folderThumbnail(String rootName, Path rootPath, Path folderPath, int target)
+            throws IOException {
+        if (!folderThumbnailService.isEnabled()) {
+            throw new DownloadLinkNotFoundException("未开启文件夹缩略图");
+        }
+        String relativePath = rootPathRegistry.relativePath(rootPath, folderPath);
+        Path cover = folderThumbnailService.findCoverImage(rootPath, folderPath)
+                .orElseThrow(() -> new DownloadLinkNotFoundException("文件夹内没有可用图片"));
+        try {
+            return imageThumbnail("folder|" + rootName + "|" + relativePath, cover, target);
+        } catch (NoSuchFileException e) {
+            folderThumbnailService.invalidate(folderPath);
+            throw new DownloadLinkNotFoundException("文件夹内没有可用图片");
+        }
+    }
+
+    private ResponseEntity<byte[]> fileThumbnail(String rootName, String relativePath, Path realPath, int target)
+            throws IOException {
         long fileSize = Files.size(realPath);
         Instant lastModified = Files.getLastModifiedTime(realPath).toInstant();
-        String extension = extensionOf(file.fileName());
+        String fileName = realPath.getFileName().toString();
 
-        if (videoThumbnailService.isVideoFileName(file.fileName())) {
-            String rootName = root.trim();
+        if (videoThumbnailService.isVideoFileName(fileName)) {
             VideoThumbnailService.ThumbnailResult result =
-                    videoThumbnailService.getOrGenerate(rootName, file.relativePath(), realPath, target);
-            String cacheKey = "video|" + rootName + "|" + file.relativePath() + "|"
+                    videoThumbnailService.getOrGenerate(rootName, relativePath, realPath, target);
+            String cacheKey = "video|" + rootName + "|" + relativePath + "|"
                     + fileSize + "|" + lastModified.toEpochMilli() + "|" + target
                     + "|" + result.generatedAt();
             return jpegResponse(result.bytes(), cacheKey);
         }
+        return imageThumbnail("image|" + rootName + "|" + relativePath, realPath, target);
+    }
+
+    private ResponseEntity<byte[]> imageThumbnail(String cachePrefix, Path realPath, int target) throws IOException {
+        long fileSize = Files.size(realPath);
+        Instant lastModified = Files.getLastModifiedTime(realPath).toInstant();
+        String fileName = realPath.getFileName().toString();
+        String extension = extensionOf(fileName);
 
         if (!THUMBNAIL_EXTENSIONS.contains(extension)) {
             if (fileSize > THUMBNAIL_FALLBACK_MAX_BYTES) {
-                throw new cn.com.zhangfuxing.filehub.exception.InvalidDownloadRequestException(
-                        "不支持为该格式生成缩略图: " + extension);
+                throw new InvalidDownloadRequestException("不支持为该格式生成缩略图: " + extension);
             }
-            ResponseEntity.BodyBuilder builder = ResponseEntity.ok()
-                    .contentType(MediaTypeFactory.getMediaType(file.fileName()).orElse(DEFAULT_MEDIA_TYPE))
-                    .contentLength(fileSize)
-                    .header("Cache-Control", "private, max-age=300");
-            return builder.body(Files.readAllBytes(realPath));
+            return originalFileResponse(realPath, fileName, fileSize);
         }
 
-        String cacheKey = realPath + "|" + fileSize + "|" + lastModified.toEpochMilli() + "|" + target;
+        String cacheKey = cachePrefix + "|" + realPath + "|" + fileSize + "|"
+                + lastModified.toEpochMilli() + "|" + target;
         byte[] cached = cachedThumbnail(cacheKey);
         if (cached == null) {
             cached = generateImageThumbnail(realPath, target);
@@ -232,15 +271,20 @@ public class AdminFileController {
         }
         if (cached == null) {
             if (fileSize > THUMBNAIL_FALLBACK_MAX_BYTES) {
-                throw new cn.com.zhangfuxing.filehub.exception.InvalidDownloadRequestException("图片过大，无法生成缩略图");
+                throw new InvalidDownloadRequestException("图片过大，无法生成缩略图");
             }
-            ResponseEntity.BodyBuilder builder = ResponseEntity.ok()
-                    .contentType(MediaTypeFactory.getMediaType(file.fileName()).orElse(DEFAULT_MEDIA_TYPE))
-                    .contentLength(fileSize)
-                    .header("Cache-Control", "private, max-age=300");
-            return builder.body(Files.readAllBytes(realPath));
+            return originalFileResponse(realPath, fileName, fileSize);
         }
         return jpegResponse(cached, cacheKey);
+    }
+
+    private static ResponseEntity<byte[]> originalFileResponse(Path realPath, String fileName, long fileSize)
+            throws IOException {
+        return ResponseEntity.ok()
+                .contentType(MediaTypeFactory.getMediaType(fileName).orElse(DEFAULT_MEDIA_TYPE))
+                .contentLength(fileSize)
+                .header("Cache-Control", "private, max-age=300")
+                .body(Files.readAllBytes(realPath));
     }
 
     /**

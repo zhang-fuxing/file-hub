@@ -37,6 +37,7 @@ import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -72,11 +73,18 @@ public class VideoThumbnailService {
     private static final long DEFAULT_FRAME_TIME_MS = 1000L;
     private static final long MAX_FRAME_TIME_MS = 30L * 24 * 3600 * 1000;
 
+    static final String EXTRACTOR_FFMPEG = "ffmpeg";
+    static final String EXTRACTOR_JCODEC = "jcodec";
+    /** 旧版本只有 JCodec，历史元数据 extractor 为 NULL 时按 JCodec 处理，避免无意义地反复重试失败封面。 */
+    private static final String LEGACY_EXTRACTOR_TAG = EXTRACTOR_JCODEC;
+
     private final FileHubProperties properties;
     private final RootPathRegistry rootPathRegistry;
     private final Path thumbnailDirectory;
     private final Path coversDirectory;
     private final Path metadataFile;
+    private final List<String> extractorPriority;
+    private final FfmpegFrameExtractor ffmpegExtractor;
 
     private final Object initLock = new Object();
     private final Object[] keyLocks = new Object[KEY_LOCK_STRIPES];
@@ -96,9 +104,63 @@ public class VideoThumbnailService {
         this.thumbnailDirectory = Path.of(properties.getThumbnail().getDirectory()).toAbsolutePath().normalize();
         this.coversDirectory = thumbnailDirectory.resolve("covers");
         this.metadataFile = thumbnailDirectory.resolve("metadata.db");
+        this.extractorPriority = resolveExtractorPriority(properties.getThumbnail());
+        this.ffmpegExtractor = extractorPriority.contains(EXTRACTOR_FFMPEG)
+                ? new FfmpegFrameExtractor(properties.getThumbnail().getFfmpeg().getExecutable(),
+                properties.getThumbnail().getFfmpeg().getTimeout())
+                : null;
+        if (ffmpegExtractor != null) {
+            log.info("视频封面抽帧工具已启用 ffmpeg: executable={}, priority={}, timeout={}ms",
+                    ffmpegExtractor.executable(), extractorPriority, ffmpegExtractor.timeoutMillis());
+        }
         for (int i = 0; i < keyLocks.length; i++) {
             keyLocks[i] = new Object();
         }
+    }
+
+    /**
+     * 解析抽帧工具优先级：关闭 ffmpeg 时固定使用内置 JCodec；启用时按配置顺序调用 ffmpeg / jcodec，
+     * 前一个失败会继续尝试后一个。配置了未知工具名或空列表时在启动阶段报错。
+     */
+    private static List<String> resolveExtractorPriority(FileHubProperties.Thumbnail thumbnail) {
+        if (!thumbnail.getFfmpeg().isEnabled()) {
+            return List.of(EXTRACTOR_JCODEC);
+        }
+        LinkedHashSet<String> ordered = new LinkedHashSet<>();
+        List<String> configured = thumbnail.getFfmpeg().getPriority();
+        if (configured != null) {
+            for (String item : configured) {
+                if (item == null) {
+                    continue;
+                }
+                for (String part : item.split(",")) {
+                    String name = part.trim().toLowerCase(Locale.ROOT);
+                    if (name.isEmpty()) {
+                        continue;
+                    }
+                    if (!EXTRACTOR_FFMPEG.equals(name) && !EXTRACTOR_JCODEC.equals(name)) {
+                        throw new IllegalStateException(
+                                "file-hub.thumbnail.ffmpeg.priority 仅支持 ffmpeg、jcodec，当前值: " + item);
+                    }
+                    ordered.add(name);
+                }
+            }
+        }
+        if (ordered.isEmpty()) {
+            throw new IllegalStateException(
+                    "file-hub.thumbnail.ffmpeg.enabled=true 时 priority 至少需要包含 ffmpeg 或 jcodec 之一");
+        }
+        return List.copyOf(ordered);
+    }
+
+    private String extractorTag() {
+        return String.join("+", extractorPriority);
+    }
+
+    private static String legacyAwareExtractorTag(String storedExtractor) {
+        return storedExtractor == null || storedExtractor.isBlank()
+                ? LEGACY_EXTRACTOR_TAG
+                : storedExtractor;
     }
 
     public boolean isEnabled() {
@@ -463,14 +525,20 @@ public class VideoThumbnailService {
         return new ExtractionRequest(timeMs, true);
     }
 
-    private static String defaultExtractionFailureMessage() {
+    private String defaultExtractionFailureMessage() {
+        if (ffmpegExtractor != null) {
+            return "无法为该视频生成封面，请检查视频文件是否损坏或稍后重试";
+        }
         return "无法为该视频生成封面，当前支持 H.264 编码的 MP4/MOV/MKV 等常见格式";
     }
 
-    private static String extractionFailureMessage(ExtractionRequest request) {
+    private String extractionFailureMessage(ExtractionRequest request) {
         if (request.custom() && request.timeMs() != null) {
+            String suffix = ffmpegExtractor != null
+                    ? ""
+                    : "（当前仅支持 H.264 编码的 MP4/MOV/MKV 等常见格式）";
             return "无法在 " + formatFrameTime(request.timeMs())
-                    + " 秒处抽取视频帧，请尝试其他时间点（当前仅支持 H.264 编码的 MP4/MOV/MKV 等常见格式）";
+                    + " 秒处抽取视频帧，请尝试其他时间点" + suffix;
         }
         return defaultExtractionFailureMessage();
     }
@@ -495,11 +563,15 @@ public class VideoThumbnailService {
             Metadata existing = existingOpt.get();
             if (existing.matchesSource(sourceSize, sourceMtime)) {
                 if (!existing.ready()) {
-                    return new EnsureResult(existing, false);
-                }
-                Path coverFile = resolveCoverFile(existing.thumbnailFile());
-                if (coverFile != null && Files.isRegularFile(coverFile)) {
-                    return new EnsureResult(existing, false);
+                    if (Objects.equals(legacyAwareExtractorTag(existing.extractor()), extractorTag())) {
+                        return new EnsureResult(existing, false);
+                    }
+                    // 抽帧方案已变化（如从仅 JCodec 切换为启用 ffmpeg），此前的失败记录重新尝试一次
+                } else {
+                    Path coverFile = resolveCoverFile(existing.thumbnailFile());
+                    if (coverFile != null && Files.isRegularFile(coverFile)) {
+                        return new EnsureResult(existing, false);
+                    }
                 }
             }
         }
@@ -540,7 +612,7 @@ public class VideoThumbnailService {
             deleteCoverQuietly(coverName);
             Metadata failedRow = new Metadata(root, relativePath, sourceSize, sourceMtime,
                     null, 0, 0, VideoThumbnailMetadataStore.STATUS_FAILED, nextGeneratedAt(existingOpt),
-                    request.custom() ? request.timeMs() : null, request.custom());
+                    request.custom() ? request.timeMs() : null, request.custom(), extractorTag());
             store.upsert(failedRow);
             return new EnsureResult(failedRow, true);
         }
@@ -551,7 +623,7 @@ public class VideoThumbnailService {
             Metadata ready = new Metadata(root, relativePath, sourceSize, sourceMtime,
                     coverName, encoded.width(), encoded.height(),
                     VideoThumbnailMetadataStore.STATUS_READY, nextGeneratedAt(existingOpt),
-                    extracted.timeMs(), request.custom());
+                    extracted.timeMs(), request.custom(), extractorTag());
             store.upsert(ready);
             deleteExistingCovers(existingOpt, coverName);
             return new EnsureResult(ready, true);
@@ -622,6 +694,38 @@ public class VideoThumbnailService {
     }
 
     private ExtractedFrame extractVideoFrame(Path videoPath, ExtractionRequest request) {
+        for (String extractor : extractorPriority) {
+            ExtractedFrame frame = switch (extractor) {
+                case EXTRACTOR_FFMPEG -> extractVideoFrameWithFfmpeg(videoPath, request);
+                case EXTRACTOR_JCODEC -> extractVideoFrameWithJCodec(videoPath, request);
+                default -> null;
+            };
+            if (frame != null) {
+                return frame;
+            }
+        }
+        return null;
+    }
+
+    /**
+     * 通过外部 ffmpeg 抽帧：自动模式先取 1 秒处，失败（如视频不足 1 秒）回退首帧；
+     * 指定时间模式严格按该时间点抽帧，失败返回 null 由优先级中的下一个工具继续尝试。
+     */
+    private ExtractedFrame extractVideoFrameWithFfmpeg(Path videoPath, ExtractionRequest request) {
+        int targetSize = configuredSize();
+        if (request.custom() && request.timeMs() != null) {
+            BufferedImage frame = ffmpegExtractor.extractFrame(videoPath, request.timeMs(), targetSize);
+            return frame == null ? null : new ExtractedFrame(frame, request.timeMs());
+        }
+        BufferedImage frame = ffmpegExtractor.extractFrame(videoPath, DEFAULT_FRAME_TIME_MS, targetSize);
+        if (frame != null) {
+            return new ExtractedFrame(frame, DEFAULT_FRAME_TIME_MS);
+        }
+        frame = ffmpegExtractor.extractFrame(videoPath, 0L, targetSize);
+        return frame == null ? null : new ExtractedFrame(frame, 0L);
+    }
+
+    private ExtractedFrame extractVideoFrameWithJCodec(Path videoPath, ExtractionRequest request) {
         File file = videoPath.toFile();
         if (request.custom() && request.timeMs() != null) {
             try {

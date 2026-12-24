@@ -561,6 +561,7 @@ fun BrowserScreen(
                                         FileRow(
                                             entry = entry,
                                             thumbnailUrl = { viewModel.thumbnailUrl(entry) },
+                                            folderThumbnailsEnabled = state.folderThumbnailsEnabled,
                                             isCrossRoot = if (state.selectedRoot == null) {
                                                 !browsingVirtualRoot
                                             } else {
@@ -641,6 +642,7 @@ fun BrowserScreen(
                                     FileCard(
                                         entry = entry,
                                         thumbnailUrl = { viewModel.thumbnailUrl(entry) },
+                                        folderThumbnailsEnabled = state.folderThumbnailsEnabled,
                                         isCrossRoot = if (state.selectedRoot == null) {
                                             !browsingVirtualRoot
                                         } else {
@@ -929,6 +931,7 @@ private fun SearchPanel(
 private fun FileRow(
     entry: FileEntry,
     thumbnailUrl: () -> String,
+    folderThumbnailsEnabled: Boolean,
     isCrossRoot: Boolean,
     actionsEnabled: Boolean,
     onClick: () -> Unit,
@@ -954,6 +957,18 @@ private fun FileRow(
             contentAlignment = Alignment.Center
         ) {
             when {
+                entry.isDirectory() && folderThumbnailsEnabled && entry.path.isNotBlank() -> SubcomposeAsyncImage(
+                    model = thumbnailUrl(),
+                    contentDescription = entry.name,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize(),
+                    loading = {
+                        ThumbnailPlaceholder(Icons.Default.Folder, Color(0xFFF9A825))
+                    },
+                    error = {
+                        ThumbnailPlaceholder(Icons.Default.Folder, Color(0xFFF9A825))
+                    }
+                )
                 entry.isDirectory() -> Icon(
                     Icons.Default.Folder,
                     contentDescription = null,
@@ -1124,6 +1139,7 @@ private fun FileListFooter(
 private fun FileCard(
     entry: FileEntry,
     thumbnailUrl: () -> String,
+    folderThumbnailsEnabled: Boolean,
     isCrossRoot: Boolean,
     actionsEnabled: Boolean,
     onClick: () -> Unit,
@@ -1179,6 +1195,18 @@ private fun FileCard(
                 contentAlignment = Alignment.Center
             ) {
                 when {
+                    entry.isDirectory() && folderThumbnailsEnabled && entry.path.isNotBlank() -> SubcomposeAsyncImage(
+                        model = thumbnailUrl(),
+                        contentDescription = entry.name,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize(),
+                        loading = {
+                            ThumbnailPlaceholder(Icons.Default.Folder, Color(0xFFF9A825))
+                        },
+                        error = {
+                            ThumbnailPlaceholder(Icons.Default.Folder, Color(0xFFF9A825))
+                        }
+                    )
                     entry.isDirectory() -> Icon(
                         Icons.Default.Folder,
                         contentDescription = null,

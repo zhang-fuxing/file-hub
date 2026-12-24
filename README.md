@@ -8,7 +8,7 @@ FileHub 是一个文件管理与传输服务：上游服务登记共享目录中
 - 多个共享目录（`file-hub.roots`），登记时按 `root + 相对路径` 定位文件；共享目录不存在时可配置为阻止启动、自动创建或忽略，且支持每个目录单独覆盖策略
 - 动态共享目录管理（可选开关）：`application.yml` 中的静态目录只读；开启后可在管理页面新增、修改、删除动态共享目录，配置持久化到本地 YAML，修改/删除时旧下载短链立即失效并清理未完成上传临时文件
 - 同步流式输出（JDK 21 虚拟线程）+ 可选单连接限速
-- 管理页面 `/admin/`：以虚拟根目录 `/` 统一浏览所有共享目录（共享目录像文件夹一样挂在 `/` 下，根目录本身不可上传或新建文件夹），面包屑浏览、新建文件夹、删除文件/空目录、文件直接下载（支持 Range）；支持列表/卡片视图切换，图片与视频在列表和卡片中显示缩略图/封面（加载中显示骨架占位、失败回退文件/视频图标），视频支持通过管理页面重新抽帧并指定抽帧时间；大目录支持分页加载、虚拟滚动、搜索（当前目录 / 当前目录及子目录 / 所有共享目录及子目录；位于 `/` 时固定搜索所有共享目录）和排序（名称 / 大小 / 修改时间，升降序）
+- 管理页面 `/admin/`：以虚拟根目录 `/` 统一浏览所有共享目录（共享目录像文件夹一样挂在 `/` 下，根目录本身不可上传或新建文件夹），面包屑浏览、新建文件夹、删除文件/空目录、文件直接下载（支持 Range）；支持列表/卡片视图切换，图片与视频在列表和卡片中显示缩略图/封面（加载中显示骨架占位、失败回退文件/视频图标），视频支持通过管理页面重新抽帧并指定抽帧时间；大目录支持分页加载、虚拟滚动、搜索（当前目录 / 当前目录及子目录 / 所有共享目录及子目录；位于 `/` 时固定搜索所有共享目录）和排序（名称 / 大小 / 修改时间，升降序；名称使用自然排序，`c1,c2,c3,c12,c23,c33` 而非字典序 `c1,c12,c2,c23,c3,c33`）
 - 分片断点上传：原始请求体分片 PUT，不经过 multipart，支持乱序/重复分片、暂停、续传、失败重试、同名覆盖；单个文件上限默认 1TB（几百 GB 场景按需调整）
 - 安卓客户端（`android-client/`）：Kotlin + Jetpack Compose + Material 3 原生客户端，支持虚拟根目录 `/` 统一浏览共享目录、文件搜索/排序/下拉刷新、分片断点上传与下载、图片查看/幻灯片播放、视频流式播放、动态共享目录管理、外观与自定义背景等；关闭图片/视频查看器后保留原目录与滚动位置
 
@@ -78,7 +78,7 @@ curl -X POST http://127.0.0.1:22222/api/download-links \
 ### 4. 体验安卓客户端
 
 1. 准备一台 Android 10（API 29）及以上的手机，与后端服务处于同一局域网；
-2. 安装 APK：如果已有构建产物，可直接安装共享目录中的 `data/files/file-hub-client-v1.9.0-debug.apk`（该文件属于构建产物，不纳入 Git；其他机器从源码构建的方法见下文）；
+2. 安装 APK：如果已有构建产物，可直接安装共享目录中的 `data/files/file-hub-client-v1.10.0-debug.apk`（该文件属于构建产物，不纳入 Git；其他机器从源码构建的方法见下文）；
 3. 首次启动填写服务器地址：直连后端填 `http://<电脑局域网IP>:22222`；如果经过单端口路径前缀代理填 `http://<域名或IP>:<端口>/file-hub`；
 4. 点击“测试连接”，通过后保存即可浏览共享目录、上传/下载文件、查看图片和播放视频。
 
@@ -89,6 +89,7 @@ curl -X POST http://127.0.0.1:22222/api/download-links \
 | 后端 | JDK | 21+（虚拟线程与 `jpackage` 必需；已用 JDK 21 验证） |
 | 后端 | Maven | 3.9+（也可使用项目内 Maven Wrapper：Windows 用 `mvnw.cmd`，Linux/macOS 用 `./mvnw`） |
 | 后端（可选） | Redis | 默认 `file-hub.store.type=redis` 时需要；快速体验可切换 SQLite/H2。有密码时用 `SPRING_DATA_REDIS_PASSWORD`，可选 `SPRING_DATA_REDIS_DATABASE` |
+| 后端（可选） | ffmpeg | 视频封面抽帧的可选外部工具（默认关闭，使用内置 JCodec，仅支持 H.264）；需要为 HEVC / AV1 / 10bit 等视频生成封面时启用。Windows 可安装到 `D:\env\ffmpeg\bin`，Linux 用系统包管理器或静态构建安装，详见「视频封面抽帧工具（ffmpeg）」一节 |
 | 管理页前端（可选） | Node.js + npm | 仅修改 `frontend/` 源码时需要：Node.js 20 LTS+、npm 9+（已用 Node v22 / npm 10 验证）；只运行后端不需要 Node.js |
 | Android 客户端 | JDK | 17+（Android Gradle Plugin 8.7.3 最低要求；已用 JDK 17 与 JDK 21 验证，可统一使用 JDK 21） |
 | Android 客户端 | Android SDK | 需安装 `platform-tools`、`platforms;android-35`、`build-tools;35.0.0`；`compileSdk = 35`、`targetSdk = 35`、`minSdk = 29` |
@@ -158,9 +159,9 @@ export ANDROID_HOME=/path/to/android-sdk
 ./gradlew :app:testDebugUnitTest :app:assembleDebug :app:lintDebug
 ```
 
-- 调试 APK 输出：`android-client/app/build/outputs/apk/debug/file-hub-client-v1.9.0-debug.apk`；
+- 调试 APK 输出：`android-client/app/build/outputs/apk/debug/file-hub-client-v1.10.0-debug.apk`；
 - 版本号在 `android-client/app/build.gradle.kts` 的 `appVersionName` / `appVersionCode` 中修改，APK 文件名自动带版本号；
-- 真机安装：开启 USB 调试后执行 `adb install -r android-client\app\build\outputs\apk\debug\file-hub-client-v1.9.0-debug.apk`；
+- 真机安装：开启 USB 调试后执行 `adb install -r android-client\app\build\outputs\apk\debug\file-hub-client-v1.10.0-debug.apk`；
 - 如需通过共享目录分发 APK：把 APK 复制到 `data/files/`（例如 `Copy-Item ... D:\workspace\kingshine\file-hub\data\files\`），`data/` 不纳入 Git；
 - 仅配置了 debug 签名，适合内网/自用体验；正式发布请在 Android Studio 中生成签名 APK 或自行配置 release 签名；
 - 客户端图片/视频播放依赖后端 `/api/admin/files/content`（inline + Range）、`/api/admin/files/thumbnail`，以及视频封面调整使用的 `/api/admin/files/thumbnail/meta` 与 `/api/admin/files/thumbnail/refresh` 接口，当前仓库后端代码已包含。
@@ -200,6 +201,12 @@ export ANDROID_HOME=/path/to/android-sdk
 | `file-hub.thumbnail.scan-on-startup` | 启动时是否启动后台线程扫描所有共享目录，预生成视频封面并清理无效元数据 | `true` |
 | `file-hub.thumbnail.directory` | 视频封面持久化目录：`covers/*.jpg` 保存封面图片，`metadata.db` 保存 SQLite 元数据（独立于 `file-hub.store.type`） | `./data/thumbnails` |
 | `file-hub.thumbnail.size` | 持久化封面的最大边长；请求更小 `size` 时由已保存封面缩放，不重新抽帧 | `320` |
+| `file-hub.thumbnail.folder.enabled` | 是否启用文件夹缩略图；启用后文件夹内第一张图片作为文件夹封面，关闭或未配置时不生成/不返回文件夹缩略图 | `false` |
+| `file-hub.thumbnail.folder.recursive` | 文件夹内没有直接图片时是否递归子目录查找第一张图片；查找时跳过 `.file-hub` 和符号链接 | `true` |
+| `file-hub.thumbnail.ffmpeg.enabled` | 是否启用外部 `ffmpeg` 抽帧；关闭时固定使用内置 JCodec（仅支持 H.264），开启后按 `priority` 顺序调用抽帧工具 | `false` |
+| `file-hub.thumbnail.ffmpeg.executable` | `ffmpeg` 可执行文件路径（Windows 如 `D:/env/ffmpeg/bin/ffmpeg.exe`，Linux 如 `/usr/bin/ffmpeg`）；留空时按系统 `PATH` 查找 `ffmpeg` | 空 |
+| `file-hub.thumbnail.ffmpeg.priority` | 抽帧工具优先级（逗号分隔或 YAML 列表），可选值 `ffmpeg`、`jcodec`，按顺序尝试、前一个失败自动回退下一个；配置未知值或空列表时启动报错 | `ffmpeg,jcodec` |
+| `file-hub.thumbnail.ffmpeg.timeout` | 单次 `ffmpeg` 抽帧超时时间，超时强制结束子进程并视为失败 | `30s` |
 | `logging.file.path` | 应用日志输出目录（由 `logback-spring.xml` 读取），相对路径相对于进程工作目录；可用环境变量 `FILE_HUB_LOG_PATH` 覆盖 | `./logs/` |
 
 服务端与代理相关的固定配置（`application.yml`）：
@@ -250,6 +257,98 @@ $env:FILE_HUB_STORE_TYPE = "h2"
 
 > 多实例部署请使用 Redis；SQLite / H2 仅适合单实例部署（SQLite 连接池固定为 1，H2 为内嵌文件库）。
 > 多实例部署时动态共享目录配置文件应放在各实例都能访问的共享存储上，或只在一个实例开启动态目录管理；页面修改只刷新当前实例内存，不会通知其它实例。
+
+### 文件夹缩略图
+
+文件夹缩略图默认关闭；未配置或 `enabled: false` 时，浏览接口和缩略图接口都不会为文件夹生成缩略图，管理页与安卓客户端继续显示文件夹图标。
+
+启用后在 `application.yml` 或外部配置中添加：
+
+```yaml
+file-hub:
+  thumbnail:
+    folder:
+      enabled: true        # 可用环境变量 FILE_HUB_THUMBNAIL_FOLDER_ENABLED=true
+      recursive: true      # 可用环境变量 FILE_HUB_THUMBNAIL_FOLDER_RECURSIVE=false
+```
+
+- 封面规则：在文件夹内按文件名自然排序查找第一张 `jpg/jpeg/png/gif/bmp` 图片；直接子文件优先，没有时若 `recursive=true` 再按子目录名称自然排序递归查找（跳过 `.file-hub`、符号链接与无关文件）。
+- 接口：`GET /api/admin/files/thumbnail?root=...&path=<文件夹相对路径>&size=...` 返回封面 JPEG；文件夹内没有可用图片或功能关闭时返回 404，客户端自动回退文件夹图标。
+- 性能与刷新：文件夹封面解析结果内存缓存 30 秒，封面图片缩略图复用图片缩略图内存缓存（最多 256 项，按封面路径/大小/修改时间/尺寸区分）；新增或替换图片后最多约 30 秒生效，缩略图响应带 `Cache-Control: private, max-age=600`。
+- 浏览接口 `/api/admin/files` 返回 `folderThumbnailsEnabled` 字段告知客户端是否启用，管理页与安卓客户端仅在启用时请求文件夹缩略图。
+
+### 视频封面抽帧工具（ffmpeg）
+
+视频封面抽帧默认使用纯 Java 的 **JCodec**，只支持 **H.264** 编码的 MP4/MOV/MKV 等常见容器；HEVC（H.265）、AV1、10bit 等视频抽帧会失败并返回 400。可选启用外部 **ffmpeg** 抽帧以支持这些格式。
+
+#### 配置与优先级
+
+配置项位于 `file-hub.thumbnail.ffmpeg.*`（默认值见 `src/main/resources/application.yml`，外部覆盖配置可参考 `D:\app\file-hub\config\application.yml`）：
+
+```yaml
+file-hub:
+  thumbnail:
+    ffmpeg:
+      # 是否启用外部 ffmpeg；false 时固定使用内置 JCodec
+      enabled: true
+      # ffmpeg 可执行文件；留空时按 PATH 查找 ffmpeg
+      executable: D:/env/ffmpeg/bin/ffmpeg.exe
+      # 抽帧工具优先级：按顺序调用，前一个失败自动回退下一个；可选 ffmpeg、jcodec
+      priority: ffmpeg,jcodec
+      # 单次抽帧超时
+      timeout: 30s
+```
+
+- `enabled: false`（默认）：只使用 JCodec，行为与旧版本一致，不会探测或调用 ffmpeg。
+- `enabled: true`：按 `priority` 顺序依次尝试 `ffmpeg`、`jcodec`；例如 `ffmpeg,jcodec` 表示优先 ffmpeg，失败（找不到程序、超时、非零退出或无帧输出）后再尝试 JCodec；`jcodec,ffmpeg` 则相反；只写 `ffmpeg` 表示不回退。
+- 自动模式（未指定抽帧时间）：每个工具先取约 1 秒处帧，失败（如视频短于 1 秒）再回退首帧；指定时间模式严格按该秒数抽帧，超出视频时长或解码失败时交给下一个工具。
+- 服务启动日志出现 `视频封面抽帧工具已启用 ffmpeg: executable=..., priority=..., timeout=...ms` 表示启用生效。所有配置也支持环境变量：`FILE_HUB_THUMBNAIL_FFMPEG_ENABLED`、`FILE_HUB_THUMBNAIL_FFMPEG_EXECUTABLE`、`FILE_HUB_THUMBNAIL_FFMPEG_PRIORITY`、`FILE_HUB_THUMBNAIL_FFMPEG_TIMEOUT`。
+- 启用 ffmpeg 后首次启动（或首次请求）会自动重试此前状态为 `FAILED` 的视频封面（元数据记录了抽帧方案 `extractor`，方案变化时重试一次），无需清空 `metadata.db`；已 `READY` 的封面不会重抽。也可在管理页面对单个视频点击「调整视频封面」重新抽帧。
+
+#### Windows 部署 ffmpeg
+
+1. 获取 ffmpeg 静态构建（任选其一）：
+   - 使用项目所在机器已有的 Jellyfin FFmpeg（本项目验证使用 `ffmpeg version 7.1.4-Jellyfin`，已提取到 `D:\env\ffmpeg\bin\ffmpeg.exe`）；或
+   - 从 [gyan.dev](https://www.gyan.dev/ffmpeg/builds/) 下载 `ffmpeg-release-essentials.zip`，或从 [BtbN/FFmpeg-Builds](https://github.com/BtbN/FFmpeg-Builds/releases) 下载 `ffmpeg-master-latest-win64-gpl.zip`。
+2. 解压后把 `bin\ffmpeg.exe` 复制到固定目录（本机为 `D:\env\ffmpeg\bin\ffmpeg.exe`；同目录的 `ffprobe.exe` 仅便于排查，不是必需）。
+3. 验证可执行：
+   ```powershell
+   D:\env\ffmpeg\bin\ffmpeg.exe -version
+   ```
+4. 在服务的外部配置 `D:\app\file-hub\config\application.yml` 的 `file-hub.thumbnail.ffmpeg` 下设置 `enabled: true`、`executable: D:/env/ffmpeg/bin/ffmpeg.exe`（`priority`/`timeout` 可按需调整）。
+5. 重启服务生效（管理员终端）：
+   ```powershell
+   D:\app\file-hub\service\file-hub-service.exe restart
+   ```
+   然后查看 `D:\app\file-hub\logs\file-hub.log` 中的 `视频封面抽帧工具已启用 ffmpeg` 日志，并确认失败视频已变为 `READY`。
+
+#### Linux 部署 ffmpeg
+
+1. 安装方式任选其一：
+   - Debian / Ubuntu：`sudo apt-get update && sudo apt-get install -y ffmpeg`（通常为 `/usr/bin/ffmpeg`）
+   - RHEL / Rocky / AlmaLinux：`sudo dnf install -y epel-release && sudo dnf install -y ffmpeg`（或启用 RPM Fusion 后安装）
+   - Arch Linux：`sudo pacman -S ffmpeg`
+   - 无 root、离线或系统源版本过旧时，使用静态构建：从 [BtbN/FFmpeg-Builds](https://github.com/BtbN/FFmpeg-Builds/releases) 下载 `ffmpeg-master-latest-linux64-gpl.tar.xz`（或其它静态构建），解压后把 `bin/ffmpeg` 放到 `/opt/ffmpeg/bin/ffmpeg`：
+     ```bash
+     sudo mkdir -p /opt/ffmpeg
+     sudo tar -xJf ffmpeg-master-latest-linux64-gpl.tar.xz -C /opt/ffmpeg --strip-components=1
+     sudo chmod +x /opt/ffmpeg/bin/ffmpeg
+     sudo ln -sf /opt/ffmpeg/bin/ffmpeg /usr/local/bin/ffmpeg
+     ```
+2. 验证：`ffmpeg -version`（或 `/opt/ffmpeg/bin/ffmpeg -version`）。
+3. 在部署外部配置（如 `/opt/file-hub/config/application.yml`）中设置：
+   ```yaml
+   file-hub:
+     thumbnail:
+       ffmpeg:
+         enabled: true
+         # 已安装到 PATH（/usr/bin/ffmpeg 或 /usr/local/bin/ffmpeg）时可留空；否则写绝对路径
+         executable: /opt/ffmpeg/bin/ffmpeg
+         priority: ffmpeg,jcodec
+         timeout: 30s
+   ```
+4. 重启服务（如 `sudo systemctl restart file-hub`，按实际服务管理方式操作），并在启动日志确认 `视频封面抽帧工具已启用 ffmpeg`。
+5. 说明：`ffmpeg` 不随 jpackage app-image 打包，需在部署机器单独安装；运行服务的系统用户必须有该文件的执行权限。容器/无网络环境可把静态 `ffmpeg` 二进制挂载到容器内任意路径，并用 `executable` 指定绝对路径。
 
 ### 动态共享目录管理
 
@@ -347,7 +446,7 @@ curl -H "Range: bytes=0-1023" -o part.bin http://localhost:22222/d/k3X9aB2mQ7
   - **平板/窄屏**（≤ 900px）：隐藏侧栏，通过面包屑和根目录文件列表进入各共享目录，不再提供顶部共享目录下拉框，文件列表切换为卡片行（名称、大小/时间、操作）。
   - **手机端**（≤ 640px）：顶部精简为图标按钮，操作按钮占满工具栏，上传队列变为底部抽屉并适配安全区。
 - 页面功能：统一根目录 `/` 视图（列出全部共享目录，点击进入；在具体共享目录内才允许上传/新建文件夹）、进入/返回目录（共享目录根目录返回 `/`）、面包屑跳转（`/` > 共享目录名 > 子目录）、刷新、新建文件夹、删除文件或空文件夹（有确认弹窗）、下载文件（走 Range 下载端点）、上传文件/文件夹（自动按 `webkitRelativePath` 创建目标子路径）、上传队列管理（暂停/继续/取消/重试/覆盖并重试/选择原文件续传）、清除已完成任务。
-- 文件列表缩略图：图片（`jpg/jpeg/png/gif/bmp/webp/avif`）和视频（`mp4/m4v/mov/mkv/webm/3gp/avi/flv/ts/mpg/mpeg/wmv`）行内请求 `/api/admin/files/thumbnail?size=160` 显示 44×44 缩略图，视频缩略图复用持久化封面；请求带 `v=修改时间-大小-重新抽帧版本` 参数避免覆盖文件或重新抽帧后命中旧缓存；仅渲染可视区域行，加载中显示骨架、图片或视频抽帧失败自动回退对应图标，其他文件与目录保持原图标。移动端同样显示缩略图。
+- 文件列表缩略图：图片（`jpg/jpeg/png/gif/bmp/webp/avif`）和视频（`mp4/m4v/mov/mkv/webm/3gp/avi/flv/ts/mpg/mpeg/wmv`）行内请求 `/api/admin/files/thumbnail?size=160` 显示 44×44 缩略图，视频缩略图复用持久化封面；启用 `file-hub.thumbnail.folder.enabled=true` 后文件夹同样显示其第一张图片的缩略图（无图片或关闭时回退文件夹图标）；请求带 `v=修改时间-大小-重新抽帧版本` 参数避免覆盖文件或重新抽帧后命中旧缓存；仅渲染可视区域行，加载中显示骨架、图片或视频抽帧失败自动回退对应图标，其他文件与目录保持原图标。移动端同样显示缩略图。
 - 列表/卡片视图切换：排序栏右侧提供「列表视图 / 卡片视图」切换按钮，选择保存到 `localStorage`（键 `file-hub-view-mode`），刷新或重新打开页面后保持当前视图。卡片视图类似 Windows 资源管理器平铺视图：按容器宽度自适应列数（桌面常见 4–6 列，手机 2 列），目录显示大文件夹图标，图片/视频卡片请求 `size=256` 缩略图；卡片名称最多两行，下方显示大小/修改时间（搜索模式显示所属共享目录与路径）；下载/删除按钮在桌面端悬停或键盘聚焦时显示，触屏与窄屏常驻；视频条目在列表操作列与卡片操作区额外提供「调整视频封面」按钮，弹窗中可预览封面、查看当前状态、输入抽帧秒数重新抽帧或恢复自动抽帧，抽帧失败时保留原封面并在弹窗内显示后端错误；切换视图时按第一个可见条目保持大致滚动位置。
 - 动态目录管理：「管理目录」弹窗在所有屏幕尺寸可用；列出静态/动态目录、路径、缺失策略及动态配置文件路径。开关开启时可新增/编辑（名称、路径、缺失策略）和删除（内联确认并说明旧链接失效、上传任务清理、业务文件保留）；保存/删除中防重复提交，失败信息内联展示，操作后自动刷新目录列表与管理弹窗，删除当前所在目录后返回根目录 `/`（如无可用目录则显示空态），toast 汇总失效链接数、清理上传任务数与警告。开关关闭时只展示静态目录与开启提示，不提供写按钮。
 - 大目录浏览：
@@ -385,9 +484,9 @@ npm run dev         # 可选：http://localhost:5173，/api 与 /d 代理到 127
 | `DELETE` | `/api/admin/files?root=&path=` | 删除文件或**空目录**，成功 `204`，非空目录返回 `409`；删除文件时立即清理该路径对应的视频封面元数据与封面文件 |
 | `GET` / `HEAD` | `/api/admin/files/download?root=&path=` | 直接下载共享目录内文件，支持与 `/d/{code}` 相同的 `Range`（单段）、`If-Range`、`HEAD` 语义；`Content-Disposition: attachment`、`Cache-Control: no-store` |
 | `GET` / `HEAD` | `/api/admin/files/content?root=&path=` | 媒体内联访问接口（供安卓客户端图片查看器、视频播放器使用）：`Content-Disposition: inline`、`Cache-Control: private, no-cache`、`ETag`、`Last-Modified`，同样支持 `Range`（单段）、`If-Range`、`HEAD` |
-| `GET` | `/api/admin/files/thumbnail?root=&path=&size=320` | 服务端生成图片缩略图或视频封面（JPEG，`size` 范围 64–1024，按比例缩放）；视频自动模式通过纯 Java JCodec 抽取约 1 秒处帧（失败时回退首帧），支持 H.264 编码的 MP4/MOV/MKV 等常见容器，并发限制 2 个；视频封面按 `root + 相对路径` 持久化到磁盘与 SQLite 元数据（记录原视频大小/修改时间，未变化时直接复用，不再重复抽帧；失败结果也记录为 `FAILED` 避免反复探测），响应 `Cache-Control: private, max-age=600`，ETag/缓存键包含封面生成版本，重新抽帧后立即失效；图片缩略图仍使用内存 LRU 缓存（最多 256 项）；不支持的图片格式回退原图（不超过 50MB），无法抽帧的视频返回 400（客户端显示占位图标） |
+| `GET` | `/api/admin/files/thumbnail?root=&path=&size=320` | 服务端生成图片缩略图或视频封面（JPEG，`size` 范围 64–1024，按比例缩放）；启用 `file-hub.thumbnail.folder.enabled=true` 时 `path` 可指向文件夹，返回文件夹内自然排序第一张图片（直接子文件优先，再按 `recursive` 递归子目录）的缩略图；视频自动模式默认通过内置 JCodec 抽取约 1 秒处帧（失败时回退首帧），仅支持 H.264 编码的 MP4/MOV/MKV 等常见容器；启用 `file-hub.thumbnail.ffmpeg.enabled=true` 后按 `file-hub.thumbnail.ffmpeg.priority` 顺序调用外部 ffmpeg / JCodec（ffmpeg 支持 HEVC、AV1 等编码，前一个工具失败自动回退下一个），并发限制 2 个；视频封面按 `root + 相对路径` 持久化到磁盘与 SQLite 元数据（记录原视频大小/修改时间，未变化时直接复用，不再重复抽帧；失败结果也记录为 `FAILED` 避免反复探测，抽帧方案变化后重试一次），响应 `Cache-Control: private, max-age=600`，ETag/缓存键包含封面生成版本，重新抽帧后立即失效；图片缩略图仍使用内存 LRU 缓存（最多 256 项）；不支持的图片格式回退原图（不超过 50MB），无法抽帧的视频返回 400（客户端显示占位图标） |
 | `GET` | `/api/admin/files/thumbnail/meta?root=&path=` | 查询视频封面当前元数据：`{status, width, height, frameTimeSeconds, customTime, generatedAt}`；`status` 可为 `READY` / `FAILED` / `MISSING`（尚未生成），`customTime=true` 表示该封面由用户指定时间抽取；非视频文件返回 `400`，文件不存在返回 `404` |
-| `POST` | `/api/admin/files/thumbnail/refresh` | 请求体 `{root, path, timeSeconds?}` 强制重新抽取视频封面并返回最新元数据（结构同上）；`timeSeconds` 省略或为 `null` 时恢复自动选帧（约 1 秒处，失败回退首帧），指定时必须是 `0`–`2592000` 的秒数（`0` 表示第一帧，超出视频时长时由 JCodec 取末尾帧或失败），指定时间会记录为手动封面，源视频变化后仍按该时间重抽；指定时间抽帧失败不会覆盖已有可用封面，返回 `400` 并带明确原因；非视频文件返回 `400`，文件不存在返回 `404` |
+| `POST` | `/api/admin/files/thumbnail/refresh` | 请求体 `{root, path, timeSeconds?}` 强制重新抽取视频封面并返回最新元数据（结构同上）；`timeSeconds` 省略或为 `null` 时恢复自动选帧（约 1 秒处，失败回退首帧），指定时必须是 `0`–`2592000` 的秒数（`0` 表示第一帧，超出视频时长时由当前抽帧工具取末尾帧或失败），指定时间会记录为手动封面，源视频变化后仍按该时间重抽；指定时间抽帧失败不会覆盖已有可用封面，返回 `400` 并带明确原因；非视频文件返回 `400`，文件不存在返回 `404` |
 | `POST` | `/api/admin/uploads` | 初始化上传：`{root, targetPath, fileName, size, overwrite?}`；`targetPath` 不存在时自动创建，`overwrite` 默认 `false`；目标已存在且不覆盖返回 `409`，超出 `max-file-size` 返回 `413` |
 | `GET` | `/api/admin/uploads/{uploadId}` | 查询上传会话与已上传分片；不存在/已过期/已完成返回 `404` |
 | `PUT` | `/api/admin/uploads/{uploadId}/parts/{partNumber}` | 上传分片，`partNumber` 从 0 开始，`Content-Type: application/octet-stream`，请求体为分片原始字节；长度必须与该分片预期长度一致，重复上传同一分片幂等成功 |
@@ -397,8 +496,8 @@ npm run dev         # 可选：http://localhost:5173，/api 与 /d 代理到 127
 视频封面持久化要点：
 
 - 封面目录由 `file-hub.thumbnail.directory` 配置（默认 `./data/thumbnails`）：`covers/<sha256(root + "\0" + 相对路径)>.jpg` 保存封面图片，`metadata.db` 为独立的 SQLite 元数据库（不依赖 `file-hub.store.type`，Redis / SQLite / H2 模式通用）。
-- `video_thumbnail` 表按 `(root, rel_path)` 主键记录原视频 `source_size`、`source_mtime`、封面文件名、宽高、状态（`READY` / `FAILED`）、生成时间、`frame_time_ms`（实际/指定抽帧时间，毫秒，旧数据可为空）与 `custom_time`（是否用户手动指定时间）；旧版 `metadata.db` 启动时自动 `ALTER TABLE` 补充缺失列，无需手删数据库。请求封面时若源视频大小与修改时间均未变化且封面文件存在，直接读取磁盘封面（请求更小尺寸时仅缩放已存 JPEG），不再抽帧；手动时间封面在源视频变化后仍沿用 `frame_time_ms` 重抽。
-- `POST /api/admin/files/thumbnail/refresh` 绕过缓存/失败状态强制重抽并更新 `generated_at`（保证严格递增，用作 ETag 与前端缓存版本）；手动指定时间抽帧失败时若已有同源可用封面则保留原封面与元数据并返回 400，否则记录 `FAILED` 与本次 `frame_time_ms`/`custom_time` 方便界面回显后继续调整；`AWTFrameGrab.getFrame(file, seconds)` 对超出视频时长的秒数可能返回末尾帧而不是失败。显式重抽和源变化重抽仍共用并发信号量（默认 2）与按路径分段锁。
+- `video_thumbnail` 表按 `(root, rel_path)` 主键记录原视频 `source_size`、`source_mtime`、封面文件名、宽高、状态（`READY` / `FAILED`）、生成时间、`frame_time_ms`（实际/指定抽帧时间，毫秒，旧数据可为空）、`custom_time`（是否用户手动指定时间）与 `extractor`（生成该记录的抽帧方案，如 `jcodec`、`ffmpeg+jcodec`；旧数据为空按 `jcodec` 处理）；旧版 `metadata.db` 启动时自动 `ALTER TABLE` 补充缺失列，无需手删数据库。请求封面时若源视频大小与修改时间均未变化且封面文件存在，直接读取磁盘封面（请求更小尺寸时仅缩放已存 JPEG），不再抽帧；手动时间封面在源视频变化后仍沿用 `frame_time_ms` 重抽。`FAILED` 记录在同一抽帧方案下不会反复重试；当配置切换抽帧方案（如启用 ffmpeg）后，下次扫描或请求会按新方案重试一次并更新 `extractor`。
+- `POST /api/admin/files/thumbnail/refresh` 绕过缓存/失败状态强制重抽并更新 `generated_at`（保证严格递增，用作 ETag 与前端缓存版本）；手动指定时间抽帧失败时若已有同源可用封面则保留原封面与元数据并返回 400，否则记录 `FAILED` 与本次 `frame_time_ms`/`custom_time`/`extractor` 方便界面回显后继续调整；默认 JCodec（`AWTFrameGrab.getFrame(file, seconds)`）对超出视频时长的秒数可能返回末尾帧而不是失败，启用 ffmpeg 时超出时长或无法解码会返回失败并回退优先级中的下一个工具。显式重抽和源变化重抽仍共用并发信号量（默认 2）与按路径分段锁。
 - 视频通过管理接口删除时立即删除对应元数据与封面；动态共享目录修改或删除时清理该共享目录的全部封面元数据；原视频被外部删除、被替换或封面文件缺失时，由启动扫描与后续请求自动清理或重建。
 - 程序启动后由后台守护线程 `video-thumbnail-scanner` 遍历所有共享目录（跳过 `.file-hub` 内部目录与符号链接），预生成缺失/过期的视频封面，并清理源文件已不存在的元数据及未被引用的孤立封面文件；可通过 `file-hub.thumbnail.scan-on-startup=false` 关闭启动扫描。
 - 通过分片上传接口完成视频上传后，单线程后台队列 `video-thumbnail-upload` 会自动抽帧并写入封面文件与元数据，不阻塞 `complete` 响应；覆盖上传视频时会按新文件的大小/修改时间刷新封面，抽帧失败只记录 `FAILED` 元数据与日志，不影响上传成功。
@@ -552,7 +651,7 @@ mvn test -Dfile-hub.test.redis=true -Dfile-hub.test.redis.port=6379 -Dfile-hub.t
 
 > 服务连接带密码的 Redis 时，通过环境变量 `SPRING_DATA_REDIS_PASSWORD` 传入密码（Spring Boot 标准配置），可选 `SPRING_DATA_REDIS_DATABASE` 指定数据库编号。
 
-测试覆盖：三种存储下的注册/下载、HEAD、Range（首段/中段/末尾/开放区间/后缀/越界 416/非法 Range/多段/If-Range）、多共享目录、共享目录缺失策略（全局策略、单目录覆盖、非法策略与副作用顺序）、鉴权与路径越界校验、TTL 默认值/上限/过期 404、文件变化 410、过期记录物理清理、`ForwardedUrlApiTest` 验证单端口代理场景下按 `X-Forwarded-*` 生成外部短链、`SyncFileHubApiTest` 验证慢速下载超过异步超时配置时不会被截断、`AdminFileUploadApiTest` 验证目录浏览/创建/删除/越界拦截、管理下载 Range、分片断点上传（乱序、重复幂等、缺片 409、短分片 400）、覆盖写入冲突 409 与 `overwrite=true` 覆盖、取消会话、视频上传完成后自动抽帧并持久化封面；`AdminFileBrowseSearchTest` 验证分页、三种搜索范围、大小写不敏感、目录匹配、跨共享目录结果、排序升降序、隐藏目录排除和非法参数 400；`AdminMediaApiTest` 验证安卓客户端依赖的 `/api/admin/files/content`（inline、HEAD、Range、ETag 缓存响应）与 `/api/admin/files/thumbnail`（图片 JPEG 缩略图、视频 H.264 抽帧封面持久化与复用、删除视频同步清理封面与元数据、参数校验、不支持的格式回退、损坏视频返回 400 并持久化失败状态），以及 `/api/admin/files/thumbnail/meta` 与 `/api/admin/files/thumbnail/refresh`（MISSING→READY 状态、指定 0 秒与 1 秒抽帧得到不同颜色帧并持久化 `frame_time_ms/custom_time`、恢复自动抽帧、非法时间/非视频/不存在文件校验、失败请求不破坏已有封面、损坏视频重抽记录 FAILED）；`VideoThumbnailMetadataStoreTest` 验证旧表结构自动迁移与抽帧时间/手动标记持久化；`VideoThumbnailScanTest` 验证启动后台线程扫描多个共享目录预生成封面、记录失败视频、清理失效元数据与孤立封面文件；`DynamicRootStartupTest` 验证动态配置加载、缺失策略/损坏配置与启动行为，`DynamicRootDisabledTest` 验证关闭开关后的只读限制，`DynamicRootApiTest` 验证动态目录完整生命周期（静态只读、增删改落盘、旧链接与上传清理、业务文件保留、参数/冲突/失败回滚），以及三种存储下按目录删除映射（默认共 77 个测试，其中 11 个 Redis 测试跳过、66 个通过；启用 Redis 后全部执行）。
+测试覆盖：三种存储下的注册/下载、HEAD、Range（首段/中段/末尾/开放区间/后缀/越界 416/非法 Range/多段/If-Range）、多共享目录、共享目录缺失策略（全局策略、单目录覆盖、非法策略与副作用顺序）、鉴权与路径越界校验、TTL 默认值/上限/过期 404、文件变化 410、过期记录物理清理、`ForwardedUrlApiTest` 验证单端口代理场景下按 `X-Forwarded-*` 生成外部短链、`SyncFileHubApiTest` 验证慢速下载超过异步超时配置时不会被截断、`AdminFileUploadApiTest` 验证目录浏览/创建/删除/越界拦截、管理下载 Range、分片断点上传（乱序、重复幂等、缺片 409、短分片 400）、覆盖写入冲突 409 与 `overwrite=true` 覆盖、取消会话、视频上传完成后自动抽帧并持久化封面；`AdminFileBrowseSearchTest` 验证分页、三种搜索范围、大小写不敏感、目录匹配、跨共享目录结果、排序升降序、隐藏目录排除和非法参数 400；`NaturalSortBrowseTest` 验证名称自然排序 `c1,c2,c3,c12,c23,c33` 及降序；`NaturalOrderTest` 验证数字段/内嵌数字/大小写比较；`FolderThumbnailServiceTest` 验证文件夹封面开关、直接图片优先、自然名称顺序、递归开关、内部目录跳过与无图场景；`FolderThumbnailApiTest` 验证文件夹缩略图接口返回第一张图片、递归子目录、无图/仅内部目录返回 404 以及 `folderThumbnailsEnabled` 标记；`AdminMediaApiTest` 额外验证文件夹缩略图默认关闭返回 404；`AdminMediaApiTest` 验证安卓客户端依赖的 `/api/admin/files/content`（inline、HEAD、Range、ETag 缓存响应）与 `/api/admin/files/thumbnail`（图片 JPEG 缩略图、视频 H.264 抽帧封面持久化与复用、删除视频同步清理封面与元数据、参数校验、不支持的格式回退、损坏视频返回 400 并持久化失败状态），以及 `/api/admin/files/thumbnail/meta` 与 `/api/admin/files/thumbnail/refresh`（MISSING→READY 状态、指定 0 秒与 1 秒抽帧得到不同颜色帧并持久化 `frame_time_ms/custom_time`、恢复自动抽帧、非法时间/非视频/不存在文件校验、失败请求不破坏已有封面、损坏视频重抽记录 FAILED）；`VideoThumbnailMetadataStoreTest` 验证旧表结构自动迁移与抽帧时间/手动标记/抽帧方案持久化；`FfmpegFrameExtractorTest` 验证外部 ffmpeg 抽帧与异常输入（本机未安装 ffmpeg 时自动跳过）；`VideoThumbnailScanTest` 验证启动后台线程扫描多个共享目录预生成封面、记录失败视频、清理失效元数据与孤立封面文件；`DynamicRootStartupTest` 验证动态配置加载、缺失策略/损坏配置与启动行为，`DynamicRootDisabledTest` 验证关闭开关后的只读限制，`DynamicRootApiTest` 验证动态目录完整生命周期（静态只读、增删改落盘、旧链接与上传清理、业务文件保留、参数/冲突/失败回滚），以及三种存储下按目录删除映射（默认共 92 个测试，其中 11 个 Redis 测试跳过、81 个通过；启用 Redis 后全部执行）。
 
 前端管理页构建校验（Vue 3 + Vite）：
 
@@ -572,7 +671,7 @@ npm run build
 
 - 服务器连接配置：填写基础地址（支持单端口反向代理路径前缀，例如 `http://192.168.1.10:22222/file-hub`），支持测试连接与保存；允许内网 HTTP 明文访问
 - 共享目录：以虚拟根目录 `/` 统一展示所有静态/动态共享目录（根目录下以文件夹形式列出，点击进入具体共享目录后才允许上传与新建文件夹）；固定面包屑从 `/` 开始；支持返回上级（共享目录根目录返回 `/`，在 `/` 再按返回才询问是否退出）与下拉刷新
-- 文件浏览：分页加载、虚拟滚动（`LazyColumn` 列表 / `LazyVerticalGrid` 卡片）、列表与卡片视图切换（按钮位于排序/升序工具区，切换时保留首个可见条目位置，选择持久化到本地设置，默认列表视图）、搜索（在具体共享目录内可选当前目录/当前目录及子目录/全部共享目录；在 `/` 下固定搜索所有共享目录）、排序（名称/大小/修改时间，升降序）；卡片视图自适应列宽约 132dp（手机约 2–3 列，平板/横屏更多列），目录使用文件夹渐变卡片，图片/视频显示缩略图或封面（视频叠加播放角标），名称最多两行，右上角常驻更多操作菜单；列表项与卡片均加载缩略图/封面（视频封面走 `/api/admin/files/thumbnail`，加载中或无法抽帧时显示占位图标）；`/` 下的共享目录条目隐藏下载、删除、封面与更多操作菜单
+- 文件浏览：分页加载、虚拟滚动（`LazyColumn` 列表 / `LazyVerticalGrid` 卡片）、列表与卡片视图切换（按钮位于排序/升序工具区，切换时保留首个可见条目位置，选择持久化到本地设置，默认列表视图）、搜索（在具体共享目录内可选当前目录/当前目录及子目录/全部共享目录；在 `/` 下固定搜索所有共享目录）、排序（名称/大小/修改时间，升降序；名称使用自然排序如 `c1,c2,c3,c12`）；卡片视图自适应列宽约 132dp（手机约 2–3 列，平板/横屏更多列），目录使用文件夹渐变卡片（服务端启用 `file-hub.thumbnail.folder.enabled` 时显示文件夹缩略图，否则/失败时显示文件夹图标），图片/视频显示缩略图或封面（视频叠加播放角标），名称最多两行，右上角常驻更多操作菜单；列表项与卡片均加载缩略图/封面（视频封面走 `/api/admin/files/thumbnail`，加载中或无法抽帧时显示占位图标）；`/` 下的共享目录条目隐藏下载、删除、封面与更多操作菜单
 - 文件操作：新建文件夹、删除文件/空目录（需确认）、下载到系统下载目录；视频条目更多菜单提供「调整视频封面」，弹窗展示当前封面与状态，可输入抽帧秒数重新抽帧或恢复自动抽帧，成功后通过版本参数刷新列表/卡片封面缩略图
 - 上传：选择文件或文件夹（SAF）、按服务端分片大小分片断点上传、暂停/继续/取消/重试、409 冲突提供“覆盖并重试”、任务持久化到本地，未完成任务重启后可继续；上传完成自动刷新目录
 - 动态共享目录管理：查看静态/动态目录与缺失策略、动态开关状态与配置文件路径；动态开启时支持新增、编辑、删除，删除/修改后提示失效链接数、清理上传任务数，静态目录只读
@@ -587,6 +686,6 @@ npm run build
 
 Android 客户端所需 JDK 17 / Android SDK 35 / Gradle Wrapper 环境要求、命令行构建与测试命令、APK 输出路径及真机安装步骤见上文 [构建与运行](#构建与运行) 中的“Android 客户端”小节。
 
-- 调试 APK 输出：`android-client/app/build/outputs/apk/debug/file-hub-client-v1.9.0-debug.apk`（版本号由 `app/build.gradle.kts` 的 `appVersionName` 控制，文件名自动带版本；debug 签名仅用于测试，正式发布需自行配置 release 签名）。
+- 调试 APK 输出：`android-client/app/build/outputs/apk/debug/file-hub-client-v1.10.0-debug.apk`（版本号由 `app/build.gradle.kts` 的 `appVersionName` 控制，文件名自动带版本；debug 签名仅用于测试，正式发布需自行配置 release 签名）。
 - 运行单元测试与静态检查：`cd android-client` 后执行 `.\gradlew.bat :app:testDebugUnitTest :app:lintDebug`（Linux/macOS 使用 `./gradlew`）。
 - 当前验证环境无 Android 模拟器/真机，已完成 Gradle 构建、单元测试、Android Lint 以及后端接口契约联调；安装到真机后可直接在首次启动页填写服务地址使用。正式环境建议在服务端前加 HTTPS 反向代理，客户端默认允许 HTTP 仅用于内网联调。

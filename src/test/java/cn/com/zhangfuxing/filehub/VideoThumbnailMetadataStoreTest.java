@@ -49,7 +49,7 @@ class VideoThumbnailMetadataStoreTest {
 
         try (VideoThumbnailMetadataStore store = new VideoThumbnailMetadataStore(db)) {
             List<String> columns = tableColumns(db);
-            assertThat(columns).contains("frame_time_ms", "custom_time");
+            assertThat(columns).contains("frame_time_ms", "custom_time", "extractor");
 
             VideoThumbnailMetadataStore.Metadata legacy = store.find("local", "legacy.mp4").orElseThrow();
             assertThat(legacy.thumbnailFile()).isEqualTo("legacy.jpg");
@@ -58,20 +58,23 @@ class VideoThumbnailMetadataStoreTest {
 
             VideoThumbnailMetadataStore.Metadata updated = new VideoThumbnailMetadataStore.Metadata(
                     "local", "legacy.mp4", 100, 200, "legacy.jpg", 320, 180,
-                    VideoThumbnailMetadataStore.STATUS_READY, 301, 1250L, true);
+                    VideoThumbnailMetadataStore.STATUS_READY, 301, 1250L, true, "ffmpeg+jcodec");
             store.upsert(updated);
             VideoThumbnailMetadataStore.Metadata saved = store.find("local", "legacy.mp4").orElseThrow();
             assertThat(saved.frameTimeMs()).isEqualTo(1250L);
             assertThat(saved.customTime()).isTrue();
             assertThat(saved.generatedAt()).isEqualTo(301L);
+            assertThat(saved.extractor()).isEqualTo("ffmpeg+jcodec");
+            assertThat(legacy.extractor()).isNull();
 
             store.upsert(new VideoThumbnailMetadataStore.Metadata(
                     "local", "new.mp4", 10, 20, null, 0, 0,
-                    VideoThumbnailMetadataStore.STATUS_FAILED, 400, 500L, false));
+                    VideoThumbnailMetadataStore.STATUS_FAILED, 400, 500L, false, "jcodec"));
             VideoThumbnailMetadataStore.Metadata failed = store.find("local", "new.mp4").orElseThrow();
             assertThat(failed.ready()).isFalse();
             assertThat(failed.frameTimeMs()).isEqualTo(500L);
             assertThat(failed.customTime()).isFalse();
+            assertThat(failed.extractor()).isEqualTo("jcodec");
         }
     }
 

@@ -35,13 +35,14 @@ public class VideoThumbnailMetadataStore implements AutoCloseable {
                 generated_at   BIGINT        NOT NULL,
                 frame_time_ms  BIGINT,
                 custom_time    INTEGER       NOT NULL DEFAULT 0,
+                extractor      VARCHAR(64),
                 PRIMARY KEY (root, rel_path)
             )
             """;
 
     private static final String SELECT_COLUMNS = """
             SELECT root, rel_path, source_size, source_mtime, thumbnail_file,
-                   width, height, status, generated_at, frame_time_ms, custom_time
+                   width, height, status, generated_at, frame_time_ms, custom_time, extractor
             FROM video_thumbnail
             """;
 
@@ -76,6 +77,9 @@ public class VideoThumbnailMetadataStore implements AutoCloseable {
         if (!columns.contains("custom_time")) {
             jdbcTemplate.execute("ALTER TABLE video_thumbnail ADD COLUMN custom_time INTEGER NOT NULL DEFAULT 0");
         }
+        if (!columns.contains("extractor")) {
+            jdbcTemplate.execute("ALTER TABLE video_thumbnail ADD COLUMN extractor VARCHAR(64)");
+        }
     }
 
     public synchronized Optional<Metadata> find(String root, String relPath) {
@@ -94,12 +98,12 @@ public class VideoThumbnailMetadataStore implements AutoCloseable {
                         UPDATE video_thumbnail
                         SET source_size = ?, source_mtime = ?, thumbnail_file = ?,
                             width = ?, height = ?, status = ?, generated_at = ?,
-                            frame_time_ms = ?, custom_time = ?
+                            frame_time_ms = ?, custom_time = ?, extractor = ?
                         WHERE root = ? AND rel_path = ?
                         """,
                 metadata.sourceSize(), metadata.sourceMtime(), metadata.thumbnailFile(),
                 metadata.width(), metadata.height(), metadata.status(), metadata.generatedAt(),
-                metadata.frameTimeMs(), metadata.customTime() ? 1 : 0,
+                metadata.frameTimeMs(), metadata.customTime() ? 1 : 0, metadata.extractor(),
                 metadata.root(), metadata.relPath());
         if (updated > 0) {
             return;
@@ -107,12 +111,13 @@ public class VideoThumbnailMetadataStore implements AutoCloseable {
         jdbcTemplate.update("""
                         INSERT INTO video_thumbnail
                             (root, rel_path, source_size, source_mtime, thumbnail_file,
-                             width, height, status, generated_at, frame_time_ms, custom_time)
-                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                             width, height, status, generated_at, frame_time_ms, custom_time, extractor)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                         """,
                 metadata.root(), metadata.relPath(), metadata.sourceSize(), metadata.sourceMtime(),
                 metadata.thumbnailFile(), metadata.width(), metadata.height(), metadata.status(),
-                metadata.generatedAt(), metadata.frameTimeMs(), metadata.customTime() ? 1 : 0);
+                metadata.generatedAt(), metadata.frameTimeMs(), metadata.customTime() ? 1 : 0,
+                metadata.extractor());
     }
 
     public synchronized Optional<Metadata> delete(String root, String relPath) {
@@ -155,7 +160,8 @@ public class VideoThumbnailMetadataStore implements AutoCloseable {
                 rs.getString("status"),
                 rs.getLong("generated_at"),
                 frameTimeMs,
-                rs.getInt("custom_time") != 0);
+                rs.getInt("custom_time") != 0,
+                rs.getString("extractor"));
     }
 
     private static void ensureParentDirectory(Path filePath) {
@@ -180,7 +186,8 @@ public class VideoThumbnailMetadataStore implements AutoCloseable {
                            String status,
                            long generatedAt,
                            Long frameTimeMs,
-                           boolean customTime) {
+                           boolean customTime,
+                           String extractor) {
 
         public boolean ready() {
             return STATUS_READY.equals(status);

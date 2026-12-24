@@ -32,6 +32,7 @@ const entries = ref([])
 const total = ref(0)
 const hasMore = ref(false)
 const loadedPage = ref(0)
+const folderThumbnailsEnabled = ref(false)
 const loadingRoots = ref(true)
 const loadingInitial = ref(false)
 const loadingMore = ref(false)
@@ -615,6 +616,7 @@ async function reloadEntries() {
     const data = await adminApi.browse(browseParams(0), { signal: activeController.signal })
     if (token !== browseToken) return
     entries.value = Array.isArray(data.entries) ? data.entries : []
+    folderThumbnailsEnabled.value = Boolean(data.folderThumbnailsEnabled)
     const parsedTotal = Number(data.total)
     total.value = Number.isFinite(parsedTotal) ? parsedTotal : entries.value.length
     hasMore.value = Boolean(data.hasMore)
@@ -647,6 +649,7 @@ async function loadMore() {
     if (token !== browseToken) return
     const incoming = Array.isArray(data.entries) ? data.entries : []
     entries.value.push(...incoming)
+    folderThumbnailsEnabled.value = Boolean(data.folderThumbnailsEnabled)
     const parsedTotal = Number(data.total)
     if (Number.isFinite(parsedTotal)) total.value = parsedTotal
     hasMore.value = Boolean(data.hasMore)
@@ -1424,15 +1427,16 @@ onBeforeUnmount(() => {
                   @keyup.enter="openEntry(card.entry)"
                 >
                   <div class="card-preview" :class="card.entry.type" :style="{ height: gridLayout.previewHeight + 'px' }">
-                    <AppIcon v-if="card.entry.type === 'directory'" name="folder" :size="44" />
                     <FileThumbnail
-                      v-else
+                      v-if="card.entry.type !== 'directory' || (folderThumbnailsEnabled && !card.entry.isVirtualRootEntry)"
                       :entry="card.entry"
                       :root="entryRoot(card.entry)"
                       :size="256"
                       :icon-size="38"
+                      :folder-enabled="folderThumbnailsEnabled"
                       :revision="thumbnailRevision(card.entry)"
                     />
+                    <AppIcon v-else name="folder" :size="44" />
                     <div v-if="!card.entry.isVirtualRootEntry" class="card-actions" @click.stop @keyup.enter.stop>
                       <button
                         v-if="isVideoEntry(card.entry)"
@@ -1479,17 +1483,18 @@ onBeforeUnmount(() => {
                   @keyup.enter="openEntry(row.entry)"
                 >
                   <div class="cell-icon" :class="row.entry.type">
-                    <AppIcon
-                      v-if="row.entry.type === 'directory'"
-                      name="folder"
-                      :size="22"
-                    />
                     <FileThumbnail
-                      v-else
+                      v-if="row.entry.type !== 'directory' || (folderThumbnailsEnabled && !row.entry.isVirtualRootEntry)"
                       :entry="row.entry"
                       :root="entryRoot(row.entry)"
                       :size="160"
+                      :folder-enabled="folderThumbnailsEnabled"
                       :revision="thumbnailRevision(row.entry)"
+                    />
+                    <AppIcon
+                      v-else
+                      name="folder"
+                      :size="22"
                     />
                   </div>
                   <div class="cell-name">
