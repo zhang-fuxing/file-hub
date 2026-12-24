@@ -12,6 +12,8 @@ FileHub 是一个文件管理与传输服务：上游服务登记共享目录中
 - 分片断点上传：原始请求体分片 PUT，不经过 multipart，支持乱序/重复分片、暂停、续传、失败重试、同名覆盖；单个文件上限默认 1TB（几百 GB 场景按需调整）
 - 安卓客户端（`android-client/`）：Kotlin + Jetpack Compose + Material 3 原生客户端，支持共享目录浏览、文件搜索/排序/下拉刷新、分片断点上传与下载、图片查看/幻灯片播放、视频流式播放、动态共享目录管理、外观与自定义背景等
 
+> **AI 接手开发**：请先阅读根目录的 [AGENTS.md](AGENTS.md)，其中汇总了技术栈、环境要求、核心不变量、按任务定位文件、测试命令和常见坑，无需先全项目扫描。
+
 > **安全提示**：按当前需求，管理页面与 `/api/admin/**` 管理接口**未启用用户认证**，仅适合内网/受信任环境或由上层网关限制访问来源；生产环境暴露到公网前请增加认证与访问控制。下载登记接口 `/api/download-links` 的 `X-API-Key` 鉴权保持不变。
 
 > **从 download-service 重命名**：项目根目录、Maven artifactId / JAR（`file-hub-0.0.1.jar`）、Java 包（`cn.com.zhangfuxing.filehub`）、配置前缀（`file-hub.*`）、环境变量（`FILE_HUB_*`）、日志文件（`logs/file-hub.log`）、共享目录内部临时目录（`.file-hub`）、jpackage 与 WinSW 默认名称（`file-hub`）均已更新。已有部署升级时请注意：
@@ -76,7 +78,7 @@ curl -X POST http://127.0.0.1:22222/api/download-links \
 ### 4. 体验安卓客户端
 
 1. 准备一台 Android 10（API 29）及以上的手机，与后端服务处于同一局域网；
-2. 安装 APK：如果已有构建产物，可直接安装共享目录中的 `data/files/file-hub-client-v1.7.0-debug.apk`（该文件属于构建产物，不纳入 Git；其他机器从源码构建的方法见下文）；
+2. 安装 APK：如果已有构建产物，可直接安装共享目录中的 `data/files/file-hub-client-v1.7.1-debug.apk`（该文件属于构建产物，不纳入 Git；其他机器从源码构建的方法见下文）；
 3. 首次启动填写服务器地址：直连后端填 `http://<电脑局域网IP>:22222`；如果经过单端口路径前缀代理填 `http://<域名或IP>:<端口>/file-hub`；
 4. 点击“测试连接”，通过后保存即可浏览共享目录、上传/下载文件、查看图片和播放视频。
 
@@ -156,9 +158,9 @@ export ANDROID_HOME=/path/to/android-sdk
 ./gradlew :app:testDebugUnitTest :app:assembleDebug :app:lintDebug
 ```
 
-- 调试 APK 输出：`android-client/app/build/outputs/apk/debug/file-hub-client-v1.7.0-debug.apk`；
+- 调试 APK 输出：`android-client/app/build/outputs/apk/debug/file-hub-client-v1.7.1-debug.apk`；
 - 版本号在 `android-client/app/build.gradle.kts` 的 `appVersionName` / `appVersionCode` 中修改，APK 文件名自动带版本号；
-- 真机安装：开启 USB 调试后执行 `adb install -r android-client\app\build\outputs\apk\debug\file-hub-client-v1.7.0-debug.apk`；
+- 真机安装：开启 USB 调试后执行 `adb install -r android-client\app\build\outputs\apk\debug\file-hub-client-v1.7.1-debug.apk`；
 - 如需通过共享目录分发 APK：把 APK 复制到 `data/files/`（例如 `Copy-Item ... D:\workspace\kingshine\file-hub\data\files\`），`data/` 不纳入 Git；
 - 仅配置了 debug 签名，适合内网/自用体验；正式发布请在 Android Studio 中生成签名 APK 或自行配置 release 签名；
 - 客户端图片/视频播放依赖后端 `/api/admin/files/content`（inline + Range）和 `/api/admin/files/thumbnail` 接口，当前仓库后端代码已包含。
@@ -432,7 +434,7 @@ Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:22222/api/admin/uploads/$u
 
 ## 单端口反向代理部署
 
-服务器对外只暴露一个端口时，由 Nginx（或其它网关）监听对外端口（如 443），按路径前缀把请求分发给多个后端服务；本服务内部监听 `127.0.0.1:22222`，不直接对外。完整示例见 `deploy/nginx-file-hub.conf.example`，核心点：
+服务器对外只暴露一个端口时，由 Nginx（或其它网关）监听对外端口（如 443），按路径前缀把请求分发给多个后端服务；本服务内部监听 `127.0.0.1:22222`，不直接对外。核心配置如下（示例文件 `deploy/nginx-file-hub.conf.example` 当前未随仓库提供，可直接参考下面片段）：
 
 ```nginx
 location = /file-hub {
@@ -582,6 +584,6 @@ npm run build
 
 Android 客户端所需 JDK 17 / Android SDK 35 / Gradle Wrapper 环境要求、命令行构建与测试命令、APK 输出路径及真机安装步骤见上文 [构建与运行](#构建与运行) 中的“Android 客户端”小节。
 
-- 调试 APK 输出：`android-client/app/build/outputs/apk/debug/file-hub-client-v1.7.0-debug.apk`（版本号由 `app/build.gradle.kts` 的 `appVersionName` 控制，文件名自动带版本；debug 签名仅用于测试，正式发布需自行配置 release 签名）。
+- 调试 APK 输出：`android-client/app/build/outputs/apk/debug/file-hub-client-v1.7.1-debug.apk`（版本号由 `app/build.gradle.kts` 的 `appVersionName` 控制，文件名自动带版本；debug 签名仅用于测试，正式发布需自行配置 release 签名）。
 - 运行单元测试与静态检查：`cd android-client` 后执行 `.\gradlew.bat :app:testDebugUnitTest :app:lintDebug`（Linux/macOS 使用 `./gradlew`）。
 - 当前验证环境无 Android 模拟器/真机，已完成 Gradle 构建、单元测试、Android Lint 以及后端接口契约联调；安装到真机后可直接在首次启动页填写服务地址使用。正式环境建议在服务端前加 HTTPS 反向代理，客户端默认允许 HTTP 仅用于内网联调。

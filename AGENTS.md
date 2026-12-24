@@ -1,0 +1,439 @@
+# FileHub 接手开发指南（AGENTS.md）
+
+> 面向后续接手本仓库的 AI / 开发者。**请先读完本文，再按“按任务找文件”只读相关文件，不要先全仓库扫描。**
+>
+> 本文以 2026-12-24 的代码状态为准：后端 `0.0.1`（Spring Boot `4.2.1` / Java 21），Android 客户端 `1.7.1`（versionCode `10`）。
+
+---
+
+## 0. 先记住这 12 条硬约束
+
+1. **后端是 Spring MVC，不是 WebFlux**；下载使用 **同步写出 + JDK 21 虚拟线程**。不要把下载改回 `StreamingResponseBody`、异步 Servlet、WebFlux，也不要试图用 `spring.mvc.async.request-timeout` 控制下载总时长——目标就是支持几百 GB、低带宽、长时间不断开。
+2. **短链 code 是随机 Base62 字符串，不是 MD5 大进制转换**。`md5` 只是可选的上游元数据：只校验 32 位十六进制格式，保存后用于 ETag，服务端不会重新计算文件 MD5；不传也能登记。
+3. **映射存储支持 Redis / SQLite / H2 三种，启动时由 `file-hub.store.type` 选择**。新增字段或改存储逻辑时三种实现必须同步；不能假设线上只有 Redis。
+4. **上传是原始请求体分片 PUT，不走 multipart**（`spring.servlet.multipart.enabled=false`）。不要改成 multipart，也不要把大文件整体读进内存。
+5. **共享目录静态配置只读，动态目录可选开启**。`application.yml` 中的 `file-hub.roots` 运行期不可改；只有开启 `file-hub.dynamic-roots.enabled=true` 后，管理页/接口才能增删改动态目录，配置写入 `./config/dynamic-roots.yml`（可配）。
+6. **动态目录修改或删除时：旧下载链接立即删除、旧目录未完成上传临时文件清理、封面元数据清理；但如果旧目录和旧目录里的业务文件保留，不要删除业务文件**。
+7. **所有共享目录访问必须经过 `RootPathRegistry` 的边界校验**：禁止绝对路径、`..` 越界、符号链接/junction 逃逸，禁止访问 `根目录/.file-hub` 内部目录。
+8. **单端口反向代理是正式部署形态**：保留 `X-Forwarded-*` / `X-Forwarded-Prefix` 支持、`file-hub.base-url` 和相对静态资源路径。不要写死 `localhost:22222`、`/admin` 根路径或忽略代理前缀。
+9. **管理页面和 `/api/admin/**` 目前没有用户认证**（用户明确要求先做功能）。不要擅自加登录/鉴权；只有 `POST /api/download-links` 使用 `X-API-Key`（`file-hub.api-token`）。
+10. **视频封面持久化到磁盘 + 独立 SQLite `metadata.db`，不放内存**；启动后台线程预扫描所有共享目录并清理失效元数据，上传视频完成后自动抽帧，删除视频/目录/动态根目录时同步清理元数据与封面文件。
+11. **大目录体验不能退化**：分页 + 虚拟滚动 + 搜索范围（当前目录/子树/全部共享目录）+ 排序 + 列表/卡片视图，Web 和 Android 都要保留；不要一次渲染全部条目。
+12. **改完必须验证并更新交付物**：后端测试、前端构建（如改前端）、Android 单测/Lint/APK；APK 文件名必须带版本号，并复制到 `data/files/`；Git 提交保持工作区干净（运行时数据不提交）。
+
+---
+
+## 1. 项目速览
+
+FileHub（原名 `download-service`，已重命名并迁移）不是一个单纯的“短链下载器”，当前包含四块：
+
+| 模块 | 位置 | 作用 |
+|---|---|---|
+| 后端服务 | `src/` | 短链登记与下载（Range/断点续传）、文件浏览/搜索/排序、分片断点上传、动态共享目录、图片/视频缩略图、代理支持、日志 |
+| Web 管理页 | `frontend/` → `src/main/resources/static/admin/` | Vue 3 + Vite 单页管理界面，构建产物提交进仓库并打进 JAR |
+| Android 客户端 | `android-client/` | Kotlin + Jetpack Compose 原生客户端，支持浏览、上传下载、图片/视频查看播放、动态目录管理、外观背景 |
+| 打包/部署 | `packaging/` | jpackage（Windows/Linux/macOS）与 Windows 服务 WinSW |
+
+当前包名/标识：
+
+- Maven `groupId`：`cn.com.zhangfuxing`，`artifactId`：`file-hub`，版本 `0.0.1`
+- 后端根包：`cn.com.zhangfuxing.filehub`
+- Android `namespace` / `applicationId`：`cn.com.zhangfuxing.filehub.client`
+- 运行数据目录（默认，均相对进程工作目录）：`./data/file-hub.db`（SQLite）、`./data/file-hub.mv.db`（H2）、`./data/thumbnails/`、`./config/dynamic-roots.yml`、`./logs/file-hub.log`、共享目录内 `./.file-hub/`
+
+> `packaging/` 中的 vendor `kingshine` 和 macOS bundle id `com.kingshine.file-hub` 不属于 `cn.com.kingshine` 前缀，目前未改。`README.md` 里“从 download-service 重命名”和“包名重构说明”保留旧名称是迁移说明，不是漏改。
+
+功能现状（避免误以为 Web 已具备 Android 的交互）：
+
+| 功能 | 后端 | Web 管理页 | Android |
+|---|---|---|---|
+| 登记短链 + Range 下载 | ✅ | 文件直接下载 | ✅ 下载到系统下载目录 |
+| 共享目录浏览/新建目录/删除 | ✅ | ✅ | ✅ |
+| 分页、虚拟滚动、搜索三范围、排序 | ✅ | ✅（列表/卡片） | ✅（LazyColumn/LazyVerticalGrid） |
+| 图片/视频缩略图 | ✅ | ✅ | ✅ |
+| 分片断点上传、队列 | ✅ | ✅ 多选文件/文件夹上传、队列面板 | ✅ SAF 多选文件/文件夹、暂停/继续/取消/重试、任务持久化 |
+| 动态共享目录管理 | ✅ | ✅ | ✅ |
+| 自定义背景（纯色/本地图片+透明度）、外观 | — | ❌ 目前没有 | ✅ 有 |
+| 顶栏刷新按钮 | — | 仍有刷新按钮 | 已去掉，改为列表下拉刷新 |
+| 传输完成静默、异常角标/置顶、自动清理已完成开关 | — | 队列与任务管理已有，交互与 Android 不完全一致 | ✅ |
+| 图片/视频手势（单击显隐控制、双击播放暂停、自动播放、系统返回） | — | 浏览器默认行为 | ✅ 已定制 |
+
+---
+
+## 2. 技术栈与版本
+
+### 后端
+
+- JDK **21**（必须；`pom.xml` `<java.version>21</java.version>`，虚拟线程 + jpackage）
+- Spring Boot **4.2.1**（`spring-boot-starter-webmvc`、`spring-boot-starter-data-redis`、`spring-boot-starter-jdbc`）
+- 内嵌 Tomcat，未使用 WebFlux
+- SQLite JDBC `3.53.4.0`、H2（runtime）
+- jcodec `0.2.5` / jcodec-javase（视频抽帧，主要支持 H.264 编码的 MP4/MOV/MKV 等）
+- Logback（`logback-spring.xml`，`logging.file.path` 默认 `./logs`）
+- 构建：Maven 3.9+（项目自带 `mvnw` / `mvnw.cmd`）
+
+### Web 管理页
+
+- Vue `^3.5.13`、Vite `^6.0.7`、`@vitejs/plugin-vue`
+- 纯 JavaScript（非 TypeScript），没有 Pinia/Vue Router；页面状态集中在 `frontend/src/App.vue`，上传队列在 `uploadStore.js`
+- Vite `base: './'`，`outDir: ../src/main/resources/static/admin`，开发代理 `/api`、`/d` → `http://127.0.0.1:22222`
+- 样式集中在 `frontend/src/styles.css`（单文件较大，修改前先 Grep 选择器）
+
+### Android 客户端
+
+- Kotlin，Jetpack Compose + Material 3（Compose BOM `2024.12.01`）
+- `compileSdk = 35`、`targetSdk = 35`、`minSdk = 29`、Java/Kotlin target 17
+- Gradle Wrapper 8.9（AGP 8.7.3）
+- Media3 ExoPlayer `1.5.1`、Coil Compose `2.7.0`
+- Retrofit `2.11.0` + Gson converter、OkHttp `4.12.0`、kotlinx-coroutines-android `1.9.0`
+- 包名 `cn.com.zhangfuxing.filehub.client`，APK 输出文件名由 `appVersionName` 自动生成
+
+### 打包/部署
+
+- jpackage 脚本：`packaging/package-windows.ps1`、`package-linux.sh`、`package-macos.sh`
+- 统一显式参数：`--java-home`、`--jar`、`--type`、`--skip-build` 等；**不要改回从 `JAVA_HOME` / `APP_JAR` 等环境变量隐式推断**，传入 `--jar` 后自动跳过 Maven
+- Windows 服务：`packaging/windows-service/`，WinSW 可执行文件与说明在仓库内，服务 ID `file-hub`、显示名 `FileHub`；已关闭 WinSW 自身 stdout/stderr 输出日志，统一由 logback 写文件
+
+---
+
+## 3. 环境要求与本机参考路径
+
+| 用途 | 要求 | 本机（当前开发机）参考 |
+|---|---|---|
+| 后端构建/运行 | JDK 21+、Maven 3.9+ | `D:\env\java\21`、`D:\env\maven\3.9.9\bin\mvn.cmd` |
+| 前端构建（可选） | Node.js 20 LTS+、npm 9+ | 系统 PATH 中 `node` / `npm` |
+| Android 构建 | JDK 17+（建议 17）、Android SDK `platform-tools`、`platforms;android-35`、`build-tools;35.0.0` | `D:\env\java\17`、`D:\env\android-sdk` |
+| Redis（可选） | 默认 `store.type=redis` 时需要 | `D:\app\Redis-8.10.1`，本机 `127.0.0.1:6379`（密码以本机实际配置/README 测试命令为准） |
+| jpackage | JDK 21+；Windows 生成 exe/msi 需 WiX Toolset 在 PATH | 同 JDK 21 |
+| Android 真机 | Android 10（API 29）及以上，USB 调试 | `adb` 位于 SDK `platform-tools` |
+
+注意：
+
+- 后端和 Android 可以使用两套 JDK，命令行里显式指定 `JAVA_HOME`，不要互相污染。
+- **Windows 上重命名/删除 Android 工程目录前先执行 `adb kill-server`**：adb server 是常驻进程，会继承启动时工作目录并锁住旧目录；杀掉 IDEA/Gradle 不会释放该句柄。
+- `android-client/local.properties` 是机器相关文件，不提交；可用 `ANDROID_HOME` 环境变量代替。
+
+---
+
+## 4. 快速命令（Windows PowerShell 示例）
+
+### 后端测试 / 打包
+
+```powershell
+cd D:\workspace\kingshine\file-hub
+$env:JAVA_HOME = "D:\env\java\21"
+$env:Path = "$env:JAVA_HOME\bin;$env:Path"
+
+mvn clean test                 # 默认 73 个测试，Redis 测试 11 个跳过，其余通过
+mvn clean package              # 产出 target/file-hub-0.0.1.jar，并执行默认测试
+mvn package -DskipTests        # 仅重新打包（已确认测试通过后可用）
+```
+
+启用 Redis 跑全量测试（测试默认连 `127.0.0.1:6380` DB 15，测试 key 带随机前缀）：
+
+```powershell
+mvn test -Dfile-hub.test.redis=true -Dfile-hub.test.redis.port=6379 -Dfile-hub.test.redis.password=<本机Redis密码>
+```
+
+> 当前默认：`73 tests`；启用 Redis 后应为 `73 tests / 0 failures / 0 errors / 0 skipped`。如果本机 Redis 密码未知，先查 `README.md` 的测试章节或用户环境，不要改测试代码绕过。
+
+### 前端构建
+
+```powershell
+cd frontend
+npm install
+npm run dev      # 本地开发 http://localhost:5173，/api 与 /d 代理到 127.0.0.1:22222
+npm run build    # 输出到 ../src/main/resources/static/admin（提交的静态资源会更新）
+cd ..
+mvn package -DskipTests
+```
+
+**不要手改 `src/main/resources/static/admin/` 里构建产物**；改源码后重新 `npm run build`，并把生成的文件一起提交。
+
+### Android 构建与交付
+
+```powershell
+cd android-client
+$env:JAVA_HOME = "D:\env\java\17"
+$env:ANDROID_HOME = "D:\env\android-sdk"
+$env:Path = "$env:JAVA_HOME\bin;$env:Path"
+
+.\gradlew.bat --console=plain clean :app:testDebugUnitTest :app:lintDebug :app:assembleDebug
+
+# 核对包名/版本
+& 'D:\env\android-sdk\build-tools\35.0.0\aapt.exe' dump badging `
+  'app\build\outputs\apk\debug\file-hub-client-v1.7.1-debug.apk' |
+  Select-String '^(package:|application-label:|launchable-activity:)'
+
+# 分发副本（不提交 Git）
+Copy-Item 'app\build\outputs\apk\debug\file-hub-client-v1.7.1-debug.apk' `
+  '..\data\files\file-hub-client-v1.7.1-debug.apk' -Force
+```
+
+发版前先在 `android-client/app/build.gradle.kts` 同时增加 `appVersionName` 和 `appVersionCode`；不要复用旧版本文件名覆盖旧包。
+
+### 服务端安装包（按需）
+
+```powershell
+# 先构建好 jar，再执行 jpackage 打包脚本
+.\packaging\package-windows.ps1 --java-home "D:\env\java\21" --jar ".\target\file-hub-0.0.1.jar" --type exe
+```
+
+更多参数/平台见 `packaging/README.md`、`packaging/windows-service/README.md`、`WinSW-guide.md`。
+
+---
+
+## 5. 按任务找文件（避免全项目扫描）
+
+| 要改什么 | 后端 | 前端 / Android | 测试 |
+|---|---|---|---|
+| 短链登记、TTL、code、MD5、URL 生成 | `service/DownloadLinkService.java`、`web/LinkAdminController.java`、`web/RegisterLinkRequest.java`、`web/RegisterLinkResponse.java`、`domain/DownloadLink.java` | Android `data/Models.kt`、`ui/AppViewModel.kt`、`ui/components/TransferDialog.kt` | `AbstractFileHubApiTest`、`ForwardedUrlApiTest`、`SyncFileHubApiTest` |
+| 下载、HEAD、Range、If-Range、限速 | `web/DownloadController.java`、`service/DownloadStreamer.java`、`domain/DownloadTarget.java` | `service/DownloadStreamer` 与 Web/Android 下载逻辑（Android `FileHubApi.kt`、`ui/AppViewModel.kt`） | `AbstractFileHubApiTest`、`SyncFileHubApiTest`、`DownloadStreamerTest` |
+| 存储切换/Redis/SQLite/H2 | `store/DownloadLinkStore.java`、`JdbcDownloadLinkStore.java`、`RedisDownloadLinkStore.java`、`config/StoreConfiguration.java` | — | `SqliteFileHubApiTest`、`H2FileHubApiTest`、`RedisFileHubApiTest` |
+| 分片上传、断点、清理 | `service/UploadService.java`、`web/AdminUploadController.java`、`service/UploadCleanupJob.java` | Web `src/uploadStore.js`、`src/api.js`、`src/App.vue`；Android `data/UploadTaskStore.kt`、`data/FileHubApi.kt`、`ui/AppViewModel.kt` | `AdminFileUploadApiTest` |
+| 文件浏览、搜索、排序、新建/删除 | `service/FileBrowserService.java`、`web/AdminFileController.java`、`service/UploadService`（删除级联） | Web `src/App.vue`；Android `ui/screens/BrowserScreen.kt`、`ui/AppViewModel.kt` | `AdminFileBrowseSearchTest`、`AdminFileUploadApiTest` |
+| 共享目录静态配置、缺失策略 | `config/RootPathRegistry.java`、`config/FileHubProperties.java`、`config/StartupConfigValidator.java` | Web 根目录切换；Android `ui/screens/ServerConfigScreen.kt`、`RootsManageScreen.kt` | `RootMissingPolicyTest`、`DynamicRootStartupTest` |
+| 动态共享目录增删改 | `config/RootPathRegistry.java`、`config/DynamicRootFileStore.java`、`config/DynamicRootSpec.java`、`service/RootManagementService.java`、`web/AdminRootController.java` | Web `App.vue` 根目录管理区域；Android `ui/screens/RootsManageScreen.kt`、`ui/AppViewModel.kt` | `DynamicRootApiTest`、`DynamicRootDisabledTest`、`DynamicRootStartupTest` |
+| 缩略图/视频封面 | `service/VideoThumbnailService.java`、`service/VideoThumbnailStartupScanner.java`、`store/VideoThumbnailMetadataStore.java`、`web/AdminFileController.java` | Web `src/components/FileThumbnail.vue`、`App.vue`；Android `BrowserScreen.kt`、`data/FileHubApi.kt` | `AdminMediaApiTest`、`VideoThumbnailScanTest` |
+| 鉴权、统一错误码 | `web/LinkAdminController.java`、`web/GlobalExceptionHandler.java`、`exception/*` | — | 各 API 测试 |
+| 单端口代理/短链前缀 | `application.yml`、`LinkAdminController.java`、`README.md`「单端口反向代理部署」 | Android 服务器地址配置支持带前缀 baseUrl | `ForwardedUrlApiTest` |
+| 日志/WinSW/jpackage | `logback-spring.xml`、`application.yml` 的 `logging.file.path`、`packaging/` | — | 手工冒烟 |
+| Android 媒体查看器 | — | `ui/screens/VideoPlayerScreen.kt`、`ImageViewerScreen.kt`、`theme/AppBackground.kt`、`data/AppearanceSettings.kt`、`data/SettingsStore.kt` | `:app:testDebugUnitTest`、真机验证 |
+
+几个“大文件”，改之前先用 Grep 定位函数/模板区块，不要整文件硬读：
+
+- `frontend/src/App.vue`（核心页面、虚拟滚动、上传队列、根目录管理、搜索/排序）
+- `frontend/src/styles.css`
+- `android-client/app/src/main/java/cn/com/zhangfuxing/filehub/client/ui/AppViewModel.kt`
+- `android-client/app/src/main/java/cn/com/zhangfuxing/filehub/client/ui/screens/BrowserScreen.kt`
+- `android-client/app/src/main/java/cn/com/zhangfuxing/filehub/client/ui/screens/VideoPlayerScreen.kt`
+- `README.md`（用户文档 51KB，按标题跳读）
+
+---
+
+## 6. 核心设计与业务不变量
+
+### 6.1 下载与短链
+
+- 登记接口：`POST /api/download-links`，请求头 `X-API-Key`，JSON：`{ root?, path, fileName?, md5?, ttlSeconds? }`。
+- 只配置一个共享目录时 `root` 可省略；多个目录必须传 `root`。
+- `ttlSeconds` 未传用 `file-hub.expire.default-ttl`（默认 24h），大于 `max-ttl`（默认 7d）截断，`<=0` 返回 400。
+- `code` 采用 `SecureRandom` 生成 Base62，长度 `file-hub.code.length`（4–32，默认 10）；**不是**根据路径或 MD5 算出来的。不要为了“同文件同短链”改成确定性 code，除非用户明确要求。
+- `md5` 不传为 null；传了只校验 `[0-9a-fA-F]{32}` 并转小写。下载 ETag 优先使用它（带双引号），否则用 `size-mtime`；**不会校验真实文件内容 MD5**。
+- 下载 `GET/HEAD /d/{code}`：
+  - 只支持单段 `Range`；多段 Range 按忽略处理返回完整文件；非法 Range 按 RFC 忽略返回 200；越界返回 416 + `Content-Range: bytes */total`。
+  - `If-Range` 支持强 ETag 或匹配到秒的 Last-Modified，不满足时返回完整文件。
+  - 文件大小和登记时不一致返回 `410 FILE_CHANGED`；过期、不存在、路径非法或逃逸统一按 `404 NOT_FOUND`。
+  - 响应头包含 `Accept-Ranges: bytes`、`Content-Disposition: attachment`、`Content-Type`（按登记文件名推断，失败回退 octet-stream）、`ETag`、`Last-Modified`、`NoStore`、`X-Content-Type-Options: nosniff`。
+  - 正常和 206 都由 `DownloadStreamer` 循环读 `FileChannel` 同步写到 `response.getOutputStream()`；客户端断开抛 `IOException` 结束请求即可；文件被截断时退出循环，让客户端根据 `Content-Length` 判断不完整。
+- URL 生成：`file-hub.base-url` 非空优先，否则 `ServletUriComponentsBuilder.fromCurrentContextPath()` 按转发后的请求生成。修改代理相关配置时保留 `server.request.header.forwarded.strategy: framework` 与 `use-prefix: true`。
+
+### 6.2 存储层
+
+- `DownloadLinkStore` 接口：`saveIfAbsent`、`find`、`delete`、`deleteByRoot`、`deleteExpired`。Redis 的过期由 key TTL 实现，`deleteExpired` 可返回 0；JDBC 实现负责物理清理。
+- SQLite 用 Hikari `maximumPoolSize=1`（单文件写入串行化，避免 SQLITE_BUSY）；H2 用 `WRITE_DELAY=0`（提交同步刷盘），连接池 5。
+- 默认 `store.type=redis`；快速体验可 `sqlite` / `h2`。时间统一截断到毫秒再存，保证 Redis/JDBC 回读与登记返回一致。
+- 清理定时任务 `DownloadLinkCleanupJob` / `UploadCleanupJob` 由 `file-hub.cleanup.cron`（默认每 10 分钟）驱动，`file-hub.cleanup.enabled` 可关。修改存储结构时别破坏 `deleteByRoot`（动态目录立即失效链接依赖它）。
+
+### 6.3 文件浏览与搜索
+
+- 分页参数：`page` 从 0 开始，`size` 1–500，默认 200；`scope` 仅 `directory` / `subtree` / `all`；`sort` 仅 `name` / `size` / `lastModified`；`order` 仅 `asc` / `desc`。
+- 排序时目录永远排在文件前；名称比较大小写不敏感；搜索大小写不敏感，目录名也匹配；`all` 返回的 `root`/`path` 为空字符串。
+- 排除 `.file-hub` 内部目录、指向共享目录外的符号链接/目录联接；损坏链接跳过，权限错误继续搜索其他项而不是整体失败。
+- 递归搜索目前是把结果收集到内存后排序再分页；大目录很多时已知有内存/耗时压力，若要优化需保持返回结构与前端分页/虚拟滚动协议不变（或同步改 Web/Android），不要只改一边。
+- 删除文件时同步清理对应视频封面元数据与 JPEG 文件；删除目录仅允许空目录。
+
+### 6.4 共享目录与动态配置
+
+- `RootPathRegistry` 使用 `ReentrantReadWriteLock` + `volatile` 不可变快照；所有业务操作（登记、打开、上传、浏览、动态变更）都通过它的读锁/写锁，**不要绕过 registry 直接用 `Path` 访问共享目录**。
+- 静态目录启动时校验：名称必填且唯一，路径必填，缺失策略 `fail`（默认，阻止启动）/ `create` / `ignore`，每个目录可用 `missing-policy` 覆盖全局 `roots-missing-policy`。先完成所有配置校验再创建目录，避免“前面的目录已创建、后面的配置报错”。
+- 没有静态目录且未开启动态目录会启动失败；若开启动态目录，静态目录可为空。动态目录名称规则：字母/数字/中文开头，后接字母/数字/中文/`_ . -`，长度 1–64；名称不能和静态目录或动态目录重复；路径不能重复（含真实路径）；路径任意一段不能是 `.file-hub`。
+- 动态新增/修改的目标目录必须立即可用：即使 `missingPolicy=ignore`，如果本次新增/修改的目录不存在也会被拒绝（`ignore` 只适用于已有的其他目录在规划时缺失）。
+- 动态修改/删除顺序固定：规划校验 → 删除该 root 的所有下载映射 → 清理旧目录未完成上传会话 → 原子写 YAML（临时文件 + 替换/回退）→ 切换内存快照 → 删除该 root 的封面元数据/封面文件。业务文件不做删除。整个写过程持写锁，新登记/打开/浏览/上传阻塞，已开始的下载流不受影响。
+- 动态目录文件每次由服务和页面维护，运行期间不要手工改；关闭动态开关时服务既不会加载也不会写这个文件，管理接口返回 403。
+- 相对路径统一以进程工作目录为基准（`Path.of(...).toAbsolutePath().normalize()`）；启动校验会检查 `code.length`、TTL 关系、buffer 1KB–8MB、限速配置、chunk 1MB–256MB、max-file-size ≥ chunk-size、cron 合法性等，改配置校验时补测试。
+
+### 6.5 分片断点上传
+
+- 流程：`POST /api/admin/uploads` 初始化 → `PUT /{uploadId}/parts/{partNumber}` 逐片上传 → `POST /{uploadId}/complete` 合并 → 或 `DELETE /{uploadId}` 取消；`GET /{uploadId}` 查状态。
+- 原始请求体上传，请求体必须**恰好等于**预期分片长度（除最后一片按剩余大小）；`partNumber` 从 0 开始，偏移 `partNumber * chunkSize`，乱序可写，重复上传已完成片幂等返回成功，缺片 complete 返回 409，短/长片返回 400。
+- 会话数据保存在目标共享目录的 `.file-hub/uploads/{uploadId}/`：`meta.properties` + `data.part`，**不存 Redis/SQLite/H2，也不存数据库**。初始化会检查磁盘可用空间（含 16MB 余量）、单文件上限、分片数上限 100000；`partNumber` 与 `uploadId` 有格式校验防路径注入。
+- 每片写文件用 `FileChannel` 定位写；每片后保存 meta；同一 uploadId 用内存 `ReentrantLock` 串行化。
+- complete 校验临时文件大小、`force(true)` 刷盘、按 `overwrite` 决定冲突（409）或覆盖、原子移动（不支持原子移动时回退普通替换）到目标目录，删除会话目录并移除锁；完成后如果目标是视频，异步触发抽帧（不阻塞 complete 响应）。
+- 过期会话清理 `session-ttl`（默认 7d）；`UploadCleanupJob` 定期执行。上传功能开关 `file-hub.upload.enabled`。分片大小改变要同步调整 Nginx `client_max_body_size`（需大于 chunk-size）及客户端/测试假设。
+
+### 6.6 缩略图/视频封面
+
+- 图片：`GET /api/admin/files/thumbnail?root=&path=&size=` 用 ImageIO 读原图生成 JPEG 缩略图；不支持/损坏图片返回 400 或按测试约定回退，按 `AdminMediaApiTest` 保持行为。
+- 视频：支持扩展名 `mp4, m4v, mov, mkv, webm, 3gp, avi, flv, ts, mpg, mpeg, wmv`；jcodec 实际抽帧主要支持 H.264 编码的常见容器；不支持的视频返回 400 并记录 FAILED 状态。
+- 持久化：封面 JPEG 与 SQLite `metadata.db` 都在 `file-hub.thumbnail.directory`（默认 `./data/thumbnails`）；**这份元数据独立于 `file-hub.store.type`**，不要并入链接存储。记录键是 `(root, 相对路径)`，并保存源大小与修改时间毫秒值；源文件未变化直接复用封面/失败状态，源变化才重新抽帧。
+- 启动扫描：`VideoThumbnailStartupScanner` 在 `thumbnail.scan-on-startup=true` 时后台线程扫描所有当前共享目录，预生成封面、清理失效元数据与孤立封面文件；后台抽帧并发默认 2（`Semaphore`），上传后异步队列线程名 `video-thumbnail-upload`。
+- 删除文件/动态目录时 `VideoThumbnailService` 提供 `delete` / `deleteByRoot`，必须同步清理元数据和 JPEG；新增删除入口时记得调用。
+
+### 6.7 单端口反向代理
+
+- 完整 Nginx 配置片段在 `README.md`「单端口反向代理部署」（注意：README 文中提到过 `deploy/nginx-file-hub.conf.example`，但该文件目前不在仓库，以 README 内嵌配置为准）。
+- 核心点：`proxy_pass http://127.0.0.1:22222/;`（末尾 `/` 去掉前缀）、`X-Forwarded-Prefix /file-hub`、`proxy_buffering off`、`proxy_request_buffering off`、`gzip off`、`client_max_body_size` 略大于分片大小、`proxy_read_timeout/proxy_send_timeout/send_timeout` 按客户端可停顿时间调大（它们是**空闲超时**，不是下载总时长）。
+- 应用无异步总超时；`server.tomcat.connection-timeout` 只控制请求读取阶段。不要给下载接口加 `@Async` / `StreamingResponseBody` / 异步超时配置。
+- 安全前提：`SERVER_ADDRESS=127.0.0.1`（同机 Nginx）或用防火墙只放行代理 IP，避免客户端伪造 `X-Forwarded-*`。
+
+### 6.8 Web 与 Android 交互约定（避免改回旧行为）
+
+Web 管理页：
+
+- 顶部栏含品牌、共享目录选择（移动端）、刷新（当前仍在）、上传、上传队列；左侧桌面端共享目录侧栏；面包屑固定在内容区上方；搜索栏和范围/排序工具区；列表/卡片视图切换；空/加载/骨架/错误态；响应式适配电脑/平板/手机。
+- 搜索/排序会请求后端分页接口；滚动使用虚拟列表/虚拟网格；`localStorage` key：`file-hub-current-root`、`file-hub-view-mode`、`file-hub-upload-tasks-v1`。
+- **Web 目前仍保留顶栏刷新按钮，也没有 Android 那套外观背景设置**；如果用户要求对齐，先确认范围再改，不要声称已存在。
+
+Android 客户端（用户对交互有明确要求）：
+
+- 顶栏不放刷新按钮，列表顶部下拉刷新；固定面包屑（根目录显示共享目录名，如 `local`）；搜索入口在顶栏，点击后展开搜索框和范围选择，默认不占空间；排序与面包屑同行。
+- 图片/视频查看页：进入后控制面板默认显示，播放/浏览开始后应自动隐藏；**单击屏幕显示/隐藏控制面板，双击暂停/播放**（视频）；图片同样能隐藏导航/控制层；系统返回键优先关闭查看器/返回上一级目录，根目录才弹确认退出对话框，不要直接退出 App。
+- 图片查看器：`HorizontalPager` 左右滑动上下张、双指缩放、双击放大/还原、拖动平移、相邻预加载；幻灯片自动播放可开关，间隔 2/3/5/10 秒，手动滑动暂停。
+- 视频播放器：Media3 ExoPlayer 走 `/api/admin/files/content` 的 inline Range；进度拖动、播放/暂停、前后 10 秒、音量滑块与静音、0.5x–2x 倍速、全屏横屏、缓冲/错误重试；`BackHandler` 关闭。
+- 上传/下载任务：多选文件或文件夹（SAF）；完成不再弹 Snackbar 静默处理；失败/冲突/下载失败在传输按钮上显示红色感叹号角标，打开传输面板异常任务优先置顶；支持“自动清理已完成任务”开关，开启后完成的任务直接移除只保留异常和进行中；任务与设置持久化到 SharedPreferences（`file_hub_client_settings`、`file_hub_client_uploads`）。
+- 外观背景：默认渐变 / 纯色（预设色板 + 色相饱和度亮度滑杆）/ 本地图片（系统选择器，透明度 0%–100%），持久化并实时生效。
+- 列表/卡片视图自适应列宽（约 132dp），切换保留首个可见条目位置，选择持久化；目录卡片/列表、图片/视频缩略图、加载占位与失败回退都要保持。
+- 允许明文 HTTP（内网自用），`usesCleartextTraffic="true"`，不要随意移除；后端地址支持带路径前缀。
+- 包名/数据隔离：当前包名 `cn.com.zhangfuxing.filehub.client`，SharedPreferences 文件名仍为 `file_hub_client_*`。从旧包 `cn.com.kingshine.filehub.client` 切换过来是全新应用，旧设置/任务不会继承。
+
+### 6.9 日志与 Windows 服务
+
+- `logback-spring.xml` 通过 `springProperty` 读取 `logging.file.path`（`application.yml` 默认 `${FILE_HUB_LOG_PATH:./logs}`），写 `${dir}/file-hub.log`，按天+10MB 滚动 gzip，保留 7 天、总量 1GB。
+- 不要改回在 `application.yml` 里硬编码固定日志路径；WinSW 的 stdout/stderr 日志已关闭，靠该文件日志排障。
+- 测试/联调产生的推送日志记录是用户要求保留的，不要清理。
+
+---
+
+## 7. HTTP 接口速查
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| `POST` | `/api/download-links` | 登记下载短链；`X-API-Key`；请求 `{root?, path, fileName?, md5?, ttlSeconds?}`；返回 `{code, url, expireAt}`，201 |
+| `HEAD/GET` | `/d/{code}` | 短链下载/探测；支持单段 Range/If-Range；`HEAD` 返回长度与基础头 |
+| `GET` | `/admin`、`/admin/` | 管理页面（`/admin` 302 到相对地址） |
+| `GET` | `/api/admin/roots` | 共享目录列表（含 `source=static/dynamic`、`editable`、`missingPolicy`） |
+| `GET` | `/api/admin/roots/options` | 动态开关与配置文件路径 |
+| `POST/PUT/DELETE` | `/api/admin/roots`、`/api/admin/roots/{name}` | 动态目录增/改/删；关闭开关时 403，静态目录 403；返回 `RootChangeResult`（含失效链接数、清理上传会话数、警告） |
+| `GET` | `/api/admin/files` | 浏览/搜索：`root, path, keyword, scope, sort, order, page, size` |
+| `POST` | `/api/admin/directories` | 新建目录；已存在 409 |
+| `DELETE` | `/api/admin/files` | 删除文件或空目录；删除文件级联清理封面 |
+| `HEAD/GET` | `/api/admin/files/download` | 管理页附件下载（attachment + Range） |
+| `HEAD/GET` | `/api/admin/files/content` | 内联内容（inline + Range + ETag），图片查看器/视频播放器/Android 依赖 |
+| `GET` | `/api/admin/files/thumbnail` | 图片/视频缩略图（JPEG，`root, path, size`） |
+| `POST` | `/api/admin/uploads` | 初始化上传 `{root, targetPath, fileName, size, overwrite?}`，201 |
+| `GET` | `/api/admin/uploads/{uploadId}` | 查询上传会话进度 |
+| `PUT` | `/api/admin/uploads/{uploadId}/parts/{partNumber}` | 上传原始分片，`partNumber` 0 开始 |
+| `POST` | `/api/admin/uploads/{uploadId}/complete` | 完成合并；缺片/冲突 409 |
+| `DELETE` | `/api/admin/uploads/{uploadId}` | 取消并删除临时会话，204 |
+
+统一错误响应 `ApiError{code, message, timestamp}`：
+
+- 400 `BAD_REQUEST`：参数/路径非法；401 `UNAUTHORIZED`：API Key 无效；403 `FORBIDDEN`：动态关闭/静态目录只读；404 `NOT_FOUND`：短链/文件/目录/会话不存在；409 `CONFLICT`：重名/缺片/覆盖冲突；410 `FILE_CHANGED`：短链对应文件大小变化；413 `PAYLOAD_TOO_LARGE`：超大小/分片数过多；415 `UNSUPPORTED_MEDIA_TYPE`；405 `METHOD_NOT_ALLOWED`；500 `OPERATION_FAILED`。
+- JSON 请求体格式错误统一返回 400；未捕获异常当前由容器/默认行为处理，如需统一封装可加 handler 并补测试，但不要改变已有业务错误码。
+
+---
+
+## 8. 配置速查
+
+配置文件：`src/main/resources/application.yml`。所有项都支持 Spring Environment 覆盖（`FILE_HUB_*`、`SERVER_PORT`、`SPRING_DATA_REDIS_*` 等）。
+
+| 配置 | 默认 | 备注 |
+|---|---|---|
+| `server.address` / `server.port` | `0.0.0.0` / `22222` | 单端口代理时建议 `SERVER_ADDRESS=127.0.0.1`；`SERVER_PORT` 可覆盖端口 |
+| `file-hub.base-url` | 空 | 对外短链前缀（含 Nginx 前缀），留空按请求/转发头生成 |
+| `file-hub.api-token` | `change-me` | 登记接口 `X-API-Key`；生产必须改；未配置时拒绝所有登记 |
+| `file-hub.store.type` | `redis` | `redis` / `sqlite` / `h2` |
+| `file-hub.store.redis.key-prefix` | `file-hub:link:` | 旧部署迁移可指回 `download:link:` |
+| `file-hub.store.sqlite.path` | `./data/file-hub.db` | 旧库 `./data/download.db` 可兼容 |
+| `file-hub.store.h2.path` | `./data/file-hub` | 旧库 `./data/download` 可兼容 |
+| `file-hub.roots[]` | `local -> ./data/files` | 静态目录，可配多组；根目录名唯一、路径唯一；`missing-policy` 可单独覆盖 |
+| `file-hub.roots-missing-policy` | `fail` | `fail` / `create` / `ignore` |
+| `file-hub.dynamic-roots.enabled` | `false` | 动态目录总开关；关闭时不读不写配置文件，管理接口 403 |
+| `file-hub.dynamic-roots.file` | `./config/dynamic-roots.yml` | 相对进程工作目录；目录不可用/配置损坏启动失败 |
+| `file-hub.expire.default-ttl` | `24h` | 登记默认 TTL |
+| `file-hub.expire.max-ttl` | `7d` | 登记 TTL 上限 |
+| `file-hub.code.length` | `10` | Base62 短码长度 4–32 |
+| `file-hub.stream.buffer-size` | `64KB` | 1KB–8MB；下载循环缓冲区 |
+| `file-hub.stream.enable-speed-limit` / `bytes-per-second` | `false` / `0` | 单连接限速；开启时必须 >0 |
+| `file-hub.upload.enabled` | `true` | 上传总开关 |
+| `file-hub.upload.chunk-size` | `32MB` | 1MB–256MB；Nginx `client_max_body_size` 必须略大 |
+| `file-hub.upload.max-file-size` | `1024GB` | 单文件上限，不能小于 chunk-size |
+| `file-hub.upload.session-ttl` | `7d` | 未完成会话按最后活动时间保留 |
+| `file-hub.cleanup.enabled` / `cron` | `true` / `0 */10 * * * *` | 短链+上传清理任务 |
+| `file-hub.thumbnail.enabled` | `true` | 封面开关 |
+| `file-hub.thumbnail.scan-on-startup` | `true` | 启动后台扫描预生成与清理 |
+| `file-hub.thumbnail.directory` | `./data/thumbnails` | 封面 JPEG 与 `metadata.db` 目录 |
+| `file-hub.thumbnail.size` | `320` | 持久化封面最大边长，小尺寸请求缩放复用 |
+| `logging.file.path` | `./logs` | 也可用 `FILE_HUB_LOG_PATH` |
+| `spring.data.redis.host/port/password/database` | `localhost` / `6379` / 空 / 默认 | 密码用 `SPRING_DATA_REDIS_PASSWORD` |
+
+配置校验在 `StartupConfigValidator` 和 `RootPathRegistry` 构造阶段执行，出错要快速失败并给出明确中文信息；新增配置必须同时更新 `FileHubProperties`、`application.yml`、README 和测试。
+
+---
+
+## 9. 测试地图与验收口径
+
+测试基类 `AbstractFileHubApiTest` 用集成测试覆盖三种存储的公共行为；`SqliteFileHubApiTest`、`H2FileHubApiTest`、`RedisFileHubApiTest` 分别设置存储；`SyncFileHubApiTest` 专门验证慢速下载不会被异步超时截断；`ForwardedUrlApiTest` 验证代理转发头生成 URL；其余测试按功能命名（见第 5 节表格）。
+
+最低验收：
+
+1. 改后端：`mvn clean test`（默认 73 个，0 失败）；动到 Redis 或存储层时再用 Redis 跑全量，确认 0 skipped。
+2. 改前端：`cd frontend && npm run build`，检查静态资源生成，再 `mvn package -DskipTests`；页面冒烟（电脑 + 手机视口，至少检查分页/虚拟滚动/搜索/卡片切换/上传队列）。
+3. 改 Android：`gradlew clean :app:testDebugUnitTest :app:lintDebug :app:assembleDebug`，Lint 0 errors 0 warnings；用 `aapt dump badging` 核对包名、版本、入口 Activity；涉及媒体/手势/返回键要真机或模拟器手动验证。
+4. 涉及打包/代理/动态目录/上传完成/缩略图删除等跨模块行为，补对应集成测试，不靠只测单个 Service。
+5. 每次功能完成：更新 README / 本文相关段落 → 构建 JAR / APK / jpackage（按改动范围）→ 需要时复制 APK 到 `data/files/` → Git 提交，工作区保持干净。
+
+---
+
+## 10. 修改或新增功能时的注意事项、踩过的坑
+
+1. **不要做全局文本替换**：历史上把 `download-service` 重命名为 `file-hub` 时，全局替换 `download.` / `/download` 差点/曾经误伤 `download.statusCode()`、`/files/download` 接口、`download:link:` 迁移配置、README 迁移说明。改包名/名称要用精确模式并检查 diff。
+2. **不要在 `mvn clean` 期间把日志重定向到 `target/` 文件**（Windows 上 clean 会因占用删不掉自己重定向的日志而失败）；验证日志放临时目录。
+3. **不要修改 `spring.servlet.multipart.enabled=false`**，也不要在下载/上传链路引入 `byte[]` 全量缓冲；大文件是核心场景。
+4. **不要按客户端本地时间/大小缓存业务状态**：后端以共享目录真实文件为准，短链只在登记时保存大小，下载时大小不符要 410；文件替换后必须重新登记。
+5. **不要忘记清理联动**：删除文件/空目录、动态根目录改删、上传覆盖、启动扫描都涉及缩略图元数据和临时上传目录；只删业务文件会造成孤立封面或残留失败状态。
+6. **不要在锁外改 `RootPathRegistry` 快照或绕过读写锁**；动态目录变更期间不要让新请求看到半更新状态。
+7. **不要假设只有单个共享目录或只有 `local`**：测试里有 `rootA`/`rootB`，UI 有根目录切换；默认根名 `local` 只是默认配置。前端/Android 的 localStorage/设置里不要写死 `local`。
+8. **不要破坏旧部署迁移兼容**：README 迁移说明中 `download:link:`、`./data/download.db`、`./data/download`、`DOWNLOAD_*` 等旧名称是给已有部署看的，不要清理掉这些说明文字。
+9. **不要忽略代理前缀**：任何新增的 API 调用、静态资源引用、下载 URL 生成都要兼容 `X-Forwarded-Prefix` / `base-url`；前端 API 用相对路径，不要写死 `/api/...` 根路径（当前 `api.js` 已按此处理）。
+10. **不要改变 Android 返回键/手势语义**：查看器返回关闭、目录返回上级、根目录确认退出；媒体控制层默认隐藏、单击显示、双击播放/暂停。用户已经明确提过这些 bug，回归会被认为严重。
+11. **不要在 Android 上恢复完成 Snackbar 或去掉异常角标**；传输完成要静默，异常置顶角标提示；自动清理开关持久化。
+12. **不要把缩略图数据放到内存或链接存储的库里**；重启后应能复用 `metadata.db`，删除源文件后不能留下可命中的旧缓存（除非源大小/时间变化触发重建）。
+13. **前端源码改了要重新 build 并提交 `static/admin` 产物**，否则 JAR 里还是旧页面；不要只提交 `frontend/src` 就认为页面生效。
+14. **Android 包名/版本变更要同步检查**：`build.gradle.kts` 的 `namespace`、`applicationId`、`versionName`、`versionCode`、`proguard-rules.pro`、SharedPreferences 兼容性、README 和 aapt badging；新包名是独立应用，旧版数据不会迁移。
+15. **不要提交运行时文件**：`data/`（含 `data/files`、数据库、上传分发 APK）、`config/`、`logs/`、`target/`、`build/`、`android-client/app/build`、`local.properties`、`.idea`、`.openidea`、`frontend/node_modules` 均被 `.gitignore` 忽略；只提交源码、配置模板、静态构建产物与文档。
+16. **与用户沟通约定**：默认中文、简洁给结论和可执行步骤；用户偏好“直接做完并验证”，功能完成通常会重建 JAR/APK、更新 README、Git 提交。调试接口被拦截时如临时使用 `@OpenAPI` 标记，用完必须删除，不能留在提交里；联调测试产生的推送日志记录保留供用户查看，不要清理。
+17. **已知过时/待改小项**：README 中个别示例 APK 文件名可能仍是旧版本号，以 `android-client/app/build.gradle.kts` 当前版本为准；README 提到的 `deploy/nginx-file-hub.conf.example` 文件当前不在仓库，代理配置以 README 内嵌片段为准（如顺手修复这两处，属允许的文档维护，不要顺手改业务逻辑）。
+
+---
+
+## 11. 典型任务开工清单
+
+### 改后端接口/业务
+
+1. 先读本文第 6、7、8 节和对应 Controller/Service；改动涉及存储则同时看三种 Store 实现。
+2. 确认是否需要更新 Web 和 Android 调用（它们可能依赖字段/状态码/分页结构）。
+3. 先补/改测试，再实现；涉及并发/锁/清理路径要覆盖异常回滚。
+4. `mvn clean test`；必要跑 Redis 全量；`mvn package` 产出新 JAR。
+5. 更新 README 接口/配置说明和本文如有变化，提交 Git。
+
+### 改 Web 页面
+
+1. 读 `frontend/src/App.vue` 相关片段、`api.js`、`uploadStore.js`、`styles.css` 对应样式；先 Grep 不要全读。
+2. 保持 API 相对路径、响应式布局、虚拟滚动/分页、可访问性（已有 `aria-label`/键盘处理不要删）。
+3. `npm run build` → 检查 `src/main/resources/static/admin/index.html` 与 `assets/` 更新 → `mvn package`。
+4. 用桌面 + 手机视口手动验证关键路径；更新 README/本文；提交。
+
+### 改 Android 客户端
+
+1. 读 `FileHubApi.kt` / `ApiClient.kt` / `Models.kt` / 对应 Screen + `AppViewModel.kt` 相关片段；先确认后端现有接口。
+2. 保持 Compose Material3 风格、列表/卡片视图、缩略图占位、下拉刷新、返回键语义、传输任务持久化与静默规则。
+3. `gradlew clean :app:testDebugUnitTest :app:lintDebug :app:assembleDebug`；真机验证媒体/手势/上传下载/外观。
+4. 升版本（`appVersionName` + `appVersionCode`），复制带版本 APK 到 `data/files/`；更新 README/本文；提交。
+
+### 改打包/部署
+
+1. 读 `packaging/README.md` 和对应平台脚本；保持显式参数约定，不再依赖环境变量选择 JDK/JAR。
+2. 优先使用已构建好的 JAR 验证打包，不在脚本里默认现场编译；同步更新 `packaging/windows-service` 文档（WinSW 用法、日志关闭说明、服务安装/卸载/启停）。
+3. Windows 提权/服务注册操作前确认用户意图；改完至少验证 app-image 启动、页面 `/admin/`、roots 接口与日志文件生成。
