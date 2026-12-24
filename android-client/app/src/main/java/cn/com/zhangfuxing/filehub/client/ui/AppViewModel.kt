@@ -26,9 +26,11 @@ import cn.com.zhangfuxing.filehub.client.data.DownloadTask
 import cn.com.zhangfuxing.filehub.client.data.FileEntry
 import cn.com.zhangfuxing.filehub.client.data.InitUploadRequest
 import cn.com.zhangfuxing.filehub.client.data.RootChangeResult
+import cn.com.zhangfuxing.filehub.client.data.RefreshThumbnailRequest
 import cn.com.zhangfuxing.filehub.client.data.RootInfo
 import cn.com.zhangfuxing.filehub.client.data.RootOptions
 import cn.com.zhangfuxing.filehub.client.data.SettingsStore
+import cn.com.zhangfuxing.filehub.client.data.ThumbnailInfo
 import cn.com.zhangfuxing.filehub.client.data.UpdateRootRequest
 import cn.com.zhangfuxing.filehub.client.data.UploadSessionInfo
 import cn.com.zhangfuxing.filehub.client.data.UploadStatus
@@ -60,6 +62,7 @@ import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.IOException
+import java.math.BigDecimal
 import java.nio.ByteBuffer
 import java.security.MessageDigest
 import java.util.UUID
@@ -82,7 +85,8 @@ data class BrowserState(
     val loadingMore: Boolean = false,
     val refreshing: Boolean = false,
     val error: String? = null,
-    val initialized: Boolean = false
+    val initialized: Boolean = false,
+    val thumbnailRevisions: Map<String, Int> = emptyMap()
 )
 
 sealed interface MediaTarget {
@@ -667,8 +671,56 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     fun mediaUrl(entry: FileEntry): String =
         graph.apiClient.mediaUrl(baseUrl.value, entry.root, entry.path)
 
-    fun thumbnailUrl(entry: FileEntry): String =
-        graph.apiClient.thumbnailUrl(baseUrl.value, entry.root, entry.path)
+    fun thumbnailUrl(entry: FileEntry): String {
+        val version = _browser.value.thumbnailRevisions[thumbnailKey(entry)] ?: 0
+        return graph.apiClient.thumbnailUrl(baseUrl.value, entry.root, entry.path, version = version)
+    }
+
+    fun loadThumbnailMeta(entry: FileEntry, onResult: (Result<ThumbnailInfo>) -> Unit) {
+        viewModelScope.launch {
+            val result = runCatching {
+                apiCall { thumbnailMeta(entry.root, entry.path) }
+            }.fold(
+                onSuccess = { Result.success(it) },
+                onFailure = { Result.failure(mapFailure(it)) }
+            )
+            onResult(result)
+        }
+    }
+
+    fun refreshThumbnail(
+        entry: FileEntry,
+        timeSeconds: Double?,
+        onResult: (Result<ThumbnailInfo>) -> Unit
+    ) {
+        viewModelScope.launch {
+            val result = runCatching {
+                apiCall { refreshThumbnail(RefreshThumbnailRequest(entry.root, entry.path, timeSeconds)) }
+            }.fold(
+                onSuccess = { Result.success(it) },
+                onFailure = { Result.failure(mapFailure(it)) }
+            )
+            result.onSuccess { info ->
+                val key = thumbnailKey(entry)
+                _browser.update { state ->
+                    val next = (state.thumbnailRevisions[key] ?: 0) + 1
+                    state.copy(thumbnailRevisions = state.thumbnailRevisions + (key to next))
+                }
+                val message = if (timeSeconds == null) {
+                    "已恢复自动抽帧并更新封面"
+                } else {
+                    "已在 ${formatFrameSeconds(info.frameTimeSeconds ?: timeSeconds)} 秒处更新封面"
+                }
+                postMessage(message)
+            }
+            onResult(result)
+        }
+    }
+
+    private fun thumbnailKey(entry: FileEntry): String = "${entry.root}\u0000${entry.path}"
+
+    private fun formatFrameSeconds(seconds: Double): String =
+        BigDecimal.valueOf(seconds).stripTrailingZeros().toPlainString()
 
     // ---------- 传输面板 ----------
 

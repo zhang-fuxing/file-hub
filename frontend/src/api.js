@@ -90,6 +90,18 @@ export const adminApi = {
     return `${API_ROOT}files/thumbnail?${query(params)}`
   },
 
+  thumbnailMeta(root, path) {
+    return request(`files/thumbnail/meta?${query({ root, path })}`)
+  },
+
+  refreshThumbnail(payload) {
+    return request('files/thumbnail/refresh', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    })
+  },
+
   initUpload(payload) {
     return request('uploads', {
       method: 'POST',

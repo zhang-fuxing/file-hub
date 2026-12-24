@@ -2,6 +2,7 @@ package cn.com.zhangfuxing.filehub.web;
 
 import cn.com.zhangfuxing.filehub.config.RootPathRegistry;
 import cn.com.zhangfuxing.filehub.exception.DownloadLinkNotFoundException;
+import cn.com.zhangfuxing.filehub.exception.InvalidDownloadRequestException;
 import cn.com.zhangfuxing.filehub.service.DownloadStreamer;
 import cn.com.zhangfuxing.filehub.service.FileBrowserService;
 import cn.com.zhangfuxing.filehub.service.VideoThumbnailService;
@@ -203,10 +204,12 @@ public class AdminFileController {
 
         if (videoThumbnailService.isVideoFileName(file.fileName())) {
             String rootName = root.trim();
-            byte[] bytes = videoThumbnailService.getOrGenerate(rootName, file.relativePath(), realPath, target);
+            VideoThumbnailService.ThumbnailResult result =
+                    videoThumbnailService.getOrGenerate(rootName, file.relativePath(), realPath, target);
             String cacheKey = "video|" + rootName + "|" + file.relativePath() + "|"
-                    + fileSize + "|" + lastModified.toEpochMilli() + "|" + target;
-            return jpegResponse(bytes, cacheKey);
+                    + fileSize + "|" + lastModified.toEpochMilli() + "|" + target
+                    + "|" + result.generatedAt();
+            return jpegResponse(result.bytes(), cacheKey);
         }
 
         if (!THUMBNAIL_EXTENSIONS.contains(extension)) {
@@ -238,6 +241,53 @@ public class AdminFileController {
             return builder.body(Files.readAllBytes(realPath));
         }
         return jpegResponse(cached, cacheKey);
+    }
+
+    /**
+     * 查询视频封面当前元数据（状态、尺寸、抽帧时间、是否手动指定时间）；未生成过返回 status=MISSING。
+     */
+    @GetMapping("/files/thumbnail/meta")
+    public ThumbnailInfoResponse thumbnailMeta(
+            @RequestParam String root,
+            @RequestParam String path) {
+        RootPathRegistry.ResolvedFile file = resolveVideoFile(root, path);
+        return toThumbnailInfoResponse(
+                videoThumbnailService.getInfo(root.trim(), file.relativePath()));
+    }
+
+    /**
+     * 重新抽取视频封面。timeSeconds 为空时恢复系统自动选帧；指定非负秒数则按该时间点抽帧并持久化。
+     * 指定时间抽帧失败时不会覆盖已有可用封面。
+     */
+    @PostMapping("/files/thumbnail/refresh")
+    public ThumbnailInfoResponse refreshThumbnail(@RequestBody RefreshThumbnailRequest request) throws IOException {
+        if (request == null || !StringUtils.hasText(request.root()) || !StringUtils.hasText(request.path())) {
+            throw new InvalidDownloadRequestException("root 和 path 不能为空");
+        }
+        RootPathRegistry.ResolvedFile file = resolveVideoFile(request.root(), request.path());
+        VideoThumbnailService.ThumbnailInfo info = videoThumbnailService.refresh(
+                request.root().trim(), file.relativePath(), file.realPath(), request.timeSeconds());
+        return toThumbnailInfoResponse(info);
+    }
+
+    private RootPathRegistry.ResolvedFile resolveVideoFile(String root, String path) {
+        if (!StringUtils.hasText(root) || !StringUtils.hasText(path)) {
+            throw new InvalidDownloadRequestException("root 和 path 不能为空");
+        }
+        RootPathRegistry.ResolvedFile file = rootPathRegistry.resolve(root.trim(), path);
+        if (!Files.isRegularFile(file.realPath())) {
+            throw new DownloadLinkNotFoundException("文件不存在");
+        }
+        if (!videoThumbnailService.isVideoFileName(file.fileName())) {
+            throw new InvalidDownloadRequestException("仅视频文件支持调整封面");
+        }
+        return file;
+    }
+
+    private static ThumbnailInfoResponse toThumbnailInfoResponse(VideoThumbnailService.ThumbnailInfo info) {
+        Double frameTimeSeconds = info.frameTimeMs() == null ? null : info.frameTimeMs() / 1000.0;
+        return new ThumbnailInfoResponse(info.status(), info.width(), info.height(),
+                frameTimeSeconds, info.customTime(), info.generatedAt());
     }
 
     private ResponseEntity<byte[]> jpegResponse(byte[] bytes, String cacheKey) {

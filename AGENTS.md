@@ -2,7 +2,7 @@
 
 > 面向后续接手本仓库的 AI / 开发者。**请先读完本文，再按“按任务找文件”只读相关文件，不要先全仓库扫描。**
 >
-> 本文以 2026-12-24 的代码状态为准：后端 `0.0.1`（Spring Boot `4.2.1` / Java 21），Android 客户端 `1.7.1`（versionCode `10`）。
+> 本文以 2026-12-24 的代码状态为准：后端 `0.0.1`（Spring Boot `4.2.1` / Java 21），Android 客户端 `1.8.0`（versionCode `11`）。
 
 ---
 
@@ -124,7 +124,7 @@ cd D:\workspace\kingshine\file-hub
 $env:JAVA_HOME = "D:\env\java\21"
 $env:Path = "$env:JAVA_HOME\bin;$env:Path"
 
-mvn clean test                 # 默认 73 个测试，Redis 测试 11 个跳过，其余通过
+mvn clean test                 # 默认 77 个测试，Redis 测试 11 个跳过，其余通过
 mvn clean package              # 产出 target/file-hub-0.0.1.jar，并执行默认测试
 mvn package -DskipTests        # 仅重新打包（已确认测试通过后可用）
 ```
@@ -135,7 +135,7 @@ mvn package -DskipTests        # 仅重新打包（已确认测试通过后可�
 mvn test -Dfile-hub.test.redis=true -Dfile-hub.test.redis.port=6379 -Dfile-hub.test.redis.password=<本机Redis密码>
 ```
 
-> 当前默认：`73 tests`；启用 Redis 后应为 `73 tests / 0 failures / 0 errors / 0 skipped`。如果本机 Redis 密码未知，先查 `README.md` 的测试章节或用户环境，不要改测试代码绕过。
+> 当前默认：`77 tests`；启用 Redis 后应为 `77 tests / 0 failures / 0 errors / 0 skipped`。如果本机 Redis 密码未知，先查 `README.md` 的测试章节或用户环境，不要改测试代码绕过。
 
 ### 前端构建
 
@@ -162,12 +162,12 @@ $env:Path = "$env:JAVA_HOME\bin;$env:Path"
 
 # 核对包名/版本
 & 'D:\env\android-sdk\build-tools\35.0.0\aapt.exe' dump badging `
-  'app\build\outputs\apk\debug\file-hub-client-v1.7.1-debug.apk' |
+  'app\build\outputs\apk\debug\file-hub-client-v1.8.0-debug.apk' |
   Select-String '^(package:|application-label:|launchable-activity:)'
 
 # 分发副本（不提交 Git）
-Copy-Item 'app\build\outputs\apk\debug\file-hub-client-v1.7.1-debug.apk' `
-  '..\data\files\file-hub-client-v1.7.1-debug.apk' -Force
+Copy-Item 'app\build\outputs\apk\debug\file-hub-client-v1.8.0-debug.apk' `
+  '..\data\files\file-hub-client-v1.8.0-debug.apk' -Force
 ```
 
 发版前先在 `android-client/app/build.gradle.kts` 同时增加 `appVersionName` 和 `appVersionCode`；不要复用旧版本文件名覆盖旧包。
@@ -194,7 +194,7 @@ Copy-Item 'app\build\outputs\apk\debug\file-hub-client-v1.7.1-debug.apk' `
 | 文件浏览、搜索、排序、新建/删除 | `service/FileBrowserService.java`、`web/AdminFileController.java`、`service/UploadService`（删除级联） | Web `src/App.vue`；Android `ui/screens/BrowserScreen.kt`、`ui/AppViewModel.kt` | `AdminFileBrowseSearchTest`、`AdminFileUploadApiTest` |
 | 共享目录静态配置、缺失策略 | `config/RootPathRegistry.java`、`config/FileHubProperties.java`、`config/StartupConfigValidator.java` | Web 根目录切换；Android `ui/screens/ServerConfigScreen.kt`、`RootsManageScreen.kt` | `RootMissingPolicyTest`、`DynamicRootStartupTest` |
 | 动态共享目录增删改 | `config/RootPathRegistry.java`、`config/DynamicRootFileStore.java`、`config/DynamicRootSpec.java`、`service/RootManagementService.java`、`web/AdminRootController.java` | Web `App.vue` 根目录管理区域；Android `ui/screens/RootsManageScreen.kt`、`ui/AppViewModel.kt` | `DynamicRootApiTest`、`DynamicRootDisabledTest`、`DynamicRootStartupTest` |
-| 缩略图/视频封面 | `service/VideoThumbnailService.java`、`service/VideoThumbnailStartupScanner.java`、`store/VideoThumbnailMetadataStore.java`、`web/AdminFileController.java` | Web `src/components/FileThumbnail.vue`、`App.vue`；Android `BrowserScreen.kt`、`data/FileHubApi.kt` | `AdminMediaApiTest`、`VideoThumbnailScanTest` |
+| 缩略图/视频封面 | `service/VideoThumbnailService.java`、`service/VideoThumbnailStartupScanner.java`、`store/VideoThumbnailMetadataStore.java`、`web/AdminFileController.java`、`web/RefreshThumbnailRequest.java`、`web/ThumbnailInfoResponse.java` | Web `src/components/FileThumbnail.vue`、`App.vue`；Android `BrowserScreen.kt`、`VideoPlayerScreen.kt`、`AppViewModel.kt`、`data/FileHubApi.kt` | `AdminMediaApiTest`、`VideoThumbnailMetadataStoreTest`、`VideoThumbnailScanTest` |
 | 鉴权、统一错误码 | `web/LinkAdminController.java`、`web/GlobalExceptionHandler.java`、`exception/*` | — | 各 API 测试 |
 | 单端口代理/短链前缀 | `application.yml`、`LinkAdminController.java`、`README.md`「单端口反向代理部署」 | Android 服务器地址配置支持带前缀 baseUrl | `ForwardedUrlApiTest` |
 | 日志/WinSW/jpackage | `logback-spring.xml`、`application.yml` 的 `logging.file.path`、`packaging/` | — | 手工冒烟 |
@@ -266,7 +266,9 @@ Copy-Item 'app\build\outputs\apk\debug\file-hub-client-v1.7.1-debug.apk' `
 
 - 图片：`GET /api/admin/files/thumbnail?root=&path=&size=` 用 ImageIO 读原图生成 JPEG 缩略图；不支持/损坏图片返回 400 或按测试约定回退，按 `AdminMediaApiTest` 保持行为。
 - 视频：支持扩展名 `mp4, m4v, mov, mkv, webm, 3gp, avi, flv, ts, mpg, mpeg, wmv`；jcodec 实际抽帧主要支持 H.264 编码的常见容器；不支持的视频返回 400 并记录 FAILED 状态。
-- 持久化：封面 JPEG 与 SQLite `metadata.db` 都在 `file-hub.thumbnail.directory`（默认 `./data/thumbnails`）；**这份元数据独立于 `file-hub.store.type`**，不要并入链接存储。记录键是 `(root, 相对路径)`，并保存源大小与修改时间毫秒值；源文件未变化直接复用封面/失败状态，源变化才重新抽帧。
+- 持久化：封面 JPEG 与 SQLite `metadata.db` 都在 `file-hub.thumbnail.directory`（默认 `./data/thumbnails`）；**这份元数据独立于 `file-hub.store.type`**，不要并入链接存储。记录键是 `(root, 相对路径)`，并保存源大小与修改时间毫秒值；源文件未变化直接复用封面/失败状态，源变化才重新抽帧。表另有 `frame_time_ms`（抽帧时间毫秒，旧数据可空）与 `custom_time`（0/1 是否手动指定时间），`VideoThumbnailMetadataStore` 启动时需用 `PRAGMA table_info` + `ALTER TABLE` 兼容旧库，`VideoThumbnailMetadataStoreTest` 覆盖迁移。
+- 重抽与指定时间：`GET /api/admin/files/thumbnail/meta?root=&path=` 返回当前元数据（无记录 `MISSING`）；`POST /api/admin/files/thumbnail/refresh` 请求 `{root, path, timeSeconds?}` 强制重抽，`timeSeconds` 为空恢复自动（约 1 秒处，失败回退首帧），非负秒数（上限 30 天 / `2592000`）固定该时间点并持久化 `custom_time=1`，此后源视频变化也沿用该时间重抽。指定时间失败时若已有同源可用封面必须保留旧封面/元数据并返回 400；没有可用旧封面时才写 `FAILED` 并记录本次时间。`generated_at` 必须严格递增，并进入 HTTP ETag 缓存键与 `ThumbnailResult`，供前端/Android 通过 `v` 查询参数刷新缓存。JCodec `AWTFrameGrab.getFrame(file, sec)` 对过大秒数可能返回末尾帧，不要写死为必然报错；测试用 4 帧彩色 H.264（2fps）验证 0 秒/1 秒取到不同帧。
+- Web/Android 入口：Web 视频行操作列与卡片操作区有「调整视频封面」按钮，弹窗预览+状态+秒数输入+「恢复自动/重新抽帧」，成功后递增 `thumbnailRevisions` 并传给 `FileThumbnail` 的 `revision`；Android 视频条目更多菜单有「调整视频封面」弹窗（先查 meta 回填手动时间），播放器顶部控制栏有「设为封面」按当前进度提交，`BrowserState.thumbnailRevisions` 变化驱动 `ApiClient.thumbnailUrl(..., version)` 追加 `v` 使 Coil 重新加载。不要把 `v` 缓存刷新逻辑删掉，否则重新抽帧后页面会继续显示旧封面。
 - 启动扫描：`VideoThumbnailStartupScanner` 在 `thumbnail.scan-on-startup=true` 时后台线程扫描所有当前共享目录，预生成封面、清理失效元数据与孤立封面文件；后台抽帧并发默认 2（`Semaphore`），上传后异步队列线程名 `video-thumbnail-upload`。
 - 删除文件/动态目录时 `VideoThumbnailService` 提供 `delete` / `deleteByRoot`，必须同步清理元数据和 JPEG；新增删除入口时记得调用。
 
@@ -290,7 +292,8 @@ Android 客户端（用户对交互有明确要求）：
 - 顶栏不放刷新按钮，列表顶部下拉刷新；固定面包屑（根目录显示共享目录名，如 `local`）；搜索入口在顶栏，点击后展开搜索框和范围选择，默认不占空间；排序与面包屑同行。
 - 图片/视频查看页：进入后控制面板默认显示，播放/浏览开始后应自动隐藏；**单击屏幕显示/隐藏控制面板，双击暂停/播放**（视频）；图片同样能隐藏导航/控制层；系统返回键优先关闭查看器/返回上一级目录，根目录才弹确认退出对话框，不要直接退出 App。
 - 图片查看器：`HorizontalPager` 左右滑动上下张、双指缩放、双击放大/还原、拖动平移、相邻预加载；幻灯片自动播放可开关，间隔 2/3/5/10 秒，手动滑动暂停。
-- 视频播放器：Media3 ExoPlayer 走 `/api/admin/files/content` 的 inline Range；进度拖动、播放/暂停、前后 10 秒、音量滑块与静音、0.5x–2x 倍速、全屏横屏、缓冲/错误重试；`BackHandler` 关闭。
+- 视频播放器：Media3 ExoPlayer 走 `/api/admin/files/content` 的 inline Range；进度拖动、播放/暂停、前后 10 秒、音量滑块与静音、0.5x–2x 倍速、全屏横屏、缓冲/错误重试；顶部控制栏「设为封面」按当前播放位置调用封面重抽；`BackHandler` 关闭。
+- 视频封面调整：列表/卡片更多菜单「调整视频封面」弹窗先调 `thumbnail/meta` 回显当前状态与手动时间，可输入秒数重新抽帧或恢复自动抽帧；成功后刷新 `thumbnailRevisions` 使封面 URL 带新 `v`。保持该入口与播放器「设为封面」。
 - 上传/下载任务：多选文件或文件夹（SAF）；完成不再弹 Snackbar 静默处理；失败/冲突/下载失败在传输按钮上显示红色感叹号角标，打开传输面板异常任务优先置顶；支持“自动清理已完成任务”开关，开启后完成的任务直接移除只保留异常和进行中；任务与设置持久化到 SharedPreferences（`file_hub_client_settings`、`file_hub_client_uploads`）。
 - 外观背景：默认渐变 / 纯色（预设色板 + 色相饱和度亮度滑杆）/ 本地图片（系统选择器，透明度 0%–100%），持久化并实时生效。
 - 列表/卡片视图自适应列宽（约 132dp），切换保留首个可见条目位置，选择持久化；目录卡片/列表、图片/视频缩略图、加载占位与失败回退都要保持。
@@ -321,6 +324,8 @@ Android 客户端（用户对交互有明确要求）：
 | `HEAD/GET` | `/api/admin/files/download` | 管理页附件下载（attachment + Range） |
 | `HEAD/GET` | `/api/admin/files/content` | 内联内容（inline + Range + ETag），图片查看器/视频播放器/Android 依赖 |
 | `GET` | `/api/admin/files/thumbnail` | 图片/视频缩略图（JPEG，`root, path, size`） |
+| `GET` | `/api/admin/files/thumbnail/meta` | 视频封面元数据：`status/width/height/frameTimeSeconds/customTime/generatedAt`，无记录 `MISSING` |
+| `POST` | `/api/admin/files/thumbnail/refresh` | 强制重抽视频封面：`{root, path, timeSeconds?}`；空值自动、指定秒数手动并持久化；失败保留已有可用封面 |
 | `POST` | `/api/admin/uploads` | 初始化上传 `{root, targetPath, fileName, size, overwrite?}`，201 |
 | `GET` | `/api/admin/uploads/{uploadId}` | 查询上传会话进度 |
 | `PUT` | `/api/admin/uploads/{uploadId}/parts/{partNumber}` | 上传原始分片，`partNumber` 0 开始 |
@@ -378,7 +383,7 @@ Android 客户端（用户对交互有明确要求）：
 
 最低验收：
 
-1. 改后端：`mvn clean test`（默认 73 个，0 失败）；动到 Redis 或存储层时再用 Redis 跑全量，确认 0 skipped。
+1. 改后端：`mvn clean test`（默认 77 个，0 失败）；动到 Redis 或存储层时再用 Redis 跑全量，确认 0 skipped。
 2. 改前端：`cd frontend && npm run build`，检查静态资源生成，再 `mvn package -DskipTests`；页面冒烟（电脑 + 手机视口，至少检查分页/虚拟滚动/搜索/卡片切换/上传队列）。
 3. 改 Android：`gradlew clean :app:testDebugUnitTest :app:lintDebug :app:assembleDebug`，Lint 0 errors 0 warnings；用 `aapt dump badging` 核对包名、版本、入口 Activity；涉及媒体/手势/返回键要真机或模拟器手动验证。
 4. 涉及打包/代理/动态目录/上传完成/缩略图删除等跨模块行为，补对应集成测试，不靠只测单个 Service。

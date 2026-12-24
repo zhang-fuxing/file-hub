@@ -9,6 +9,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -103,6 +104,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -112,6 +114,7 @@ import cn.com.zhangfuxing.filehub.client.data.BrowserViewMode
 import cn.com.zhangfuxing.filehub.client.data.DownloadStatus
 import cn.com.zhangfuxing.filehub.client.data.FileEntry
 import cn.com.zhangfuxing.filehub.client.data.RootInfo
+import cn.com.zhangfuxing.filehub.client.data.ThumbnailInfo
 import cn.com.zhangfuxing.filehub.client.data.UploadStatus
 import cn.com.zhangfuxing.filehub.client.ui.AppViewModel
 import cn.com.zhangfuxing.filehub.client.ui.components.TransferDialog
@@ -123,6 +126,7 @@ import cn.com.zhangfuxing.filehub.client.util.isImage
 import cn.com.zhangfuxing.filehub.client.util.isVideo
 import cn.com.zhangfuxing.filehub.client.util.joinPath
 import cn.com.zhangfuxing.filehub.client.util.pathSegments
+import java.math.BigDecimal
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -152,6 +156,7 @@ fun BrowserScreen(
     var showSearch by remember { mutableStateOf(false) }
     var showNewFolderDialog by remember { mutableStateOf(false) }
     var deleteTarget by remember { mutableStateOf<FileEntry?>(null) }
+    var coverTarget by remember { mutableStateOf<FileEntry?>(null) }
     var showExitDialog by remember { mutableStateOf(false) }
     val context = LocalContext.current
     val activity = context.findActivity()
@@ -585,6 +590,7 @@ fun BrowserScreen(
                                             onClick = { openEntry(entry) },
                                             onViewImage = { viewModel.openImage(entry) },
                                             onPlayVideo = { viewModel.openVideo(entry) },
+                                            onEditCover = { coverTarget = entry },
                                             onDownload = { viewModel.downloadFile(entry) },
                                             onDelete = { deleteTarget = entry }
                                         )
@@ -659,6 +665,7 @@ fun BrowserScreen(
                                         onClick = { openEntry(entry) },
                                         onViewImage = { viewModel.openImage(entry) },
                                         onPlayVideo = { viewModel.openVideo(entry) },
+                                        onEditCover = { coverTarget = entry },
                                         onDownload = { viewModel.downloadFile(entry) },
                                         onDelete = { deleteTarget = entry }
                                     )
@@ -697,6 +704,15 @@ fun BrowserScreen(
                     }
                 }
             }
+        )
+    }
+
+    coverTarget?.let { target ->
+        VideoCoverDialog(
+            entry = target,
+            previewUrl = viewModel.thumbnailUrl(target),
+            viewModel = viewModel,
+            onDismiss = { coverTarget = null }
         )
     }
 
@@ -903,6 +919,7 @@ private fun FileRow(
     onClick: () -> Unit,
     onViewImage: () -> Unit,
     onPlayVideo: () -> Unit,
+    onEditCover: () -> Unit,
     onDownload: () -> Unit,
     onDelete: () -> Unit
 ) {
@@ -1038,6 +1055,7 @@ private fun FileRow(
                 onDismiss = { menuExpanded = false },
                 onViewImage = onViewImage,
                 onPlayVideo = onPlayVideo,
+                onEditCover = onEditCover,
                 onDownload = onDownload,
                 onDelete = onDelete
             )
@@ -1085,6 +1103,7 @@ private fun FileCard(
     onClick: () -> Unit,
     onViewImage: () -> Unit,
     onPlayVideo: () -> Unit,
+    onEditCover: () -> Unit,
     onDownload: () -> Unit,
     onDelete: () -> Unit
 ) {
@@ -1220,6 +1239,7 @@ private fun FileCard(
                         onDismiss = { menuExpanded = false },
                         onViewImage = onViewImage,
                         onPlayVideo = onPlayVideo,
+                        onEditCover = onEditCover,
                         onDownload = onDownload,
                         onDelete = onDelete
                     )
@@ -1284,6 +1304,7 @@ private fun EntryActionMenu(
     onDismiss: () -> Unit,
     onViewImage: () -> Unit,
     onPlayVideo: () -> Unit,
+    onEditCover: () -> Unit,
     onDownload: () -> Unit,
     onDelete: () -> Unit
 ) {
@@ -1311,6 +1332,14 @@ private fun EntryActionMenu(
                         onPlayVideo()
                     }
                 )
+                DropdownMenuItem(
+                    text = { Text("调整视频封面") },
+                    leadingIcon = { Icon(Icons.Default.Photo, contentDescription = null) },
+                    onClick = {
+                        onDismiss()
+                        onEditCover()
+                    }
+                )
             }
             DropdownMenuItem(
                 text = { Text("下载到本地") },
@@ -1331,6 +1360,176 @@ private fun EntryActionMenu(
         )
     }
 }
+
+@Composable
+private fun VideoCoverDialog(
+    entry: FileEntry,
+    previewUrl: String,
+    viewModel: AppViewModel,
+    onDismiss: () -> Unit
+) {
+    var timeInput by remember(entry.root, entry.path) { mutableStateOf("") }
+    var info by remember(entry.root, entry.path) { mutableStateOf<ThumbnailInfo?>(null) }
+    var loadingMeta by remember(entry.root, entry.path) { mutableStateOf(true) }
+    var refreshing by remember(entry.root, entry.path) { mutableStateOf(false) }
+    var error by remember(entry.root, entry.path) { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(entry.root, entry.path) {
+        loadingMeta = true
+        viewModel.loadThumbnailMeta(entry) { result ->
+            loadingMeta = false
+            result.onSuccess { meta ->
+                info = meta
+                if (meta.customTime && meta.frameTimeSeconds != null) {
+                    timeInput = formatThumbSeconds(meta.frameTimeSeconds)
+                }
+            }.onFailure { error = it.message ?: "读取封面信息失败" }
+        }
+    }
+
+    val statusText = when {
+        loadingMeta -> "正在读取封面信息…"
+        info == null -> ""
+        info?.status == "MISSING" -> "尚未生成封面"
+        info?.status != "READY" -> "当前封面生成失败，可以重新抽帧或指定抽帧时间"
+        info?.customTime == true && info?.frameTimeSeconds != null ->
+            "当前封面：手动抽帧 · ${formatThumbSeconds(info!!.frameTimeSeconds!!)} 秒"
+        info?.frameTimeSeconds != null ->
+            "当前封面：自动抽帧 · 实际约 ${formatThumbSeconds(info!!.frameTimeSeconds!!)} 秒处"
+        else -> "当前封面：自动抽帧"
+    }
+
+    fun startRefresh(auto: Boolean) {
+        if (refreshing || loadingMeta) return
+        var timeSeconds: Double? = null
+        if (!auto) {
+            val raw = timeInput.trim()
+            if (raw.isNotEmpty()) {
+                val parsed = raw.toDoubleOrNull()
+                if (parsed == null || !parsed.isFinite() || parsed < 0.0) {
+                    error = "抽帧时间请输入不小于 0 的秒数，留空表示自动抽帧"
+                    return
+                }
+                if (parsed > 2_592_000.0) {
+                    error = "抽帧时间不能超过 2592000 秒（30 天）"
+                    return
+                }
+                timeSeconds = parsed
+            }
+        }
+        refreshing = true
+        error = null
+        viewModel.refreshThumbnail(entry, timeSeconds) { result ->
+            refreshing = false
+            result.onSuccess { updated ->
+                info = updated
+                if (auto) timeInput = ""
+                onDismiss()
+            }.onFailure { error = it.message ?: "重新抽帧失败，请尝试其他时间" }
+        }
+    }
+
+    AlertDialog(
+        onDismissRequest = { if (!refreshing) onDismiss() },
+        title = { Text("调整视频封面") },
+        text = {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text(
+                    entry.name,
+                    style = MaterialTheme.typography.bodySmall,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(150.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(Color(0xFF0F172A)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    AsyncImage(
+                        model = previewUrl,
+                        contentDescription = "视频封面预览",
+                        contentScale = ContentScale.Fit,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                    if (refreshing) {
+                        CircularProgressIndicator(
+                            color = Color.White,
+                            strokeWidth = 2.dp,
+                            modifier = Modifier.size(28.dp)
+                        )
+                    }
+                }
+                if (statusText.isNotBlank()) {
+                    Text(
+                        statusText,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                OutlinedTextField(
+                    value = timeInput,
+                    onValueChange = {
+                        timeInput = it
+                        error = null
+                    },
+                    label = { Text("抽帧时间（秒）") },
+                    placeholder = {
+                        Text("留空 = 自动抽帧（约第 1 秒）", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    },
+                    singleLine = true,
+                    enabled = !refreshing,
+                    keyboardOptions = KeyboardOptions(
+                        keyboardType = KeyboardType.Decimal,
+                        imeAction = ImeAction.Done
+                    ),
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Text(
+                    "0 表示第一帧；留空由系统自动选帧。指定时间抽帧失败时不会覆盖已有封面；超出时长可能取到最后一帧。当前主要支持 H.264 编码的常见视频格式。",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                TextButton(
+                    onClick = { startRefresh(true) },
+                    enabled = !refreshing && !loadingMeta,
+                    contentPadding = PaddingValues(0.dp)
+                ) {
+                    Text("恢复自动抽帧")
+                }
+                if (!error.isNullOrBlank()) {
+                    Text(
+                        error ?: "",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.error
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = { startRefresh(false) },
+                enabled = !refreshing && !loadingMeta
+            ) {
+                Text(if (refreshing) "抽帧中…" else "重新抽帧")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss, enabled = !refreshing) {
+                Text("取消")
+            }
+        }
+    )
+}
+
+private fun formatThumbSeconds(seconds: Double): String =
+    BigDecimal.valueOf(seconds).stripTrailingZeros().toPlainString()
 
 @Composable
 private fun NewFolderDialog(

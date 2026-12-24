@@ -1,5 +1,5 @@
 <script setup>
-import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { adminApi } from './api.js'
 import AppIcon from './components/AppIcon.vue'
 import FileThumbnail from './components/FileThumbnail.vue'
@@ -66,6 +66,25 @@ const creatingFolder = ref(false)
 
 const pendingDelete = ref(null)
 const deleting = ref(false)
+
+const VIDEO_EXTENSIONS = new Set([
+  'mp4', 'm4v', 'mov', 'mkv', 'webm', '3gp', 'avi', 'flv', 'ts', 'mpg', 'mpeg', 'wmv'
+])
+const thumbnailRevisions = reactive({})
+const coverDialog = reactive({
+  visible: false,
+  token: 0,
+  root: '',
+  path: '',
+  name: '',
+  sourceVersion: '',
+  timeInput: '',
+  loadingMeta: false,
+  refreshing: false,
+  previewFailed: false,
+  error: '',
+  info: null
+})
 
 const rootManageModal = ref(false)
 const managedRoots = ref([])
@@ -284,6 +303,139 @@ function entryRoot(entry) {
 
 function entryLocation(entry) {
   return `${entryRoot(entry)}:/${entry.path}`
+}
+
+function isVideoEntry(entry) {
+  if (!entry || entry.type !== 'file') return false
+  const name = entry.name || ''
+  const index = name.lastIndexOf('.')
+  if (index < 0) return false
+  return VIDEO_EXTENSIONS.has(name.slice(index + 1).toLowerCase())
+}
+
+function thumbnailKey(root, path) {
+  return `${root || ''}\u0000${path || ''}`
+}
+
+function thumbnailRevision(entry) {
+  return thumbnailRevisions[thumbnailKey(entryRoot(entry), entry?.path)] || 0
+}
+
+const coverPreviewSrc = computed(() => {
+  if (!coverDialog.visible || !coverDialog.root || !coverDialog.path) return ''
+  const revision = thumbnailRevisions[thumbnailKey(coverDialog.root, coverDialog.path)] || 0
+  const version = `cover-${coverDialog.sourceVersion}-${revision}`
+  return adminApi.thumbnailUrl(coverDialog.root, coverDialog.path, 480, version)
+})
+
+const coverStatusText = computed(() => {
+  if (coverDialog.loadingMeta) return '正在读取封面信息…'
+  const info = coverDialog.info
+  if (!info) return ''
+  if (info.status === 'MISSING') return '尚未生成封面'
+  if (info.status !== 'READY') return '当前封面生成失败，可以重新抽帧或指定抽帧时间'
+  const size = info.width && info.height ? ` · ${info.width}×${info.height}` : ''
+  if (info.customTime && info.frameTimeSeconds != null) {
+    return `当前封面：手动抽帧 · ${formatFrameSeconds(info.frameTimeSeconds)} 秒${size}`
+  }
+  if (info.frameTimeSeconds != null) {
+    return `当前封面：自动抽帧 · 实际约 ${formatFrameSeconds(info.frameTimeSeconds)} 秒处${size}`
+  }
+  return `当前封面：自动抽帧${size}`
+})
+
+watch(coverPreviewSrc, () => {
+  coverDialog.previewFailed = false
+})
+
+function formatFrameSeconds(seconds) {
+  const value = Number(seconds)
+  if (!Number.isFinite(value)) return ''
+  return String(Number(value.toFixed(3)))
+}
+
+async function openCoverDialog(entry) {
+  if (!isVideoEntry(entry)) return
+  coverDialog.token++
+  const token = coverDialog.token
+  coverDialog.visible = true
+  coverDialog.root = entryRoot(entry)
+  coverDialog.path = entry.path
+  coverDialog.name = entry.name
+  coverDialog.sourceVersion = `${entry.lastModified || ''}-${entry.size ?? ''}`
+  coverDialog.timeInput = ''
+  coverDialog.loadingMeta = true
+  coverDialog.refreshing = false
+  coverDialog.previewFailed = false
+  coverDialog.error = ''
+  coverDialog.info = null
+  try {
+    const info = await adminApi.thumbnailMeta(coverDialog.root, coverDialog.path)
+    if (token !== coverDialog.token) return
+    coverDialog.info = info
+    if (info?.customTime && info.frameTimeSeconds != null) {
+      coverDialog.timeInput = formatFrameSeconds(info.frameTimeSeconds)
+    }
+  } catch (error) {
+    if (token !== coverDialog.token) return
+    coverDialog.error = error.message || '读取封面信息失败'
+  } finally {
+    if (token === coverDialog.token) {
+      coverDialog.loadingMeta = false
+    }
+  }
+}
+
+function closeCoverDialog() {
+  if (coverDialog.refreshing) return
+  coverDialog.token++
+  coverDialog.visible = false
+}
+
+async function refreshCover(forceAuto = false) {
+  if (coverDialog.refreshing || coverDialog.loadingMeta) return
+  let timeSeconds = null
+  if (!forceAuto) {
+    const raw = String(coverDialog.timeInput ?? '').trim()
+    if (raw) {
+      const parsed = Number(raw)
+      if (!Number.isFinite(parsed) || parsed < 0) {
+        coverDialog.error = '抽帧时间请输入不小于 0 的秒数，留空表示自动抽帧'
+        return
+      }
+      if (parsed > 2592000) {
+        coverDialog.error = '抽帧时间不能超过 2592000 秒（30 天）'
+        return
+      }
+      timeSeconds = parsed
+    }
+  }
+  coverDialog.refreshing = true
+  coverDialog.error = ''
+  try {
+    const result = await adminApi.refreshThumbnail({
+      root: coverDialog.root,
+      path: coverDialog.path,
+      timeSeconds
+    })
+    coverDialog.info = result
+    if (forceAuto) {
+      coverDialog.timeInput = ''
+    }
+    const key = thumbnailKey(coverDialog.root, coverDialog.path)
+    thumbnailRevisions[key] = (thumbnailRevisions[key] || 0) + 1
+    coverDialog.previewFailed = false
+    if (timeSeconds == null) {
+      showToast('已恢复自动抽帧并更新封面', 'success')
+    } else {
+      const actual = result.frameTimeSeconds != null ? result.frameTimeSeconds : timeSeconds
+      showToast(`已在 ${formatFrameSeconds(actual)} 秒处更新封面`, 'success')
+    }
+  } catch (error) {
+    coverDialog.error = error.message || '重新抽帧失败，请尝试其他时间'
+  } finally {
+    coverDialog.refreshing = false
+  }
 }
 
 function mobileEntryMeta(entry) {
@@ -1181,8 +1333,18 @@ onBeforeUnmount(() => {
                       :root="entryRoot(card.entry)"
                       :size="256"
                       :icon-size="38"
+                      :revision="thumbnailRevision(card.entry)"
                     />
                     <div class="card-actions" @click.stop @keyup.enter.stop>
+                      <button
+                        v-if="isVideoEntry(card.entry)"
+                        class="card-action-btn"
+                        :title="`调整视频封面 ${card.entry.name}`"
+                        :aria-label="`调整视频封面 ${card.entry.name}`"
+                        @click="openCoverDialog(card.entry)"
+                      >
+                        <AppIcon name="image" :size="16" />
+                      </button>
                       <button
                         v-if="card.entry.type === 'file'"
                         class="card-action-btn"
@@ -1229,6 +1391,7 @@ onBeforeUnmount(() => {
                       :entry="row.entry"
                       :root="entryRoot(row.entry)"
                       :size="160"
+                      :revision="thumbnailRevision(row.entry)"
                     />
                   </div>
                   <div class="cell-name">
@@ -1243,6 +1406,15 @@ onBeforeUnmount(() => {
                   <div class="cell-size">{{ row.entry.type === 'directory' ? '—' : formatBytes(row.entry.size) }}</div>
                   <div class="cell-time">{{ formatTime(row.entry.lastModified) }}</div>
                   <div class="cell-actions" @click.stop>
+                    <button
+                      v-if="isVideoEntry(row.entry)"
+                      class="icon-action"
+                      title="调整视频封面"
+                      :aria-label="`调整视频封面 ${row.entry.name}`"
+                      @click="openCoverDialog(row.entry)"
+                    >
+                      <AppIcon name="image" :size="18" />
+                    </button>
                     <button
                       v-if="row.entry.type === 'file'"
                       class="icon-action"
@@ -1535,6 +1707,64 @@ onBeforeUnmount(() => {
               </div>
             </div>
           </template>
+        </div>
+      </div>
+    </div>
+
+    <div v-if="coverDialog.visible" class="modal-backdrop" @click.self="closeCoverDialog">
+      <div class="modal-card cover-modal" role="dialog" aria-modal="true" aria-labelledby="cover-modal-title">
+        <div class="modal-head">
+          <h3 id="cover-modal-title">调整视频封面</h3>
+          <button class="icon-btn" title="关闭" aria-label="关闭" :disabled="coverDialog.refreshing" @click="closeCoverDialog">
+            <AppIcon name="close" :size="18" />
+          </button>
+        </div>
+        <div class="modal-body cover-modal-body">
+          <div class="cover-file-name" :title="coverDialog.path">{{ coverDialog.name }}</div>
+          <div class="cover-preview">
+            <img
+              v-if="coverPreviewSrc && !coverDialog.previewFailed"
+              :key="coverPreviewSrc"
+              :src="coverPreviewSrc"
+              alt="视频封面预览"
+              @error="coverDialog.previewFailed = true"
+            />
+            <div v-else class="cover-preview-empty">
+              <AppIcon name="video" :size="32" />
+              <span>封面暂不可用</span>
+            </div>
+            <span v-if="coverDialog.refreshing" class="cover-preview-loading" aria-live="polite">
+              <span class="load-spinner"></span>
+              <span>抽帧中…</span>
+            </span>
+          </div>
+          <p class="form-hint cover-status">{{ coverStatusText }}</p>
+          <label for="cover-time-input">抽帧时间（秒）</label>
+          <input
+            id="cover-time-input"
+            v-model="coverDialog.timeInput"
+            class="text-input"
+            type="number"
+            min="0"
+            step="0.1"
+            inputmode="decimal"
+            placeholder="留空 = 自动抽帧（约第 1 秒）"
+            :disabled="coverDialog.refreshing"
+            @keyup.enter="refreshCover(false)"
+          />
+          <p class="form-hint">
+            填写 0 表示第一帧；留空由系统自动选帧（约 1 秒处，失败回退首帧）。指定时间抽帧失败时不会覆盖已有封面；时间超出视频时长时可能取到最后一帧。当前主要支持 H.264 编码的常见视频格式。
+          </p>
+          <p v-if="coverDialog.error" class="form-error">{{ coverDialog.error }}</p>
+        </div>
+        <div class="modal-actions cover-modal-actions">
+          <button class="btn ghost" :disabled="coverDialog.refreshing" @click="closeCoverDialog">取消</button>
+          <button class="btn ghost" :disabled="coverDialog.refreshing || coverDialog.loadingMeta" @click="refreshCover(true)">
+            恢复自动
+          </button>
+          <button class="btn primary" :disabled="coverDialog.refreshing || coverDialog.loadingMeta" @click="refreshCover(false)">
+            {{ coverDialog.refreshing ? '抽帧中…' : '重新抽帧' }}
+          </button>
         </div>
       </div>
     </div>

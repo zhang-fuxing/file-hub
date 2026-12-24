@@ -36,6 +36,21 @@ data class BrowseResponse(
     val order: String = "asc"
 )
 
+data class ThumbnailInfo(
+    val status: String = "MISSING",
+    val width: Int = 0,
+    val height: Int = 0,
+    val frameTimeSeconds: Double? = null,
+    val customTime: Boolean = false,
+    val generatedAt: Long = 0L
+)
+
+data class RefreshThumbnailRequest(
+    val root: String,
+    val path: String,
+    val timeSeconds: Double? = null
+)
+
 data class CreateDirectoryRequest(
     val root: String,
     val path: String

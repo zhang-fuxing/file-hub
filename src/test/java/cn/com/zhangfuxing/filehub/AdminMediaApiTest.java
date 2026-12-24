@@ -31,6 +31,7 @@ import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.time.Duration;
 import java.util.HexFormat;
+import java.util.Set;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -77,6 +78,8 @@ class AdminMediaApiTest {
         Files.write(ROOT.resolve("dummy.webp"), new byte[]{1, 2, 3, 4, 5});
         createTestVideo(ROOT.resolve("video.mp4"));
         Files.copy(ROOT.resolve("video.mp4"), ROOT.resolve("deletable.mp4"));
+        createColoredTestVideo(ROOT.resolve("colored.mp4"));
+        createColoredTestVideo(ROOT.resolve("refresh-fail.mp4"));
     }
 
     private static void createTestVideo(Path file) throws IOException {
@@ -98,6 +101,27 @@ class AdminMediaApiTest {
             encoder.finish();
         } catch (Exception e) {
             throw new IOException("无法生成测试视频", e);
+        }
+    }
+
+    private static void createColoredTestVideo(Path file) throws IOException {
+        Color[] colors = {Color.RED, Color.GREEN, Color.BLUE, Color.YELLOW};
+        try (SeekableByteChannel channel = NIOUtils.writableChannel(file.toFile())) {
+            AWTSequenceEncoder encoder = new AWTSequenceEncoder(channel, Rational.R(2, 1));
+            for (Color color : colors) {
+                BufferedImage frame = new BufferedImage(160, 90, BufferedImage.TYPE_INT_RGB);
+                Graphics2D graphics = frame.createGraphics();
+                try {
+                    graphics.setColor(color);
+                    graphics.fillRect(0, 0, 160, 90);
+                } finally {
+                    graphics.dispose();
+                }
+                encoder.encodeImage(frame);
+            }
+            encoder.finish();
+        } catch (Exception e) {
+            throw new IOException("无法生成彩色测试视频", e);
         }
     }
 
@@ -128,6 +152,20 @@ class AdminMediaApiTest {
             builder.header("Range", range);
         }
         return HTTP.send(builder.build(), HttpResponse.BodyHandlers.ofByteArray());
+    }
+
+    private HttpResponse<byte[]> postJson(String pathAndQuery, String json) throws Exception {
+        HttpRequest request = HttpRequest.newBuilder(uri(pathAndQuery))
+                .header("Content-Type", "application/json")
+                .POST(HttpRequest.BodyPublishers.ofString(json, StandardCharsets.UTF_8))
+                .build();
+        return HTTP.send(request, HttpResponse.BodyHandlers.ofByteArray());
+    }
+
+    private Color centerColor(byte[] jpegBytes) throws IOException {
+        BufferedImage image = ImageIO.read(new ByteArrayInputStream(jpegBytes));
+        assertThat(image).isNotNull();
+        return new Color(image.getRGB(image.getWidth() / 2, image.getHeight() / 2));
     }
 
     @Test
@@ -259,6 +297,101 @@ class AdminMediaApiTest {
         assertThat(again.statusCode()).isEqualTo(400);
     }
 
+    @Test
+    void thumbnailMetadataReportsMissingThenReadyAndRefreshAtChosenTime() throws Exception {
+        HttpResponse<byte[]> missingMeta = getBytes("/api/admin/files/thumbnail/meta?root=media&path=colored.mp4", null);
+        assertThat(missingMeta.statusCode()).isEqualTo(200);
+        assertThat(new String(missingMeta.body(), StandardCharsets.UTF_8))
+                .contains("\"status\":\"MISSING\"", "\"customTime\":false");
+
+        HttpResponse<byte[]> initial = getBytes("/api/admin/files/thumbnail?root=media&path=colored.mp4&size=90", null);
+        assertThat(initial.statusCode()).isEqualTo(200);
+        String initialEtag = initial.headers().firstValue("ETag").orElse("");
+        assertThat(initialEtag).isNotBlank();
+
+        HttpResponse<byte[]> refreshedAtZero = postJson("/api/admin/files/thumbnail/refresh",
+                "{\"root\":\"media\",\"path\":\"colored.mp4\",\"timeSeconds\":0}");
+        assertThat(refreshedAtZero.statusCode()).isEqualTo(200);
+        String zeroBody = new String(refreshedAtZero.body(), StandardCharsets.UTF_8);
+        assertThat(zeroBody).contains("\"status\":\"READY\"", "\"customTime\":true",
+                "\"frameTimeSeconds\":0.0", "\"width\":160", "\"height\":90");
+        assertThat(metadataValue("frame_time_ms", "media", "colored.mp4")).isEqualTo("0");
+        assertThat(metadataValue("custom_time", "media", "colored.mp4")).isEqualTo("1");
+
+        HttpResponse<byte[]> zeroCover = getBytes("/api/admin/files/thumbnail?root=media&path=colored.mp4&size=90", null);
+        assertThat(zeroCover.statusCode()).isEqualTo(200);
+        assertThat(zeroCover.headers().firstValue("ETag").orElse("")).isNotEqualTo(initialEtag);
+        Color zeroCenter = centerColor(zeroCover.body());
+        assertThat(zeroCenter.getRed()).isGreaterThan(150);
+        assertThat(zeroCenter.getGreen()).isLessThan(100);
+        assertThat(zeroCenter.getBlue()).isLessThan(100);
+
+        HttpResponse<byte[]> refreshedAtOne = postJson("/api/admin/files/thumbnail/refresh",
+                "{\"root\":\"media\",\"path\":\"colored.mp4\",\"timeSeconds\":1.0}");
+        assertThat(refreshedAtOne.statusCode()).isEqualTo(200);
+        assertThat(new String(refreshedAtOne.body(), StandardCharsets.UTF_8))
+                .contains("\"status\":\"READY\"", "\"customTime\":true", "\"frameTimeSeconds\":1.0");
+        assertThat(metadataValue("frame_time_ms", "media", "colored.mp4")).isEqualTo("1000");
+        HttpResponse<byte[]> oneCover = getBytes("/api/admin/files/thumbnail?root=media&path=colored.mp4&size=90", null);
+        assertThat(oneCover.statusCode()).isEqualTo(200);
+        assertThat(oneCover.body()).isNotEqualTo(zeroCover.body());
+        Color oneCenter = centerColor(oneCover.body());
+        assertThat(oneCenter.getRed() < 100 || oneCenter.getGreen() > 150 || oneCenter.getBlue() > 150).isTrue();
+
+        HttpResponse<byte[]> refreshedAuto = postJson("/api/admin/files/thumbnail/refresh",
+                "{\"root\":\"media\",\"path\":\"colored.mp4\"}");
+        assertThat(refreshedAuto.statusCode()).isEqualTo(200);
+        assertThat(new String(refreshedAuto.body(), StandardCharsets.UTF_8))
+                .contains("\"status\":\"READY\"", "\"customTime\":false");
+        assertThat(metadataValue("custom_time", "media", "colored.mp4")).isEqualTo("0");
+
+        HttpResponse<byte[]> meta = getBytes("/api/admin/files/thumbnail/meta?root=media&path=colored.mp4", null);
+        assertThat(meta.statusCode()).isEqualTo(200);
+        assertThat(new String(meta.body(), StandardCharsets.UTF_8))
+                .contains("\"status\":\"READY\"", "\"customTime\":false");
+    }
+
+    @Test
+    void refreshVideoCoverRejectsInvalidInputAndKeepsExistingCover() throws Exception {
+        HttpResponse<byte[]> initial = getBytes("/api/admin/files/thumbnail?root=media&path=refresh-fail.mp4&size=90", null);
+        assertThat(initial.statusCode()).isEqualTo(200);
+        String initialEtag = initial.headers().firstValue("ETag").orElse("");
+
+        HttpResponse<byte[]> negative = postJson("/api/admin/files/thumbnail/refresh",
+                "{\"root\":\"media\",\"path\":\"refresh-fail.mp4\",\"timeSeconds\":-1}");
+        assertThat(negative.statusCode()).isEqualTo(400);
+        assertThat(new String(negative.body(), StandardCharsets.UTF_8)).contains("抽帧时间必须为不小于 0 的秒数");
+
+        HttpResponse<byte[]> tooLarge = postJson("/api/admin/files/thumbnail/refresh",
+                "{\"root\":\"media\",\"path\":\"refresh-fail.mp4\",\"timeSeconds\":2592001}");
+        assertThat(tooLarge.statusCode()).isEqualTo(400);
+        assertThat(new String(tooLarge.body(), StandardCharsets.UTF_8)).contains("2592000");
+
+        HttpResponse<byte[]> nonVideo = postJson("/api/admin/files/thumbnail/refresh",
+                "{\"root\":\"media\",\"path\":\"photo.png\",\"timeSeconds\":0}");
+        assertThat(nonVideo.statusCode()).isEqualTo(400);
+        assertThat(new String(nonVideo.body(), StandardCharsets.UTF_8)).contains("仅视频文件支持调整封面");
+
+        HttpResponse<byte[]> missing = postJson("/api/admin/files/thumbnail/refresh",
+                "{\"root\":\"media\",\"path\":\"not-found.mp4\",\"timeSeconds\":0}");
+        assertThat(missing.statusCode()).isEqualTo(404);
+
+        HttpResponse<byte[]> stillThere = getBytes("/api/admin/files/thumbnail?root=media&path=refresh-fail.mp4&size=90", null);
+        assertThat(stillThere.statusCode()).isEqualTo(200);
+        assertThat(stillThere.body()).isEqualTo(initial.body());
+        assertThat(stillThere.headers().firstValue("ETag").orElse("")).isEqualTo(initialEtag);
+    }
+
+    @Test
+    void refreshUnsupportedVideoMarksFailed() throws Exception {
+        HttpResponse<byte[]> refresh = postJson("/api/admin/files/thumbnail/refresh",
+                "{\"root\":\"media\",\"path\":\"clip.mp4\",\"timeSeconds\":0.5}");
+        assertThat(refresh.statusCode()).isEqualTo(400);
+        assertThat(metadataStatus("media", "clip.mp4")).isEqualTo("FAILED");
+        assertThat(metadataValue("custom_time", "media", "clip.mp4")).isEqualTo("1");
+        assertThat(metadataValue("frame_time_ms", "media", "clip.mp4")).isEqualTo("500");
+    }
+
     private static Connection openMetadataDb() throws Exception {
         return DriverManager.getConnection("jdbc:sqlite:" + METADATA_DB.toString().replace('\\', '/'));
     }
@@ -277,9 +410,16 @@ class AdminMediaApiTest {
     }
 
     private static String metadataStatus(String root, String relPath) throws Exception {
+        return metadataValue("status", root, relPath);
+    }
+
+    private static String metadataValue(String column, String root, String relPath) throws Exception {
+        if (!Set.of("status", "frame_time_ms", "custom_time").contains(column)) {
+            throw new IllegalArgumentException("unsupported column: " + column);
+        }
         try (Connection connection = openMetadataDb();
              PreparedStatement statement = connection.prepareStatement(
-                     "SELECT status FROM video_thumbnail WHERE root = ? AND rel_path = ?")) {
+                     "SELECT " + column + " FROM video_thumbnail WHERE root = ? AND rel_path = ?")) {
             statement.setString(1, root);
             statement.setString(2, relPath);
             try (ResultSet rs = statement.executeQuery()) {

@@ -7,7 +7,8 @@ const props = defineProps({
   entry: { type: Object, required: true },
   root: { type: String, required: true },
   size: { type: Number, default: 160 },
-  iconSize: { type: [Number, String], default: 22 }
+  iconSize: { type: [Number, String], default: 22 },
+  revision: { type: Number, default: 0 }
 })
 
 const IMAGE_EXTENSIONS = new Set(['jpg', 'jpeg', 'png', 'gif', 'bmp', 'webp', 'avif'])
@@ -27,7 +28,7 @@ const kind = computed(() => {
 
 const src = computed(() => {
   if (!kind.value) return ''
-  const version = `${props.entry.lastModified || ''}-${props.entry.size ?? ''}`
+  const version = `${props.entry.lastModified || ''}-${props.entry.size ?? ''}-${props.revision}`
   const root = props.root || props.entry.root || ''
   return adminApi.thumbnailUrl(root, props.entry.path, props.size, version)
 })

@@ -21,6 +21,7 @@ import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.IOException;
+import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.DirectoryStream;
@@ -68,6 +69,8 @@ public class VideoThumbnailService {
 
     private static final int VIDEO_THUMBNAIL_CONCURRENCY = 2;
     private static final int KEY_LOCK_STRIPES = 64;
+    private static final long DEFAULT_FRAME_TIME_MS = 1000L;
+    private static final long MAX_FRAME_TIME_MS = 30L * 24 * 3600 * 1000;
 
     private final FileHubProperties properties;
     private final RootPathRegistry rootPathRegistry;
@@ -119,17 +122,13 @@ public class VideoThumbnailService {
 
     /**
      * 读取已持久化的视频封面；不存在、已过期（源视频大小/修改时间变化）或封面文件丢失时重新抽帧并落盘。
+     * 如果元数据带有用户指定的抽帧时间，源视频变化后会继续按该时间重抽。
      */
-    public byte[] getOrGenerate(String root, String relativePath, Path videoPath, int targetSize) throws IOException {
+    public ThumbnailResult getOrGenerate(String root, String relativePath, Path videoPath, int targetSize) throws IOException {
         if (!isEnabled()) {
             throw new InvalidDownloadRequestException("视频封面功能未启用");
         }
-        BasicFileAttributes attributes;
-        try {
-            attributes = Files.readAttributes(videoPath, BasicFileAttributes.class);
-        } catch (NoSuchFileException e) {
-            throw new DownloadLinkNotFoundException("文件不存在");
-        }
+        BasicFileAttributes attributes = readVideoAttributes(videoPath);
         long sourceSize = attributes.size();
         long sourceMtime = attributes.lastModifiedTime().toMillis();
         int normalizedTarget = Math.max(64, Math.min(targetSize, 1024));
@@ -142,15 +141,67 @@ public class VideoThumbnailService {
                         store, root, relativePath, videoPath, sourceSize, sourceMtime);
                 Metadata metadata = result.metadata();
                 if (!metadata.ready()) {
-                    throw new InvalidDownloadRequestException(
-                            "无法为该视频生成封面，当前支持 H.264 编码的 MP4/MOV/MKV 等常见格式");
+                    throw new InvalidDownloadRequestException(defaultExtractionFailureMessage());
                 }
                 Path coverFile = resolveCoverFile(metadata.thumbnailFile());
                 if (coverFile == null || !Files.isRegularFile(coverFile)) {
                     throw new InvalidDownloadRequestException("视频封面文件不存在，请稍后重试");
                 }
                 byte[] storedBytes = Files.readAllBytes(coverFile);
-                return scaleForRequest(storedBytes, metadata.width(), metadata.height(), normalizedTarget);
+                byte[] scaled = scaleForRequest(storedBytes, metadata.width(), metadata.height(), normalizedTarget);
+                return new ThumbnailResult(scaled, metadata.generatedAt(),
+                        metadata.frameTimeMs(), metadata.customTime());
+            }
+        } finally {
+            cleanupLock.readLock().unlock();
+        }
+    }
+
+    /**
+     * 强制重新抽帧并覆盖已有封面。timeSeconds 为 null 时按系统默认时间（约 1 秒处，失败回退首帧）抽帧；
+     * 指定时间时严格在该时间点抽帧，抽帧失败不会破坏已有可用封面，但会抛出 400 告知调用方。
+     */
+    public ThumbnailInfo refresh(String root, String relativePath, Path videoPath, Double timeSeconds) throws IOException {
+        if (!isEnabled()) {
+            throw new InvalidDownloadRequestException("视频封面功能未启用");
+        }
+        ExtractionRequest request = buildRefreshRequest(timeSeconds);
+        BasicFileAttributes attributes = readVideoAttributes(videoPath);
+        long sourceSize = attributes.size();
+        long sourceMtime = attributes.lastModifiedTime().toMillis();
+        VideoThumbnailMetadataStore store = storeOrInitialize();
+
+        cleanupLock.readLock().lock();
+        try {
+            synchronized (lockFor(root, relativePath)) {
+                Optional<Metadata> existingOpt = store.find(root, relativePath);
+                EnsureResult result = extractAndStoreLocked(store, root, relativePath, videoPath,
+                        sourceSize, sourceMtime, existingOpt, request, true);
+                Metadata metadata = result.metadata();
+                if (!metadata.ready()) {
+                    throw new InvalidDownloadRequestException(extractionFailureMessage(request));
+                }
+                return toInfo(metadata);
+            }
+        } finally {
+            cleanupLock.readLock().unlock();
+        }
+    }
+
+    /**
+     * 查询当前视频封面元数据；未生成或没有记录时返回 MISSING。
+     */
+    public ThumbnailInfo getInfo(String root, String relativePath) {
+        if (!isEnabled()) {
+            throw new InvalidDownloadRequestException("视频封面功能未启用");
+        }
+        VideoThumbnailMetadataStore store = storeOrInitialize();
+        cleanupLock.readLock().lock();
+        try {
+            synchronized (lockFor(root, relativePath)) {
+                return store.find(root, relativePath)
+                        .map(VideoThumbnailService::toInfo)
+                        .orElse(new ThumbnailInfo(ThumbnailInfo.STATUS_MISSING, 0, 0, null, false, 0));
             }
         } finally {
             cleanupLock.readLock().unlock();
@@ -387,6 +438,52 @@ public class VideoThumbnailService {
         }
     }
 
+    private BasicFileAttributes readVideoAttributes(Path videoPath) throws IOException {
+        try {
+            return Files.readAttributes(videoPath, BasicFileAttributes.class);
+        } catch (NoSuchFileException e) {
+            throw new DownloadLinkNotFoundException("文件不存在");
+        }
+    }
+
+    private ExtractionRequest buildRefreshRequest(Double timeSeconds) {
+        if (timeSeconds == null) {
+            return new ExtractionRequest(null, false);
+        }
+        if (!Double.isFinite(timeSeconds) || timeSeconds < 0) {
+            throw new InvalidDownloadRequestException("抽帧时间必须为不小于 0 的秒数");
+        }
+        if (timeSeconds > MAX_FRAME_TIME_MS / 1000.0) {
+            throw new InvalidDownloadRequestException("抽帧时间不能超过 2592000 秒（30 天）");
+        }
+        long timeMs = Math.round(timeSeconds * 1000.0);
+        if (timeMs > MAX_FRAME_TIME_MS) {
+            throw new InvalidDownloadRequestException("抽帧时间不能超过 2592000 秒（30 天）");
+        }
+        return new ExtractionRequest(timeMs, true);
+    }
+
+    private static String defaultExtractionFailureMessage() {
+        return "无法为该视频生成封面，当前支持 H.264 编码的 MP4/MOV/MKV 等常见格式";
+    }
+
+    private static String extractionFailureMessage(ExtractionRequest request) {
+        if (request.custom() && request.timeMs() != null) {
+            return "无法在 " + formatFrameTime(request.timeMs())
+                    + " 秒处抽取视频帧，请尝试其他时间点（当前仅支持 H.264 编码的 MP4/MOV/MKV 等常见格式）";
+        }
+        return defaultExtractionFailureMessage();
+    }
+
+    private static String formatFrameTime(long timeMs) {
+        return BigDecimal.valueOf(timeMs).movePointLeft(3).stripTrailingZeros().toPlainString();
+    }
+
+    private static ThumbnailInfo toInfo(Metadata metadata) {
+        return new ThumbnailInfo(metadata.status(), metadata.width(), metadata.height(),
+                metadata.frameTimeMs(), metadata.customTime(), metadata.generatedAt());
+    }
+
     private EnsureResult ensureMetadataLocked(VideoThumbnailMetadataStore store,
                                               String root,
                                               String relativePath,
@@ -407,19 +504,43 @@ public class VideoThumbnailService {
             }
         }
 
+        ExtractionRequest request = new ExtractionRequest(null, false);
+        if (existingOpt.isPresent()) {
+            Metadata existing = existingOpt.get();
+            if (existing.customTime() && existing.frameTimeMs() != null) {
+                request = new ExtractionRequest(existing.frameTimeMs(), true);
+            }
+        }
+        return extractAndStoreLocked(store, root, relativePath, videoPath,
+                sourceSize, sourceMtime, existingOpt, request, false);
+    }
+
+    private EnsureResult extractAndStoreLocked(VideoThumbnailMetadataStore store,
+                                               String root,
+                                               String relativePath,
+                                               Path videoPath,
+                                               long sourceSize,
+                                               long sourceMtime,
+                                               Optional<Metadata> existingOpt,
+                                               ExtractionRequest request,
+                                               boolean preserveExistingOnFailure) throws IOException {
         String coverName = coverFileName(root, relativePath);
         Path coverFile = coversDirectory.resolve(coverName);
-        BufferedImage frame = extractVideoFrameWithPermit(videoPath);
+        ExtractedFrame extracted = extractVideoFrameWithPermit(videoPath, request);
         EncodedImage encoded = null;
-        if (frame != null && frame.getWidth() > 0 && frame.getHeight() > 0) {
-            encoded = encodeScaledJpeg(frame, configuredSize());
+        if (extracted != null && extracted.image().getWidth() > 0 && extracted.image().getHeight() > 0) {
+            encoded = encodeScaledJpeg(extracted.image(), configuredSize());
         }
 
         if (encoded == null) {
+            if (preserveExistingOnFailure && hasUsableCover(existingOpt, sourceSize, sourceMtime)) {
+                throw new InvalidDownloadRequestException(extractionFailureMessage(request));
+            }
             deleteExistingCovers(existingOpt, coverName);
             deleteCoverQuietly(coverName);
             Metadata failedRow = new Metadata(root, relativePath, sourceSize, sourceMtime,
-                    null, 0, 0, VideoThumbnailMetadataStore.STATUS_FAILED, System.currentTimeMillis());
+                    null, 0, 0, VideoThumbnailMetadataStore.STATUS_FAILED, nextGeneratedAt(existingOpt),
+                    request.custom() ? request.timeMs() : null, request.custom());
             store.upsert(failedRow);
             return new EnsureResult(failedRow, true);
         }
@@ -429,7 +550,8 @@ public class VideoThumbnailService {
             writeAtomically(coverFile, encoded.bytes());
             Metadata ready = new Metadata(root, relativePath, sourceSize, sourceMtime,
                     coverName, encoded.width(), encoded.height(),
-                    VideoThumbnailMetadataStore.STATUS_READY, System.currentTimeMillis());
+                    VideoThumbnailMetadataStore.STATUS_READY, nextGeneratedAt(existingOpt),
+                    extracted.timeMs(), request.custom());
             store.upsert(ready);
             deleteExistingCovers(existingOpt, coverName);
             return new EnsureResult(ready, true);
@@ -437,6 +559,25 @@ public class VideoThumbnailService {
             deleteCoverQuietly(coverName);
             throw e;
         }
+    }
+
+    private boolean hasUsableCover(Optional<Metadata> existingOpt, long sourceSize, long sourceMtime) {
+        if (existingOpt.isEmpty()) {
+            return false;
+        }
+        Metadata existing = existingOpt.get();
+        if (!existing.ready() || !existing.matchesSource(sourceSize, sourceMtime)) {
+            return false;
+        }
+        Path coverFile = resolveCoverFile(existing.thumbnailFile());
+        return coverFile != null && Files.isRegularFile(coverFile);
+    }
+
+    private static long nextGeneratedAt(Optional<Metadata> existingOpt) {
+        long now = System.currentTimeMillis();
+        return existingOpt.map(Metadata::generatedAt)
+                .map(previous -> Math.max(now, previous + 1))
+                .orElse(now);
     }
 
     private void deleteExistingCovers(Optional<Metadata> existingOpt, String currentCoverName) {
@@ -464,12 +605,12 @@ public class VideoThumbnailService {
         }
     }
 
-    private BufferedImage extractVideoFrameWithPermit(Path videoPath) {
+    private ExtractedFrame extractVideoFrameWithPermit(Path videoPath, ExtractionRequest request) {
         boolean acquired = false;
         try {
             extractionSemaphore.acquire();
             acquired = true;
-            return extractVideoFrame(videoPath);
+            return extractVideoFrame(videoPath, request);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             return null;
@@ -480,21 +621,36 @@ public class VideoThumbnailService {
         }
     }
 
-    private BufferedImage extractVideoFrame(Path videoPath) {
+    private ExtractedFrame extractVideoFrame(Path videoPath, ExtractionRequest request) {
         File file = videoPath.toFile();
+        if (request.custom() && request.timeMs() != null) {
+            try {
+                BufferedImage frame = AWTFrameGrab.getFrame(file, request.timeMs() / 1000.0);
+                if (frame != null) {
+                    return new ExtractedFrame(frame, request.timeMs());
+                }
+            } catch (Throwable ignored) {
+                return null;
+            }
+            return null;
+        }
         try {
-            BufferedImage frame = AWTFrameGrab.getFrame(file, 1.0);
+            BufferedImage frame = AWTFrameGrab.getFrame(file, DEFAULT_FRAME_TIME_MS / 1000.0);
             if (frame != null) {
-                return frame;
+                return new ExtractedFrame(frame, DEFAULT_FRAME_TIME_MS);
             }
         } catch (Throwable ignored) {
             // 视频短于 1 秒或抽帧失败时回退到首帧
         }
         try {
-            return AWTFrameGrab.getFrame(file, 0.0);
+            BufferedImage frame = AWTFrameGrab.getFrame(file, 0.0);
+            if (frame != null) {
+                return new ExtractedFrame(frame, 0L);
+            }
         } catch (Throwable ignored) {
             return null;
         }
+        return null;
     }
 
     private EncodedImage encodeScaledJpeg(BufferedImage source, int targetSize) throws IOException {
@@ -673,7 +829,26 @@ public class VideoThumbnailService {
     private record EnsureResult(Metadata metadata, boolean extracted) {
     }
 
+    private record ExtractionRequest(Long timeMs, boolean custom) {
+    }
+
+    private record ExtractedFrame(BufferedImage image, long timeMs) {
+    }
+
     private record EncodedImage(byte[] bytes, int width, int height) {
+    }
+
+    public record ThumbnailResult(byte[] bytes, long generatedAt, Long frameTimeMs, boolean customTime) {
+    }
+
+    public record ThumbnailInfo(String status,
+                                int width,
+                                int height,
+                                Long frameTimeMs,
+                                boolean customTime,
+                                long generatedAt) {
+
+        public static final String STATUS_MISSING = "MISSING";
     }
 
     public record ScanSummary(int scannedVideos,

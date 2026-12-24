@@ -82,14 +82,22 @@ class ApiClient {
             .toString()
     }
 
-    fun thumbnailUrl(baseUrl: String, root: String, path: String, size: Int = 320): String {
+    fun thumbnailUrl(
+        baseUrl: String,
+        root: String,
+        path: String,
+        size: Int = 320,
+        version: Int = 0
+    ): String {
         val endpoint = SettingsStore.normalizeBaseUrl(baseUrl) + "api/admin/files/thumbnail"
-        return Uri.parse(endpoint)
+        val builder = Uri.parse(endpoint)
             .buildUpon()
             .appendQueryParameter("root", root)
             .appendQueryParameter("path", path)
             .appendQueryParameter("size", size.toString())
-            .build()
-            .toString()
+        if (version > 0) {
+            builder.appendQueryParameter("v", version.toString())
+        }
+        return builder.build().toString()
     }
 }

@@ -77,6 +77,7 @@ import cn.com.zhangfuxing.filehub.client.util.formatDurationMs
 import cn.com.zhangfuxing.filehub.client.util.formatSize
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
+import java.util.Locale
 
 @androidx.annotation.OptIn(UnstableApi::class)
 @Composable
@@ -112,6 +113,15 @@ fun VideoPlayerScreen(
     var playerError by remember { mutableStateOf<String?>(null) }
     var fullscreen by remember { mutableStateOf(false) }
     var controlsVisible by remember { mutableStateOf(true) }
+    var coverSaving by remember { mutableStateOf(false) }
+    var coverNotice by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(coverNotice) {
+        if (coverNotice != null) {
+            delay(3500)
+            coverNotice = null
+        }
+    }
 
     val togglePlayback: () -> Unit = {
         if (exoPlayer.isPlaying) {
@@ -283,6 +293,38 @@ fun VideoPlayerScreen(
                         formatSize(entry.size),
                         color = Color.White.copy(alpha = 0.75f),
                         style = MaterialTheme.typography.labelSmall
+                    )
+                    coverNotice?.let { notice ->
+                        Text(
+                            notice,
+                            color = Color.White.copy(alpha = 0.9f),
+                            style = MaterialTheme.typography.labelSmall,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+                TextButton(
+                    onClick = {
+                        val seconds = exoPlayer.currentPosition.coerceAtLeast(0L) / 1000.0
+                        coverSaving = true
+                        coverNotice = null
+                        controlsVisible = true
+                        viewModel.refreshThumbnail(entry, seconds) { result ->
+                            coverSaving = false
+                            controlsVisible = true
+                            result.onSuccess {
+                                coverNotice = "已设为封面（${formatCoverSeconds(seconds)} 秒）"
+                            }.onFailure {
+                                coverNotice = "设置封面失败：${it.message ?: "请稍后重试"}"
+                            }
+                        }
+                    },
+                    enabled = !coverSaving && playerError == null
+                ) {
+                    Text(
+                        if (coverSaving) "设置中…" else "设为封面",
+                        color = if (coverSaving) Color.White.copy(alpha = 0.55f) else Color.White
                     )
                 }
             }
@@ -494,6 +536,9 @@ fun VideoPlayerScreen(
         }
     }
 }
+
+private fun formatCoverSeconds(seconds: Double): String =
+    String.format(Locale.ROOT, "%.1f", seconds).removeSuffix(".0")
 
 private tailrec fun Context.findActivity(): Activity? = when (this) {
     is Activity -> this

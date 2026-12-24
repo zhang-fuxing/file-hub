@@ -33,13 +33,15 @@ public class VideoThumbnailMetadataStore implements AutoCloseable {
                 height         INTEGER       NOT NULL,
                 status         VARCHAR(16)   NOT NULL,
                 generated_at   BIGINT        NOT NULL,
+                frame_time_ms  BIGINT,
+                custom_time    INTEGER       NOT NULL DEFAULT 0,
                 PRIMARY KEY (root, rel_path)
             )
             """;
 
     private static final String SELECT_COLUMNS = """
             SELECT root, rel_path, source_size, source_mtime, thumbnail_file,
-                   width, height, status, generated_at
+                   width, height, status, generated_at, frame_time_ms, custom_time
             FROM video_thumbnail
             """;
 
@@ -58,6 +60,22 @@ public class VideoThumbnailMetadataStore implements AutoCloseable {
         this.dataSource = new HikariDataSource(config);
         this.jdbcTemplate = new JdbcTemplate(dataSource);
         this.jdbcTemplate.execute(CREATE_TABLE_SQL);
+        migrateSchema();
+    }
+
+    /**
+     * 兼容已部署的旧库：旧版 video_thumbnail 表没有抽帧时间与手动时间标记列，启动时按需补充。
+     */
+    private void migrateSchema() {
+        List<String> columns = jdbcTemplate.query(
+                "PRAGMA table_info(video_thumbnail)",
+                (rs, rowNum) -> rs.getString("name"));
+        if (!columns.contains("frame_time_ms")) {
+            jdbcTemplate.execute("ALTER TABLE video_thumbnail ADD COLUMN frame_time_ms BIGINT");
+        }
+        if (!columns.contains("custom_time")) {
+            jdbcTemplate.execute("ALTER TABLE video_thumbnail ADD COLUMN custom_time INTEGER NOT NULL DEFAULT 0");
+        }
     }
 
     public synchronized Optional<Metadata> find(String root, String relPath) {
@@ -75,11 +93,13 @@ public class VideoThumbnailMetadataStore implements AutoCloseable {
         int updated = jdbcTemplate.update("""
                         UPDATE video_thumbnail
                         SET source_size = ?, source_mtime = ?, thumbnail_file = ?,
-                            width = ?, height = ?, status = ?, generated_at = ?
+                            width = ?, height = ?, status = ?, generated_at = ?,
+                            frame_time_ms = ?, custom_time = ?
                         WHERE root = ? AND rel_path = ?
                         """,
                 metadata.sourceSize(), metadata.sourceMtime(), metadata.thumbnailFile(),
                 metadata.width(), metadata.height(), metadata.status(), metadata.generatedAt(),
+                metadata.frameTimeMs(), metadata.customTime() ? 1 : 0,
                 metadata.root(), metadata.relPath());
         if (updated > 0) {
             return;
@@ -87,12 +107,12 @@ public class VideoThumbnailMetadataStore implements AutoCloseable {
         jdbcTemplate.update("""
                         INSERT INTO video_thumbnail
                             (root, rel_path, source_size, source_mtime, thumbnail_file,
-                             width, height, status, generated_at)
-                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                             width, height, status, generated_at, frame_time_ms, custom_time)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                         """,
                 metadata.root(), metadata.relPath(), metadata.sourceSize(), metadata.sourceMtime(),
                 metadata.thumbnailFile(), metadata.width(), metadata.height(), metadata.status(),
-                metadata.generatedAt());
+                metadata.generatedAt(), metadata.frameTimeMs(), metadata.customTime() ? 1 : 0);
     }
 
     public synchronized Optional<Metadata> delete(String root, String relPath) {
@@ -122,6 +142,8 @@ public class VideoThumbnailMetadataStore implements AutoCloseable {
     }
 
     private static Metadata mapRow(java.sql.ResultSet rs) throws java.sql.SQLException {
+        long frameTimeValue = rs.getLong("frame_time_ms");
+        Long frameTimeMs = rs.wasNull() ? null : frameTimeValue;
         return new Metadata(
                 rs.getString("root"),
                 rs.getString("rel_path"),
@@ -131,7 +153,9 @@ public class VideoThumbnailMetadataStore implements AutoCloseable {
                 rs.getInt("width"),
                 rs.getInt("height"),
                 rs.getString("status"),
-                rs.getLong("generated_at"));
+                rs.getLong("generated_at"),
+                frameTimeMs,
+                rs.getInt("custom_time") != 0);
     }
 
     private static void ensureParentDirectory(Path filePath) {
@@ -154,7 +178,9 @@ public class VideoThumbnailMetadataStore implements AutoCloseable {
                            int width,
                            int height,
                            String status,
-                           long generatedAt) {
+                           long generatedAt,
+                           Long frameTimeMs,
+                           boolean customTime) {
 
         public boolean ready() {
             return STATUS_READY.equals(status);

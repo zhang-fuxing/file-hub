@@ -45,6 +45,15 @@ interface FileHubApi {
     @DELETE("api/admin/files")
     suspend fun deleteFile(@Query("root") root: String, @Query("path") path: String): Response<Unit>
 
+    @GET("api/admin/files/thumbnail/meta")
+    suspend fun thumbnailMeta(
+        @Query("root") root: String,
+        @Query("path") path: String
+    ): ThumbnailInfo
+
+    @POST("api/admin/files/thumbnail/refresh")
+    suspend fun refreshThumbnail(@Body request: RefreshThumbnailRequest): ThumbnailInfo
+
     @POST("api/admin/uploads")
     suspend fun initUpload(@Body request: InitUploadRequest): UploadSessionInfo
 
