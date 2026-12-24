@@ -36,6 +36,7 @@ import cn.com.zhangfuxing.filehub.client.data.UploadSessionInfo
 import cn.com.zhangfuxing.filehub.client.data.UploadStatus
 import cn.com.zhangfuxing.filehub.client.data.UploadTask
 import cn.com.zhangfuxing.filehub.client.util.NaturalOrder
+import cn.com.zhangfuxing.filehub.client.util.ServerHistory
 import cn.com.zhangfuxing.filehub.client.util.isDirectory
 import cn.com.zhangfuxing.filehub.client.util.isImage
 import cn.com.zhangfuxing.filehub.client.util.isVideo
@@ -106,6 +107,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     val baseUrl = MutableStateFlow(graph.settingsStore.baseUrl)
 
+    private val _serverHistory = MutableStateFlow(graph.settingsStore.loadServerHistory())
+    val serverHistory: StateFlow<List<String>> = _serverHistory.asStateFlow()
+
     private val _appearance = MutableStateFlow(graph.settingsStore.loadAppearance())
     val appearance: StateFlow<AppearanceSettings> = _appearance.asStateFlow()
 
@@ -141,6 +145,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     init {
         cleanupCompletedTransfersIfEnabled()
         if (baseUrl.value.isNotBlank()) {
+            rememberServer(baseUrl.value)
             refreshRootsAndBrowse()
         }
     }
@@ -197,7 +202,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     }
                 }
             }.fold(
-                onSuccess = { Result.success(it) },
+                onSuccess = {
+                    rememberServer(normalized)
+                    Result.success(it)
+                },
                 onFailure = { Result.failure(mapFailure(it, normalized)) }
             )
             onResult(result)
@@ -210,11 +218,29 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             return false
         }
         val normalized = SettingsStore.normalizeBaseUrl(input)
+        rememberServer(normalized)
         graph.settingsStore.baseUrl = normalized
         baseUrl.value = normalized
         _browser.value = BrowserState()
         refreshRootsAndBrowse()
         return true
+    }
+
+    private fun rememberServer(input: String) {
+        val normalized = SettingsStore.normalizeBaseUrl(input)
+        if (normalized.isBlank()) return
+        val stored = graph.settingsStore.loadServerHistory()
+        val updated = ServerHistory.add(stored, normalized)
+        if (updated != stored) {
+            graph.settingsStore.saveServerHistory(updated)
+        }
+        _serverHistory.value = updated
+    }
+
+    fun removeServerFromHistory(url: String) {
+        val updated = ServerHistory.remove(graph.settingsStore.loadServerHistory(), url)
+        graph.settingsStore.saveServerHistory(updated)
+        _serverHistory.value = updated
     }
 
     // ---------- 外观设置 ----------

@@ -1,7 +1,9 @@
 package cn.com.zhangfuxing.filehub.client.ui.screens
 
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -13,13 +15,16 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Cloud
+import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Link
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -28,6 +33,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
@@ -40,7 +46,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import cn.com.zhangfuxing.filehub.client.data.SettingsStore
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -50,12 +58,25 @@ fun ServerConfigScreen(
     onCancel: () -> Unit,
     onSave: (String) -> Boolean,
     onTest: (String, (Result<String>) -> Unit) -> Unit,
-    onSaved: () -> Unit = {}
+    onSaved: () -> Unit = {},
+    history: List<String> = emptyList(),
+    onRemoveHistory: (String) -> Unit = {}
 ) {
     var url by remember(initialUrl) { mutableStateOf(initialUrl.trimEnd('/')) }
     var testing by remember { mutableStateOf(false) }
     var testMessage by remember { mutableStateOf<String?>(null) }
     var testSuccess by remember { mutableStateOf(false) }
+    val normalizedInitial = SettingsStore.normalizeBaseUrl(initialUrl)
+    val connect: (String) -> Unit = { target ->
+        url = SettingsStore.displayBaseUrl(target)
+        testMessage = null
+        if (onSave(target)) {
+            onSaved()
+        } else {
+            testSuccess = false
+            testMessage = "地址格式不正确，请输入 http:// 或 https:// 开头的有效地址"
+        }
+    }
 
     Scaffold(
         containerColor = Color.Transparent,
@@ -131,6 +152,94 @@ fun ServerConfigScreen(
                     imeAction = ImeAction.Done
                 )
             )
+
+            if (history.isNotEmpty()) {
+                Card(
+                    colors = CardDefaults.cardColors(
+                        containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.88f)
+                    )
+                ) {
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                Icons.Default.History,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(Modifier.size(8.dp))
+                            Text(
+                                "历史服务器",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Spacer(Modifier.weight(1f))
+                            Text(
+                                "点地址填入，点连接直接切换",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        history.forEachIndexed { index, item ->
+                            if (index > 0) {
+                                HorizontalDivider(
+                                    modifier = Modifier.padding(horizontal = 16.dp),
+                                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
+                                )
+                            }
+                            val display = SettingsStore.displayBaseUrl(item)
+                            val isCurrent = normalizedInitial.isNotEmpty() &&
+                                SettingsStore.normalizeBaseUrl(item).equals(normalizedInitial, ignoreCase = true)
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        url = display
+                                        testMessage = null
+                                    },
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .padding(start = 16.dp, top = 8.dp, bottom = 8.dp)
+                                ) {
+                                    Text(
+                                        display,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    if (isCurrent) {
+                                        Text(
+                                            "当前已连接",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.primary
+                                        )
+                                    }
+                                }
+                                TextButton(onClick = { connect(item) }) {
+                                    Text("连接")
+                                }
+                                IconButton(onClick = { onRemoveHistory(item) }) {
+                                    Icon(
+                                        Icons.Default.Close,
+                                        contentDescription = "删除历史记录",
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
 
             if (testMessage != null) {
                 Card(

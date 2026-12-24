@@ -11,6 +11,18 @@ class SettingsStore(context: Context) {
         get() = prefs.getString("base_url", "") ?: ""
         set(value) = prefs.edit().putString("base_url", value).apply()
 
+    fun loadServerHistory(): List<String> {
+        return prefs.getString("server_history", "")
+            ?.split('\n')
+            ?.map { it.trim() }
+            ?.filter { it.isNotEmpty() }
+            ?: emptyList()
+    }
+
+    fun saveServerHistory(history: List<String>) {
+        prefs.edit().putString("server_history", history.joinToString("\n")).apply()
+    }
+
     var autoClearCompletedTransfers: Boolean
         get() = prefs.getBoolean("transfer_auto_clear_completed", false)
         set(value) = prefs.edit().putBoolean("transfer_auto_clear_completed", value).apply()

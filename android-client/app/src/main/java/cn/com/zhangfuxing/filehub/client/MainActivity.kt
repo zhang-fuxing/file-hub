@@ -44,6 +44,7 @@ class MainActivity : ComponentActivity() {
             FileHubClientTheme {
                 val viewModel: AppViewModel = viewModel()
                 val baseUrl by viewModel.baseUrl.collectAsState()
+                val serverHistory by viewModel.serverHistory.collectAsState()
                 val appearance by viewModel.appearance.collectAsState()
                 val mediaTarget by viewModel.mediaTarget.collectAsState()
                 val snackbarHostState = remember { SnackbarHostState() }
@@ -68,7 +69,9 @@ class MainActivity : ComponentActivity() {
                                 showCancel = false,
                                 onCancel = {},
                                 onSave = { viewModel.saveServerBaseUrl(it) },
-                                onTest = { url, callback -> viewModel.testServer(url, callback) }
+                                onTest = { url, callback -> viewModel.testServer(url, callback) },
+                                history = serverHistory,
+                                onRemoveHistory = { viewModel.removeServerFromHistory(it) }
                             )
                         }
                         showSettings -> {
@@ -83,7 +86,9 @@ class MainActivity : ComponentActivity() {
                                     }
                                     saved
                                 },
-                                onTest = { url, callback -> viewModel.testServer(url, callback) }
+                                onTest = { url, callback -> viewModel.testServer(url, callback) },
+                                history = serverHistory,
+                                onRemoveHistory = { viewModel.removeServerFromHistory(it) }
                             )
                         }
                         showAppearance -> {
