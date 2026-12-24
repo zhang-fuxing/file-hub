@@ -22,7 +22,7 @@ const PAGE_SIZE = 200
 const ROW_HEIGHT = 64
 const OVERSCAN = 6
 const GRID_OVERSCAN_ROWS = 2
-const VIEW_MODE_KEY = 'download-service-view-mode'
+const VIEW_MODE_KEY = 'file-hub-view-mode'
 const viewMode = ref(localStorage.getItem(VIEW_MODE_KEY) === 'grid' ? 'grid' : 'list')
 
 const roots = ref([])
@@ -473,23 +473,23 @@ async function loadRoots() {
       browseToken++
       currentRoot.value = ''
       currentPath.value = ''
-      localStorage.removeItem('download-service-current-root')
+      localStorage.removeItem('file-hub-current-root')
       entries.value = []
       total.value = 0
       hasMore.value = false
       loadingInitial.value = false
       loadMoreError.value = ''
-      errorMessage.value = '没有可用的共享目录，可在 application.yml 中配置 download.roots，或在页面“管理目录”中新增动态共享目录'
+      errorMessage.value = '没有可用的共享目录，可在 application.yml 中配置 file-hub.roots，或在页面“管理目录”中新增动态共享目录'
       return
     }
-    const saved = localStorage.getItem('download-service-current-root')
+    const saved = localStorage.getItem('file-hub-current-root')
     if (roots.value.some((root) => root.name === saved)) {
       currentRoot.value = saved
     } else if (!roots.value.some((root) => root.name === currentRoot.value)) {
       currentRoot.value = roots.value[0].name
     }
     if (currentRoot.value) {
-      localStorage.setItem('download-service-current-root', currentRoot.value)
+      localStorage.setItem('file-hub-current-root', currentRoot.value)
       await reloadEntries()
     }
   } catch (error) {
@@ -593,7 +593,7 @@ async function refreshAfterRootChange(result, { deleted = false, edited = false 
   if (deleted && currentRoot.value === changedName) {
     currentRoot.value = ''
     currentPath.value = ''
-    localStorage.removeItem('download-service-current-root')
+    localStorage.removeItem('file-hub-current-root')
   } else if (edited && currentRoot.value === changedName) {
     currentPath.value = ''
   }
@@ -684,7 +684,7 @@ function retryLoad() {
 async function navigateTo(rootName, path) {
   if (rootName) {
     currentRoot.value = rootName
-    localStorage.setItem('download-service-current-root', rootName)
+    localStorage.setItem('file-hub-current-root', rootName)
   }
   currentPath.value = path || ''
   searchInput.value = ''
@@ -941,7 +941,7 @@ onBeforeUnmount(() => {
         </div>
         <div class="brand-text">
           <strong>文件管理</strong>
-          <span>download-service</span>
+          <span>FileHub</span>
         </div>
       </div>
 
@@ -1428,7 +1428,7 @@ onBeforeUnmount(() => {
           <template v-else>
             <div v-if="!rootOptions.dynamicEnabled" class="root-manage-notice">
               <strong>动态共享目录未启用</strong>
-              <p>当前仅展示 application.yml 中配置的静态目录。需要页面增删改目录时，请在配置中设置 download.dynamic-roots.enabled=true 后重启服务。</p>
+              <p>当前仅展示 application.yml 中配置的静态目录。需要页面增删改目录时，请在配置中设置 file-hub.dynamic-roots.enabled=true 后重启服务。</p>
             </div>
             <p v-if="rootOptions.dynamicRootsFile" class="form-hint root-file-hint">
               动态配置文件：<span>{{ rootOptions.dynamicRootsFile }}</span>

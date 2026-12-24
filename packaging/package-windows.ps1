@@ -1,6 +1,6 @@
-﻿<#
+<#
 .SYNOPSIS
-    使用 jpackage 为 download-service 生成 Windows 应用镜像或安装包。
+    使用 jpackage 为 file-hub 生成 Windows 应用镜像或安装包。
 
 .DESCRIPTION
     必须在 Windows 上运行，且使用 JDK 21+（jpackage 随 JDK 提供）。
@@ -10,10 +10,10 @@
       --java-home <dir>      JDK 21+ 目录；不传时使用 PATH 中的 java/jpackage，不读取 JAVA_HOME
       --jar <path>           预先构建好的可执行 jar；指定后自动跳过 Maven 编译
       --type <type>          app-image（默认）、exe、msi
-      --skip-build           跳过 Maven，使用 target/download-service-*.jar
+      --skip-build           跳过 Maven，使用 target/file-hub-*.jar
       --console              生成命令行窗口启动器（默认不弹黑框，适合后台/服务运行）
       --app-version <ver>    应用版本，默认 1.0.0（Windows 建议纯数字）
-      --name <name>          应用名称，默认 download-service
+      --name <name>          应用名称，默认 file-hub
       --modules <list>       jlink 模块列表，默认 java.se,jdk.unsupported,jdk.crypto.ec
       --icon <path>          可选，Windows 图标（.ico）
       --mvn <path>           可选，Maven 可执行文件；默认优先 mvn，其次项目 mvnw.cmd
@@ -21,7 +21,7 @@
       --help, -h             显示帮助
 
 .EXAMPLE
-    .\packaging\package-windows.ps1 --java-home D:\env\java\21 --jar D:\artifacts\download-service-0.0.1.jar
+    .\packaging\package-windows.ps1 --java-home D:\env\java\21 --jar D:\artifacts\file-hub-0.0.1.jar
 
 .EXAMPLE
     .\packaging\package-windows.ps1 --java-home D:\env\java\21 --type exe --skip-build
@@ -29,7 +29,7 @@
 
 $ErrorActionPreference = 'Stop'
 
-$AppName = 'download-service'
+$AppName = 'file-hub'
 $AppVersion = '1.0.0'
 $Modules = 'java.se,jdk.unsupported,jdk.crypto.ec'
 $Type = 'app-image'
@@ -50,10 +50,10 @@ function Show-Usage {
   --java-home <dir>      JDK 21+ 目录；不传时使用 PATH 中的 java/jpackage，不读取 JAVA_HOME
   --jar <path>           预先构建好的可执行 jar；指定后自动跳过 Maven 编译
   --type <type>          app-image（默认）、exe、msi
-  --skip-build           跳过 Maven，使用 target/download-service-*.jar
+  --skip-build           跳过 Maven，使用 target/file-hub-*.jar
   --console              生成命令行窗口启动器（默认 GUI 启动器，不弹命令行窗口）
   --app-version <ver>    应用版本，默认 1.0.0
-  --name <name>          应用名称，默认 download-service
+  --name <name>          应用名称，默认 file-hub
   --modules <list>       jlink 模块列表，默认 java.se,jdk.unsupported,jdk.crypto.ec
   --icon <path>          可选，Windows 图标（.ico）
   --mvn <path>           可选，Maven 可执行文件
@@ -61,7 +61,7 @@ function Show-Usage {
   --help, -h             显示帮助
 
 示例:
-  .\packaging\package-windows.ps1 --java-home D:\env\java\21 --jar D:\artifacts\download-service-0.0.1.jar
+  .\packaging\package-windows.ps1 --java-home D:\env\java\21 --jar D:\artifacts\file-hub-0.0.1.jar
   .\packaging\package-windows.ps1 --java-home D:\env\java\21 --type exe --skip-build
 '@ | Write-Host
 }
@@ -234,14 +234,14 @@ if (-not $SkipBuild) {
 
 if (-not $jarFile) {
     $targetDir = Join-Path $ProjectDir 'target'
-    $jarFile = Get-ChildItem -LiteralPath $targetDir -Filter 'download-service-*.jar' -File -ErrorAction SilentlyContinue |
+    $jarFile = Get-ChildItem -LiteralPath $targetDir -Filter 'file-hub-*.jar' -File -ErrorAction SilentlyContinue |
         Where-Object { $_.Name -notlike '*.original' } |
         Sort-Object LastWriteTime -Descending |
         Select-Object -First 1
 }
 
 if (-not $jarFile) {
-    Fail "未找到 $targetDir\download-service-*.jar，请先执行 Maven package，或通过 --jar 指定 jar 路径"
+    Fail "未找到 $targetDir\file-hub-*.jar，请先执行 Maven package，或通过 --jar 指定 jar 路径"
 }
 
 $outRoot = Join-Path $ProjectDir 'build\jpackage'
@@ -260,7 +260,7 @@ $jpackageArgs = @(
     '--input', $stageDir,
     '--main-jar', $jarFile.Name,
     '--dest', $distDir,
-    '--description', 'File download service',
+    '--description', 'FileHub file management service',
     '--vendor', 'kingshine',
     '--add-modules', $Modules,
     '--java-options', '-Dfile.encoding=UTF-8'

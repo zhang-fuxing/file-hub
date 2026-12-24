@@ -1,0 +1,502 @@
+package cn.com.kingshine.filehub.client.ui.screens
+
+import android.app.Activity
+import android.content.Context
+import android.content.ContextWrapper
+import android.content.pm.ActivityInfo
+import android.graphics.Color as AndroidColor
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.VolumeOff
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
+import androidx.compose.material.icons.filled.Forward10
+import androidx.compose.material.icons.filled.Fullscreen
+import androidx.compose.material.icons.filled.FullscreenExit
+import androidx.compose.material.icons.filled.Pause
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Replay10
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Slider
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.media3.common.C
+import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.ui.AspectRatioFrameLayout
+import androidx.media3.ui.PlayerView
+import cn.com.kingshine.filehub.client.data.FileEntry
+import cn.com.kingshine.filehub.client.ui.AppViewModel
+import cn.com.kingshine.filehub.client.util.formatDurationMs
+import cn.com.kingshine.filehub.client.util.formatSize
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+
+@androidx.annotation.OptIn(UnstableApi::class)
+@Composable
+fun VideoPlayerScreen(
+    viewModel: AppViewModel,
+    entry: FileEntry,
+    onClose: () -> Unit
+) {
+    BackHandler(onBack = onClose)
+    val context = LocalContext.current
+    val view = LocalView.current
+    val activity = context.findActivity()
+    val mediaUrl = remember(entry.root, entry.path) { viewModel.mediaUrl(entry) }
+
+    val exoPlayer = remember(entry.root, entry.path) {
+        ExoPlayer.Builder(context).build().apply {
+            setMediaItem(MediaItem.fromUri(mediaUrl))
+            prepare()
+            playWhenReady = true
+        }
+    }
+
+    var isPlaying by remember { mutableStateOf(true) }
+    var playbackState by remember { mutableIntStateOf(Player.STATE_BUFFERING) }
+    var duration by remember { mutableLongStateOf(0L) }
+    var position by remember { mutableLongStateOf(0L) }
+    var bufferedPosition by remember { mutableLongStateOf(0L) }
+    var volume by remember { mutableFloatStateOf(1f) }
+    var lastVolume by remember { mutableFloatStateOf(1f) }
+    var speed by remember { mutableFloatStateOf(1f) }
+    var isSeeking by remember { mutableStateOf(false) }
+    var seekPosition by remember { mutableLongStateOf(0L) }
+    var playerError by remember { mutableStateOf<String?>(null) }
+    var fullscreen by remember { mutableStateOf(false) }
+    var controlsVisible by remember { mutableStateOf(true) }
+
+    val togglePlayback: () -> Unit = {
+        if (exoPlayer.isPlaying) {
+            exoPlayer.pause()
+            controlsVisible = true
+        } else {
+            if (exoPlayer.playbackState == Player.STATE_ENDED) {
+                exoPlayer.seekTo(0L)
+            }
+            exoPlayer.play()
+            controlsVisible = true
+        }
+    }
+
+    DisposableEffect(exoPlayer) {
+        val listener = object : Player.Listener {
+            override fun onIsPlayingChanged(playing: Boolean) {
+                isPlaying = playing
+            }
+
+            override fun onPlaybackStateChanged(state: Int) {
+                playbackState = state
+                if (state == Player.STATE_ENDED) {
+                    isPlaying = false
+                    controlsVisible = true
+                }
+                if (state == Player.STATE_READY) {
+                    playerError = null
+                }
+            }
+
+            override fun onPlayerError(error: PlaybackException) {
+                playerError = error.message ?: "视频播放失败"
+                playbackState = Player.STATE_IDLE
+                controlsVisible = true
+            }
+        }
+        exoPlayer.addListener(listener)
+        onDispose {
+            exoPlayer.removeListener(listener)
+            exoPlayer.release()
+        }
+    }
+
+    LaunchedEffect(exoPlayer) {
+        while (isActive) {
+            val currentDuration = exoPlayer.duration
+            duration = if (currentDuration == C.TIME_UNSET || currentDuration < 0) 0L else currentDuration
+            if (!isSeeking) {
+                position = exoPlayer.currentPosition.coerceAtLeast(0L)
+            }
+            bufferedPosition = exoPlayer.bufferedPosition.coerceAtLeast(0L)
+            playbackState = exoPlayer.playbackState
+            delay(350)
+        }
+    }
+
+    LaunchedEffect(
+        controlsVisible,
+        isPlaying,
+        isSeeking,
+        playbackState,
+        playerError,
+        volume,
+        speed,
+        fullscreen
+    ) {
+        if (controlsVisible && isPlaying && !isSeeking && playbackState == Player.STATE_READY && playerError == null) {
+            delay(3000)
+            controlsVisible = false
+        }
+    }
+
+    LaunchedEffect(fullscreen) {
+        val window = activity?.window
+        val controller = window?.let { WindowCompat.getInsetsController(it, view) }
+        activity?.requestedOrientation = if (fullscreen) {
+            ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+        } else {
+            ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+        }
+        controller?.systemBarsBehavior =
+            androidx.core.view.WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        controller?.hide(WindowInsetsCompat.Type.systemBars())
+    }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+            val controller = activity?.window?.let { WindowCompat.getInsetsController(it, view) }
+            controller?.show(WindowInsetsCompat.Type.systemBars())
+        }
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color.Black)
+    ) {
+        AndroidView(
+            factory = { ctx ->
+                PlayerView(ctx).apply {
+                    useController = false
+                    resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
+                    setShutterBackgroundColor(AndroidColor.BLACK)
+                    player = exoPlayer
+                }
+            },
+            update = { playerView ->
+                playerView.player = exoPlayer
+            },
+            modifier = Modifier.fillMaxSize()
+        )
+
+        // 手势层：单击显示/隐藏控制面板，双击暂停/播放
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .pointerInput(exoPlayer) {
+                    detectTapGestures(
+                        onTap = { controlsVisible = !controlsVisible },
+                        onDoubleTap = {
+                            if (exoPlayer.isPlaying) {
+                                exoPlayer.pause()
+                                controlsVisible = true
+                            } else {
+                                if (exoPlayer.playbackState == Player.STATE_ENDED) {
+                                    exoPlayer.seekTo(0L)
+                                }
+                                exoPlayer.play()
+                                controlsVisible = true
+                            }
+                        }
+                    )
+                }
+        )
+
+        // 顶部标题栏
+        AnimatedVisibility(
+            visible = controlsVisible,
+            modifier = Modifier.align(Alignment.TopCenter),
+            enter = fadeIn(),
+            exit = fadeOut()
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(
+                        Brush.verticalGradient(
+                            listOf(Color.Black.copy(alpha = 0.7f), Color.Transparent)
+                        )
+                    )
+                    .statusBarsPadding()
+                    .padding(horizontal = 6.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                IconButton(onClick = onClose) {
+                    Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回", tint = Color.White)
+                }
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        entry.name,
+                        color = Color.White,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        formatSize(entry.size),
+                        color = Color.White.copy(alpha = 0.75f),
+                        style = MaterialTheme.typography.labelSmall
+                    )
+                }
+            }
+        }
+
+        // 中间播放控制
+        AnimatedVisibility(
+            visible = controlsVisible && playerError == null,
+            modifier = Modifier.align(Alignment.Center),
+            enter = fadeIn(),
+            exit = fadeOut()
+        ) {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(22.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                IconButton(
+                    onClick = {
+                        val target = (exoPlayer.currentPosition - 10_000L).coerceAtLeast(0L)
+                        exoPlayer.seekTo(target)
+                    },
+                    modifier = Modifier
+                        .background(Color.Black.copy(alpha = 0.45f), MaterialTheme.shapes.large)
+                        .size(52.dp)
+                ) {
+                    Icon(Icons.Default.Replay10, contentDescription = "后退 10 秒", tint = Color.White)
+                }
+                IconButton(
+                    onClick = togglePlayback,
+                    modifier = Modifier
+                        .background(Color.Black.copy(alpha = 0.55f), MaterialTheme.shapes.extraLarge)
+                        .size(68.dp)
+                ) {
+                    if (playbackState == Player.STATE_BUFFERING) {
+                        CircularProgressIndicator(
+                            color = Color.White,
+                            strokeWidth = 3.dp,
+                            modifier = Modifier.size(32.dp)
+                        )
+                    } else {
+                        Icon(
+                            if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
+                            contentDescription = if (isPlaying) "暂停" else "播放",
+                            tint = Color.White,
+                            modifier = Modifier.size(40.dp)
+                        )
+                    }
+                }
+                IconButton(
+                    onClick = {
+                        val max = if (duration > 0) duration else Long.MAX_VALUE
+                        val target = (exoPlayer.currentPosition + 10_000L).coerceAtMost(max)
+                        exoPlayer.seekTo(target)
+                    },
+                    modifier = Modifier
+                        .background(Color.Black.copy(alpha = 0.45f), MaterialTheme.shapes.large)
+                        .size(52.dp)
+                ) {
+                    Icon(Icons.Default.Forward10, contentDescription = "前进 10 秒", tint = Color.White)
+                }
+            }
+        }
+
+        if (playbackState == Player.STATE_BUFFERING && playerError == null) {
+            CircularProgressIndicator(
+                color = Color.White,
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .padding(top = 72.dp)
+                    .size(24.dp),
+                strokeWidth = 2.dp
+            )
+        }
+
+        if (playerError != null) {
+            Column(
+                modifier = Modifier.align(Alignment.Center),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text(
+                    "视频播放失败",
+                    color = Color.White,
+                    style = MaterialTheme.typography.titleMedium
+                )
+                Text(
+                    playerError ?: "",
+                    color = Color.White.copy(alpha = 0.75f),
+                    style = MaterialTheme.typography.bodySmall,
+                    modifier = Modifier.padding(horizontal = 24.dp)
+                )
+                TextButton(onClick = {
+                    playerError = null
+                    exoPlayer.prepare()
+                    exoPlayer.play()
+                }) {
+                    Text("重试", color = Color.White)
+                }
+            }
+        }
+
+        // 底部进度与音量、倍速、全屏控制
+        AnimatedVisibility(
+            visible = controlsVisible,
+            modifier = Modifier.align(Alignment.BottomCenter),
+            enter = fadeIn(),
+            exit = fadeOut()
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(
+                        Brush.verticalGradient(
+                            listOf(Color.Transparent, Color.Black.copy(alpha = 0.82f))
+                        )
+                    )
+                    .navigationBarsPadding()
+                    .padding(horizontal = 14.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    formatDurationMs(if (isSeeking) seekPosition else position),
+                    color = Color.White,
+                    style = MaterialTheme.typography.labelMedium
+                )
+                val total = duration.coerceAtLeast(1L)
+                Slider(
+                    value = (if (isSeeking) seekPosition else position).coerceIn(0L, total).toFloat(),
+                    onValueChange = {
+                        isSeeking = true
+                        seekPosition = it.toLong()
+                    },
+                    onValueChangeFinished = {
+                        exoPlayer.seekTo(seekPosition.coerceIn(0L, duration.coerceAtLeast(0L)))
+                        position = seekPosition
+                        isSeeking = false
+                    },
+                    valueRange = 0f..total.toFloat(),
+                    enabled = duration > 0,
+                    modifier = Modifier.weight(1f)
+                )
+                Text(
+                    formatDurationMs(duration),
+                    color = Color.White,
+                    style = MaterialTheme.typography.labelMedium
+                )
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                IconButton(onClick = {
+                    if (volume > 0.01f) {
+                        lastVolume = volume
+                        volume = 0f
+                    } else {
+                        volume = lastVolume.coerceAtLeast(0.25f)
+                    }
+                    exoPlayer.volume = volume
+                }) {
+                    Icon(
+                        if (volume <= 0.01f) Icons.AutoMirrored.Filled.VolumeOff else Icons.AutoMirrored.Filled.VolumeUp,
+                        contentDescription = if (volume <= 0.01f) "取消静音" else "静音",
+                        tint = Color.White
+                    )
+                }
+                Slider(
+                    value = volume,
+                    onValueChange = {
+                        volume = it
+                        if (it > 0.01f) lastVolume = it
+                        exoPlayer.volume = it
+                    },
+                    valueRange = 0f..1f,
+                    modifier = Modifier.width(110.dp)
+                )
+                Text(
+                    "${(volume * 100).toInt()}%",
+                    color = Color.White,
+                    style = MaterialTheme.typography.labelSmall,
+                    modifier = Modifier.width(38.dp)
+                )
+                TextButton(onClick = {
+                    val speeds = listOf(0.5f, 0.75f, 1f, 1.25f, 1.5f, 2f)
+                    val index = speeds.indexOfFirst { kotlin.math.abs(it - speed) < 0.001f }
+                    speed = speeds[(index + 1) % speeds.size]
+                    exoPlayer.setPlaybackSpeed(speed)
+                }) {
+                    Text(
+                        if (speed == speed.toInt().toFloat()) "${speed.toInt()}x" else "${speed}x",
+                        color = Color.White
+                    )
+                }
+                Spacer(Modifier.weight(1f))
+                IconButton(onClick = { fullscreen = !fullscreen }) {
+                    Icon(
+                        if (fullscreen) Icons.Default.FullscreenExit else Icons.Default.Fullscreen,
+                        contentDescription = if (fullscreen) "退出全屏" else "全屏",
+                        tint = Color.White
+                    )
+                }
+            }
+        }
+        }
+    }
+}
+
+private tailrec fun Context.findActivity(): Activity? = when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.findActivity()
+    else -> null
+}

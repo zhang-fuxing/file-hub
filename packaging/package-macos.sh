@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# 使用 jpackage 为 download-service 生成 macOS 应用镜像或安装包。
+# 使用 jpackage 为 file-hub 生成 macOS 应用镜像或安装包。
 # 必须在 macOS 上运行，使用 JDK 21+（jpackage 随 JDK 提供）。
 # 输出架构与当前 JDK 一致（arm64 或 x64），不能跨架构直接打包。
 # 参数采用与 Windows/Linux 脚本一致的 --xxx 形式，不读取 APP_JAR/SKIP_BUILD 等自定义环境变量。
@@ -10,7 +10,7 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 
-AppName="download-service"
+AppName="file-hub"
 AppVersion="1.0.0"
 Modules="java.se,jdk.unsupported,jdk.crypto.ec"
 Type="app-image"
@@ -18,7 +18,7 @@ JavaHomeArg=""
 JarArg=""
 MvnArg=""
 IconArg=""
-BundleId="com.kingshine.download-service"
+BundleId="com.kingshine.file-hub"
 SkipBuild=0
 ShowHelp=0
 
@@ -30,17 +30,17 @@ usage() {
   --java-home <dir>      JDK 21+ 目录；不传时使用 PATH 中的 java/jpackage，不读取 JAVA_HOME
   --jar <path>           预先构建好的可执行 jar；指定后自动跳过 Maven 编译
   --type <type>          app-image（默认）、dmg、pkg
-  --skip-build           跳过 Maven，使用 target/download-service-*.jar
+  --skip-build           跳过 Maven，使用 target/file-hub-*.jar
   --app-version <ver>    应用版本，默认 1.0.0
-  --name <name>          应用名称，默认 download-service
+  --name <name>          应用名称，默认 file-hub
   --modules <list>       jlink 模块列表，默认 java.se,jdk.unsupported,jdk.crypto.ec
   --icon <path>          可选，macOS 图标（.icns）
   --mvn <path>           可选，Maven 可执行文件
-  --bundle-id <id>       应用包标识，默认 com.kingshine.download-service
+  --bundle-id <id>       应用包标识，默认 com.kingshine.file-hub
   --help, -h             显示帮助
 
 示例:
-  ./packaging/package-macos.sh --java-home /opt/jdk-21 --jar /opt/artifacts/download-service-0.0.1.jar
+  ./packaging/package-macos.sh --java-home /opt/jdk-21 --jar /opt/artifacts/file-hub-0.0.1.jar
   ./packaging/package-macos.sh --java-home /opt/jdk-21 --type dmg --skip-build
 EOF
 }
@@ -230,9 +230,9 @@ if [[ "$SkipBuild" != "1" ]]; then
 fi
 
 if [[ -z "$JAR_PATH" && -d "$PROJECT_DIR/target" ]]; then
-    JAR_PATH="$(find "$PROJECT_DIR/target" -maxdepth 1 -type f -name 'download-service-*.jar' ! -name '*.original' | sort | tail -n 1)"
+    JAR_PATH="$(find "$PROJECT_DIR/target" -maxdepth 1 -type f -name 'file-hub-*.jar' ! -name '*.original' | sort | tail -n 1)"
 fi
-[[ -n "$JAR_PATH" ]] || die "未找到 $PROJECT_DIR/target/download-service-*.jar，请先执行 Maven package，或通过 --jar 指定 jar 路径"
+[[ -n "$JAR_PATH" ]] || die "未找到 $PROJECT_DIR/target/file-hub-*.jar，请先执行 Maven package，或通过 --jar 指定 jar 路径"
 
 JAR_NAME="$(basename "$JAR_PATH")"
 OUT_ROOT="$PROJECT_DIR/build/jpackage"
@@ -249,7 +249,7 @@ JPACKAGE_ARGS=(
     --input "$STAGE_DIR"
     --main-jar "$JAR_NAME"
     --dest "$DIST_DIR"
-    --description "File download service"
+    --description "FileHub file management service"
     --vendor "kingshine"
     --add-modules "$Modules"
     --java-options "-Dfile.encoding=UTF-8"

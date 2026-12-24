@@ -32,7 +32,7 @@ build/
 ### VS Code ###
 .vscode/
 
-### download-service runtime data ###
+### file-hub runtime data ###
 /data/
 /config/
 /logs/

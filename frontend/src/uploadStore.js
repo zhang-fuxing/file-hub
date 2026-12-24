@@ -1,7 +1,7 @@
 import { reactive } from 'vue'
 import { adminApi } from './api.js'
 
-const STORAGE_KEY = 'download-service-upload-tasks-v1'
+const STORAGE_KEY = 'file-hub-upload-tasks-v1'
 const runtime = new Map()
 const listeners = new Set()
 let processing = false

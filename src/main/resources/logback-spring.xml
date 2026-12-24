@@ -6,7 +6,7 @@
 
     <!-- 日志目录来自 application.yml 的 logging.file.path，默认当前工作目录下 ./logs -->
     <springProperty scope="context" name="APP_LOG_DIR" source="logging.file.path" defaultValue="./logs"/>
-    <property name="APP_LOG_FILE" value="${APP_LOG_DIR}/download-service.log"/>
+    <property name="APP_LOG_FILE" value="${APP_LOG_DIR}/file-hub.log"/>
 
     <include resource="org/springframework/boot/logging/logback/console-appender.xml"/>
 
@@ -17,7 +17,7 @@
             <charset>${FILE_LOG_CHARSET}</charset>
         </encoder>
         <rollingPolicy class="ch.qos.logback.core.rolling.SizeAndTimeBasedRollingPolicy">
-            <fileNamePattern>${APP_LOG_DIR}/download-service.%d{yyyy-MM-dd}.%i.log.gz</fileNamePattern>
+            <fileNamePattern>${APP_LOG_DIR}/file-hub.%d{yyyy-MM-dd}.%i.log.gz</fileNamePattern>
             <maxFileSize>10MB</maxFileSize>
             <maxHistory>7</maxHistory>
             <totalSizeCap>1GB</totalSizeCap>

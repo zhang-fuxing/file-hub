@@ -9,10 +9,10 @@
         <relativePath/> <!-- lookup parent from repository -->
     </parent>
     <groupId>cn.com.kingshine</groupId>
-    <artifactId>download-service</artifactId>
+    <artifactId>file-hub</artifactId>
     <version>0.0.1</version>
-    <name>download-service</name>
-    <description>download-service</description>
+    <name>file-hub</name>
+    <description>file-hub</description>
     <url/>
     <licenses>
         <license/>

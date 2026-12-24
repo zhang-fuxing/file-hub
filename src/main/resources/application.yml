@@ -9,14 +9,14 @@ server:
     header:
       forwarded:
         strategy: framework
-        # 启用 X-Forwarded-Prefix（否则 contextPath 不会带上 /download，自动生成的短链会缺前缀）
+        # 启用 X-Forwarded-Prefix（否则 contextPath 不会带上 /file-hub，自动生成的短链会缺前缀）
         use-prefix: true
   tomcat:
     connection-timeout: 30s
 
 spring:
   application:
-    name: download-service
+    name: file-hub
   servlet:
     multipart:
       # 大文件上传使用原始请求体分片上传，不走 multipart，避免容器落盘临时文件
@@ -31,39 +31,39 @@ spring:
       host: ${REDIS_HOST:localhost}
       port: ${REDIS_PORT:6379}
 
-download:
-  # 对外访问的完整前缀（含 Nginx 的路径前缀），如 https://files.example.com:8443/download
+file-hub:
+  # 对外访问的完整前缀（含 Nginx 的路径前缀），如 https://files.example.com:8443/file-hub
   # 为空时按当前请求与 X-Forwarded-Proto/Host/Prefix 自动生成
-  base-url: ${DOWNLOAD_BASE_URL:}
+  base-url: ${FILE_HUB_BASE_URL:}
   # 注册接口鉴权，请求头 X-API-Key
-  api-token: ${DOWNLOAD_API_TOKEN:change-me}
+  api-token: ${FILE_HUB_API_TOKEN:change-me}
 
   store:
     # redis | sqlite | h2
-    type: ${DOWNLOAD_STORE_TYPE:redis}
+    type: ${FILE_HUB_STORE_TYPE:redis}
     redis:
-      key-prefix: ${DOWNLOAD_REDIS_KEY_PREFIX:download:link:}
+      key-prefix: ${FILE_HUB_REDIS_KEY_PREFIX:file-hub:link:}
     sqlite:
-      path: ${DOWNLOAD_SQLITE_PATH:./data/download.db}
+      path: ${FILE_HUB_SQLITE_PATH:./data/file-hub.db}
     h2:
-      path: ${DOWNLOAD_H2_PATH:./data/download}
+      path: ${FILE_HUB_H2_PATH:./data/file-hub}
 
   # 共享目录，可配置多个；name 唯一，path 为绝对/相对目录路径
   # 每个目录可单独配置 missing-policy 覆盖全局 roots-missing-policy；不配置则继承全局
   roots:
     - name: local
-      path: ${DOWNLOAD_ROOT_PATH:./data/files}
+      path: ${FILE_HUB_ROOT_PATH:./data/files}
     #  missing-policy: create
   # 共享目录不存在时的默认处理策略（未单独配置 missing-policy 的目录使用该值）：
   # fail（默认，阻止启动）| create（启动时自动创建目录）| ignore（忽略该目录继续启动）
-  roots-missing-policy: ${DOWNLOAD_ROOTS_MISSING_POLICY:fail}
+  roots-missing-policy: ${FILE_HUB_ROOTS_MISSING_POLICY:fail}
 
   # 动态共享目录：开启后可在管理页面新增、修改、删除共享目录（application.yml 中的 roots 始终只读）
   # 关闭时不会读取或写入文件，管理接口拒绝新增/修改/删除
   dynamic-roots:
-    enabled: ${DOWNLOAD_DYNAMIC_ROOTS_ENABLED:false}
+    enabled: ${FILE_HUB_DYNAMIC_ROOTS_ENABLED:false}
     # 动态目录配置文件路径；相对路径相对于进程工作目录，默认当前目录下 config/dynamic-roots.yml
-    file: ${DOWNLOAD_DYNAMIC_ROOTS_FILE:./config/dynamic-roots.yml}
+    file: ${FILE_HUB_DYNAMIC_ROOTS_FILE:./config/dynamic-roots.yml}
 
   expire:
     # 注册时未传 ttlSeconds 时的默认有效期
@@ -97,15 +97,15 @@ download:
   # 视频封面持久化：封面 JPEG 与 SQLite 元数据（metadata.db）保存在 directory 下，
   # 与原视频大小/修改时间比对，未变化时不再重复抽帧
   thumbnail:
-    enabled: ${DOWNLOAD_THUMBNAIL_ENABLED:true}
+    enabled: ${FILE_HUB_THUMBNAIL_ENABLED:true}
     # 启动时是否启动后台线程扫描所有共享目录，预生成封面并清理无效元数据
-    scan-on-startup: ${DOWNLOAD_THUMBNAIL_SCAN_ON_STARTUP:true}
+    scan-on-startup: ${FILE_HUB_THUMBNAIL_SCAN_ON_STARTUP:true}
     # 封面目录；相对路径相对于进程工作目录，默认当前目录下 data/thumbnails
-    directory: ${DOWNLOAD_THUMBNAIL_DIR:./data/thumbnails}
+    directory: ${FILE_HUB_THUMBNAIL_DIR:./data/thumbnails}
     # 持久化封面的最大边长，请求更小尺寸时由已保存封面缩放，不重新抽帧
     size: 320
 
 logging:
   file:
     # 日志输出目录；相对路径相对于进程工作目录，默认当前目录下 logs/
-    path: ${DOWNLOAD_LOG_PATH:./logs}
+    path: ${FILE_HUB_LOG_PATH:./logs}

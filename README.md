@@ -1,18 +1,25 @@
-# download-service
+# FileHub
 
-文件下载与管理服务：上游服务登记共享目录中的文件路径并拿到短链，外部用户通过短链下载；同时提供基于 Vue 3 的响应式管理页面，支持文件浏览、下载、新建/删除目录，以及超大文件分片断点上传（适配电脑、平板和手机）。支持：
+FileHub 是一个文件管理与传输服务：上游服务登记共享目录中的文件路径并拿到短链，外部用户通过短链下载；同时提供基于 Vue 3 的响应式管理页面，支持文件浏览、下载、新建/删除目录，以及超大文件分片断点上传（适配电脑、平板和手机）。支持：
 
 - 映射记录存储可配置切换：Redis / SQLite / H2
 - HTTP Range 断点续传（206 / 416 / If-Range / HEAD）
 - 过期时间可配置：全局默认 TTL、上限 TTL、单次登记 `ttlSeconds`
-- 多个共享目录（`download.roots`），登记时按 `root + 相对路径` 定位文件；共享目录不存在时可配置为阻止启动、自动创建或忽略，且支持每个目录单独覆盖策略
+- 多个共享目录（`file-hub.roots`），登记时按 `root + 相对路径` 定位文件；共享目录不存在时可配置为阻止启动、自动创建或忽略，且支持每个目录单独覆盖策略
 - 动态共享目录管理（可选开关）：`application.yml` 中的静态目录只读；开启后可在管理页面新增、修改、删除动态共享目录，配置持久化到本地 YAML，修改/删除时旧下载短链立即失效并清理未完成上传临时文件
 - 同步流式输出（JDK 21 虚拟线程）+ 可选单连接限速
 - 管理页面 `/admin/`：共享目录切换、面包屑浏览、新建文件夹、删除文件/空目录、文件直接下载（支持 Range）；支持列表/卡片视图切换，图片与视频在列表和卡片中显示缩略图/封面（加载中显示骨架占位、失败回退文件/视频图标）；大目录支持分页加载、虚拟滚动、搜索（当前目录 / 当前目录及子目录 / 所有共享目录及子目录）和排序（名称 / 大小 / 修改时间，升降序）
 - 分片断点上传：原始请求体分片 PUT，不经过 multipart，支持乱序/重复分片、暂停、续传、失败重试、同名覆盖；单个文件上限默认 1TB（几百 GB 场景按需调整）
 - 安卓客户端（`android-client/`）：Kotlin + Jetpack Compose + Material 3 原生客户端，支持共享目录浏览、文件搜索/排序/下拉刷新、分片断点上传与下载、图片查看/幻灯片播放、视频流式播放、动态共享目录管理、外观与自定义背景等
 
-> **安全提示**：按当前需求，管理页面与 `/api/admin/**` 管理接口**未启用用户认证**，仅适合内网/受信任环境或由上层网关限制访问来源；生产环境暴露到公网前请增加认证与访问控制。原下载登记接口 `/api/download-links` 的 `X-API-Key` 鉴权保持不变。
+> **安全提示**：按当前需求，管理页面与 `/api/admin/**` 管理接口**未启用用户认证**，仅适合内网/受信任环境或由上层网关限制访问来源；生产环境暴露到公网前请增加认证与访问控制。下载登记接口 `/api/download-links` 的 `X-API-Key` 鉴权保持不变。
+
+> **从 download-service 重命名**：项目根目录、Maven artifactId / JAR（`file-hub-0.0.1.jar`）、Java 包（`cn.com.kingshine.filehub`）、配置前缀（`file-hub.*`）、环境变量（`FILE_HUB_*`）、日志文件（`logs/file-hub.log`）、共享目录内部临时目录（`.file-hub`）、jpackage 与 WinSW 默认名称（`file-hub`）均已更新。已有部署升级时请注意：
+> - 环境变量前缀由 `DOWNLOAD_*` 改为 `FILE_HUB_*`；
+> - Redis 默认 key 前缀改为 `file-hub:link:`，如需继续读取旧短链请设置 `FILE_HUB_REDIS_KEY_PREFIX=download:link:`；
+> - SQLite 默认库文件改为 `./data/file-hub.db`，如需沿用旧库请设置 `FILE_HUB_SQLITE_PATH=./data/download.db`；H2 默认前缀改为 `./data/file-hub`，可用 `FILE_HUB_H2_PATH=./data/download` 指回旧路径；
+> - 安卓客户端包名改为 `cn.com.kingshine.filehub.client`，与旧版属于不同应用，建议卸载旧版后安装新版，旧版本地设置与未完成任务不会继承；
+> - 动态共享目录配置文件路径保持 `./config/dynamic-roots.yml` 不变，已有配置可继续使用。
 
 ## 快速体验
 
@@ -23,25 +30,25 @@
 Windows PowerShell：
 
 ```powershell
-$env:DOWNLOAD_STORE_TYPE = "sqlite"              # 可选 sqlite / h2 / redis，默认 redis
-$env:DOWNLOAD_SQLITE_PATH = "./data/download.db"
-$env:DOWNLOAD_ROOTS_MISSING_POLICY = "create"    # 共享目录不存在时自动创建；默认 fail 会阻止启动
+$env:FILE_HUB_STORE_TYPE = "sqlite"              # 可选 sqlite / h2 / redis，默认 redis
+$env:FILE_HUB_SQLITE_PATH = "./data/file-hub.db"
+$env:FILE_HUB_ROOTS_MISSING_POLICY = "create"    # 共享目录不存在时自动创建；默认 fail 会阻止启动
 mvn spring-boot:run
 ```
 
 Linux / macOS：
 
 ```bash
-export DOWNLOAD_STORE_TYPE=sqlite
-export DOWNLOAD_SQLITE_PATH=./data/download.db
-export DOWNLOAD_ROOTS_MISSING_POLICY=create
+export FILE_HUB_STORE_TYPE=sqlite
+export FILE_HUB_SQLITE_PATH=./data/file-hub.db
+export FILE_HUB_ROOTS_MISSING_POLICY=create
 ./mvnw spring-boot:run
 ```
 
 - 服务默认端口 `22222`，`application.yml` 中 `server.address` 默认 `0.0.0.0`（监听所有网卡），同一局域网的手机可以直接访问；生产环境建议按“单端口反向代理部署”设置 `SERVER_ADDRESS=127.0.0.1` 并由 Nginx 暴露唯一对外端口。
-- 如使用默认的 `redis` 存储，请先启动 Redis 并设置 `REDIS_HOST` / `REDIS_PORT`，有密码时设置 `SPRING_DATA_REDIS_PASSWORD`；也可把 `DOWNLOAD_STORE_TYPE` 改为 `h2`。
-- 需要页面动态增删改共享目录时，启动前设置 `DOWNLOAD_DYNAMIC_ROOTS_ENABLED=true`（默认关闭）。
-- 默认共享目录为 `local` → `./data/files`；`DOWNLOAD_ROOT_PATH` 可覆盖该路径。
+- 如使用默认的 `redis` 存储，请先启动 Redis 并设置 `REDIS_HOST` / `REDIS_PORT`，有密码时设置 `SPRING_DATA_REDIS_PASSWORD`；也可把 `FILE_HUB_STORE_TYPE` 改为 `h2`。
+- 需要页面动态增删改共享目录时，启动前设置 `FILE_HUB_DYNAMIC_ROOTS_ENABLED=true`（默认关闭）。
+- 默认共享目录为 `local` → `./data/files`；`FILE_HUB_ROOT_PATH` 可覆盖该路径。
 
 ### 2. 打开管理页面
 
@@ -49,7 +56,7 @@ export DOWNLOAD_ROOTS_MISSING_POLICY=create
 
 - 上传文件/文件夹、新建目录、删除文件/空目录、直接下载文件（支持 Range）；
 - 大目录分页加载、虚拟滚动、搜索和排序；上传队列支持暂停、继续、断点恢复；
-- 动态共享目录管理：确认启动时已设置 `DOWNLOAD_DYNAMIC_ROOTS_ENABLED=true`。
+- 动态共享目录管理：确认启动时已设置 `FILE_HUB_DYNAMIC_ROOTS_ENABLED=true`。
 
 ### 3. 体验短链下载（可选）
 
@@ -62,13 +69,13 @@ curl -X POST http://127.0.0.1:22222/api/download-links \
   -d '{"root":"local","path":"demo.txt","ttlSeconds":3600}'
 ```
 
-返回 JSON 中的 `url` 即完整下载短链（本地直连如 `http://127.0.0.1:22222/d/{code}`），`/d/{code}` 支持 `Range` 断点续传。Windows PowerShell 中请把 `curl` 换成 `curl.exe`。`X-API-Key` 对应 `download.api-token`，默认 `change-me`，非体验环境请修改。
+返回 JSON 中的 `url` 即完整下载短链（本地直连如 `http://127.0.0.1:22222/d/{code}`），`/d/{code}` 支持 `Range` 断点续传。Windows PowerShell 中请把 `curl` 换成 `curl.exe`。`X-API-Key` 对应 `file-hub.api-token`，默认 `change-me`，非体验环境请修改。
 
 ### 4. 体验安卓客户端
 
 1. 准备一台 Android 10（API 29）及以上的手机，与后端服务处于同一局域网；
-2. 安装 APK：如果已有构建产物，可直接安装共享目录中的 `data/files/download-client-v1.6.0-debug.apk`（该文件属于构建产物，不纳入 Git；其他机器从源码构建的方法见下文）；
-3. 首次启动填写服务器地址：直连后端填 `http://<电脑局域网IP>:22222`；如果经过单端口路径前缀代理填 `http://<域名或IP>:<端口>/download`；
+2. 安装 APK：如果已有构建产物，可直接安装共享目录中的 `data/files/file-hub-client-v1.7.0-debug.apk`（该文件属于构建产物，不纳入 Git；其他机器从源码构建的方法见下文）；
+3. 首次启动填写服务器地址：直连后端填 `http://<电脑局域网IP>:22222`；如果经过单端口路径前缀代理填 `http://<域名或IP>:<端口>/file-hub`；
 4. 点击“测试连接”，通过后保存即可浏览共享目录、上传/下载文件、查看图片和播放视频。
 
 ## 开发环境要求
@@ -77,7 +84,7 @@ curl -X POST http://127.0.0.1:22222/api/download-links \
 |---|---|---|
 | 后端 | JDK | 21+（虚拟线程与 `jpackage` 必需；已用 JDK 21 验证） |
 | 后端 | Maven | 3.9+（也可使用项目内 Maven Wrapper：Windows 用 `mvnw.cmd`，Linux/macOS 用 `./mvnw`） |
-| 后端（可选） | Redis | 默认 `download.store.type=redis` 时需要；快速体验可切换 SQLite/H2。有密码时用 `SPRING_DATA_REDIS_PASSWORD`，可选 `SPRING_DATA_REDIS_DATABASE` |
+| 后端（可选） | Redis | 默认 `file-hub.store.type=redis` 时需要；快速体验可切换 SQLite/H2。有密码时用 `SPRING_DATA_REDIS_PASSWORD`，可选 `SPRING_DATA_REDIS_DATABASE` |
 | 管理页前端（可选） | Node.js + npm | 仅修改 `frontend/` 源码时需要：Node.js 20 LTS+、npm 9+（已用 Node v22 / npm 10 验证）；只运行后端不需要 Node.js |
 | Android 客户端 | JDK | 17+（Android Gradle Plugin 8.7.3 要求；建议使用 JDK 17） |
 | Android 客户端 | Android SDK | 需安装 `platform-tools`、`platforms;android-35`、`build-tools;35.0.0`；`compileSdk = 35`、`targetSdk = 35`、`minSdk = 29` |
@@ -96,10 +103,10 @@ curl -X POST http://127.0.0.1:22222/api/download-links \
 # 以 Windows PowerShell 为例，JAVA_HOME 指向 JDK 21+
 $env:JAVA_HOME = "D:\env\java\21"
 mvn clean package
-java -jar target\download-service-0.0.1.jar
+java -jar target\file-hub-0.0.1.jar
 ```
 
-- 产物：`target/download-service-0.0.1.jar`（可执行 fat jar，内置 Tomcat 与管理页静态资源）；
+- 产物：`target/file-hub-0.0.1.jar`（可执行 fat jar，内置 Tomcat 与管理页静态资源）；
 - `mvn clean package` 会执行默认测试（SQLite/H2 等；Redis 测试默认跳过，开启方式见下文“测试”）；
 - 本地开发可直接 `mvn spring-boot:run`，通过环境变量或 `src/main/resources/application.yml` 调整配置；
 - 认证、存储、共享目录、过期时间、限速等配置见下文“配置”。
@@ -119,7 +126,7 @@ mvn clean package # 把新的管理页面打进 jar
 
 ### Android 客户端
 
-工程位于 `android-client/`（包名 `cn.com.kingshine.downloadclient`，Kotlin + Jetpack Compose + Material 3）。
+工程位于 `android-client/`（包名 `cn.com.kingshine.filehub.client`，Kotlin + Jetpack Compose + Material 3）。
 
 **SDK 配置（任选其一）：**
 
@@ -147,10 +154,10 @@ export ANDROID_HOME=/path/to/android-sdk
 ./gradlew :app:testDebugUnitTest :app:assembleDebug :app:lintDebug
 ```
 
-- 调试 APK 输出：`android-client/app/build/outputs/apk/debug/download-client-v1.6.0-debug.apk`；
+- 调试 APK 输出：`android-client/app/build/outputs/apk/debug/file-hub-client-v1.7.0-debug.apk`；
 - 版本号在 `android-client/app/build.gradle.kts` 的 `appVersionName` / `appVersionCode` 中修改，APK 文件名自动带版本号；
-- 真机安装：开启 USB 调试后执行 `adb install -r android-client\app\build\outputs\apk\debug\download-client-v1.6.0-debug.apk`；
-- 如需通过共享目录分发 APK：把 APK 复制到 `data/files/`（例如 `Copy-Item ... D:\workspace\kingshine\download-service\data\files\`），`data/` 不纳入 Git；
+- 真机安装：开启 USB 调试后执行 `adb install -r android-client\app\build\outputs\apk\debug\file-hub-client-v1.7.0-debug.apk`；
+- 如需通过共享目录分发 APK：把 APK 复制到 `data/files/`（例如 `Copy-Item ... D:\workspace\kingshine\file-hub\data\files\`），`data/` 不纳入 Git；
 - 仅配置了 debug 签名，适合内网/自用体验；正式发布请在 Android Studio 中生成签名 APK 或自行配置 release 签名；
 - 客户端图片/视频播放依赖后端 `/api/admin/files/content`（inline + Range）和 `/api/admin/files/thumbnail` 接口，当前仓库后端代码已包含。
 
@@ -164,32 +171,32 @@ export ANDROID_HOME=/path/to/android-sdk
 
 | 配置项 | 说明 | 默认值 |
 |---|---|---|
-| `download.store.type` | 映射存储类型：`redis` / `sqlite` / `h2` | `redis` |
-| `download.store.redis.key-prefix` | Redis key 前缀（key = 前缀 + 短码，Hash 结构） | `download:link:` |
-| `download.store.sqlite.path` | SQLite 数据库文件 | `./data/download.db` |
-| `download.store.h2.path` | H2 数据库文件前缀（生成 `.mv.db`） | `./data/download` |
-| `download.roots[].name` / `path` | 共享目录名称（唯一）与绝对/相对目录路径（不存在时由缺失策略决定） | `local` -> `./data/files` |
-| `download.roots[].missing-policy` | 可选，单个共享目录的缺失策略，覆盖全局 `download.roots-missing-policy`；不配置或留空则继承全局 | 继承全局 |
-| `download.roots-missing-policy` | 共享目录不存在时的默认处理策略：`fail`（阻止启动）/ `create`（启动时自动创建目录）/ `ignore`（忽略该目录继续启动） | `fail` |
-| `download.dynamic-roots.enabled` | 是否启用页面动态共享目录管理（新增/修改/删除）；关闭时管理接口拒绝写操作且不读不写动态配置文件 | `false` |
-| `download.dynamic-roots.file` | 动态共享目录持久化配置文件；相对路径相对于进程工作目录 | `./config/dynamic-roots.yml` |
-| `download.expire.default-ttl` | 登记未传 `ttlSeconds` 时的默认有效期 | `24h` |
-| `download.expire.max-ttl` | 单条链接有效期上限，超过按上限截断 | `7d` |
-| `download.code.length` | 短码长度（Base62 随机） | `10` |
-| `download.stream.buffer-size` | 流式输出缓冲区 | `64KB` |
-| `download.stream.enable-speed-limit` / `bytes-per-second` | 单连接限速开关与速率（字节/秒，0 表示不限速） | `false` / `0` |
-| `download.api-token` | 注册接口鉴权 token，请求头 `X-API-Key` | `change-me` |
-| `download.base-url` | 对外短链前缀（含 Nginx 路径前缀，如 `https://host:8443/download`）；为空时按当前请求与 `X-Forwarded-*` 自动生成 | 空 |
-| `download.upload.enabled` | 是否启用上传接口（上传清理任务也受 `download.cleanup.enabled` 控制） | `true` |
-| `download.upload.chunk-size` | 上传分片大小，范围 1MB–256MB；Nginx `client_max_body_size` 必须大于该值 | `32MB` |
-| `download.upload.max-file-size` | 单文件大小上限，必须大于等于 `chunk-size` | `1024GB` |
-| `download.upload.session-ttl` | 未完成上传会话保留时间（从最后一次活动时间起算） | `7d` |
-| `download.cleanup.enabled` / `cron` | SQLite/H2 过期记录清理任务与过期上传会话清理任务 | `true` / `0 */10 * * * *` |
-| `download.thumbnail.enabled` | 是否启用视频封面抽帧与持久化；关闭后视频封面接口返回 400 | `true` |
-| `download.thumbnail.scan-on-startup` | 启动时是否启动后台线程扫描所有共享目录，预生成视频封面并清理无效元数据 | `true` |
-| `download.thumbnail.directory` | 视频封面持久化目录：`covers/*.jpg` 保存封面图片，`metadata.db` 保存 SQLite 元数据（独立于 `download.store.type`） | `./data/thumbnails` |
-| `download.thumbnail.size` | 持久化封面的最大边长；请求更小 `size` 时由已保存封面缩放，不重新抽帧 | `320` |
-| `logging.file.path` | 应用日志输出目录（由 `logback-spring.xml` 读取），相对路径相对于进程工作目录；可用环境变量 `DOWNLOAD_LOG_PATH` 覆盖 | `./logs/` |
+| `file-hub.store.type` | 映射存储类型：`redis` / `sqlite` / `h2` | `redis` |
+| `file-hub.store.redis.key-prefix` | Redis key 前缀（key = 前缀 + 短码，Hash 结构） | `file-hub:link:` |
+| `file-hub.store.sqlite.path` | SQLite 数据库文件 | `./data/file-hub.db` |
+| `file-hub.store.h2.path` | H2 数据库文件前缀（生成 `.mv.db`） | `./data/file-hub` |
+| `file-hub.roots[].name` / `path` | 共享目录名称（唯一）与绝对/相对目录路径（不存在时由缺失策略决定） | `local` -> `./data/files` |
+| `file-hub.roots[].missing-policy` | 可选，单个共享目录的缺失策略，覆盖全局 `file-hub.roots-missing-policy`；不配置或留空则继承全局 | 继承全局 |
+| `file-hub.roots-missing-policy` | 共享目录不存在时的默认处理策略：`fail`（阻止启动）/ `create`（启动时自动创建目录）/ `ignore`（忽略该目录继续启动） | `fail` |
+| `file-hub.dynamic-roots.enabled` | 是否启用页面动态共享目录管理（新增/修改/删除）；关闭时管理接口拒绝写操作且不读不写动态配置文件 | `false` |
+| `file-hub.dynamic-roots.file` | 动态共享目录持久化配置文件；相对路径相对于进程工作目录 | `./config/dynamic-roots.yml` |
+| `file-hub.expire.default-ttl` | 登记未传 `ttlSeconds` 时的默认有效期 | `24h` |
+| `file-hub.expire.max-ttl` | 单条链接有效期上限，超过按上限截断 | `7d` |
+| `file-hub.code.length` | 短码长度（Base62 随机） | `10` |
+| `file-hub.stream.buffer-size` | 流式输出缓冲区 | `64KB` |
+| `file-hub.stream.enable-speed-limit` / `bytes-per-second` | 单连接限速开关与速率（字节/秒，0 表示不限速） | `false` / `0` |
+| `file-hub.api-token` | 注册接口鉴权 token，请求头 `X-API-Key` | `change-me` |
+| `file-hub.base-url` | 对外短链前缀（含 Nginx 路径前缀，如 `https://host:8443/file-hub`）；为空时按当前请求与 `X-Forwarded-*` 自动生成 | 空 |
+| `file-hub.upload.enabled` | 是否启用上传接口（上传清理任务也受 `file-hub.cleanup.enabled` 控制） | `true` |
+| `file-hub.upload.chunk-size` | 上传分片大小，范围 1MB–256MB；Nginx `client_max_body_size` 必须大于该值 | `32MB` |
+| `file-hub.upload.max-file-size` | 单文件大小上限，必须大于等于 `chunk-size` | `1024GB` |
+| `file-hub.upload.session-ttl` | 未完成上传会话保留时间（从最后一次活动时间起算） | `7d` |
+| `file-hub.cleanup.enabled` / `cron` | SQLite/H2 过期记录清理任务与过期上传会话清理任务 | `true` / `0 */10 * * * *` |
+| `file-hub.thumbnail.enabled` | 是否启用视频封面抽帧与持久化；关闭后视频封面接口返回 400 | `true` |
+| `file-hub.thumbnail.scan-on-startup` | 启动时是否启动后台线程扫描所有共享目录，预生成视频封面并清理无效元数据 | `true` |
+| `file-hub.thumbnail.directory` | 视频封面持久化目录：`covers/*.jpg` 保存封面图片，`metadata.db` 保存 SQLite 元数据（独立于 `file-hub.store.type`） | `./data/thumbnails` |
+| `file-hub.thumbnail.size` | 持久化封面的最大边长；请求更小 `size` 时由已保存封面缩放，不重新抽帧 | `320` |
+| `logging.file.path` | 应用日志输出目录（由 `logback-spring.xml` 读取），相对路径相对于进程工作目录；可用环境变量 `FILE_HUB_LOG_PATH` 覆盖 | `./logs/` |
 
 服务端与代理相关的固定配置（`application.yml`）：
 
@@ -198,17 +205,17 @@ export ANDROID_HOME=/path/to/android-sdk
 | `server.address` | `${SERVER_ADDRESS:0.0.0.0}` | 默认监听所有网卡（便于局域网手机直连体验）；生产环境建议设为 `127.0.0.1` 由同机 Nginx 代理，代理在其他机器时保持 `0.0.0.0` 并用防火墙限制来源 |
 | `server.port` | `22222` | 内部端口，不对外暴露 |
 | `server.request.header.forwarded.strategy` | `framework` | 解析 `X-Forwarded-For / Proto / Host / Prefix` |
-| `server.request.header.forwarded.use-prefix` | `true` | 启用 `X-Forwarded-Prefix`，自动生成的短链才会带上 `/download` 前缀 |
+| `server.request.header.forwarded.use-prefix` | `true` | 启用 `X-Forwarded-Prefix`，自动生成的短链才会带上 `/file-hub` 前缀 |
 | `spring.servlet.multipart.enabled` | `false` | 上传分片以原始请求体 PUT，不走 multipart，避免容器落盘临时文件 |
 
 > 下载接口采用同步流式写出（请求线程为 JDK 21 虚拟线程），不经过 Spring MVC 异步请求，因此没有 `spring.mvc.async.request-timeout` 总时长限制，几百 GB 或低带宽长下载不会被应用层异步总超时截断；连接中断由客户端断开、Nginx 空闲超时和 TCP 超时控制。
 
-应用日志由 `src/main/resources/logback-spring.xml` 配置，写入 `${logging.file.path}/download-service.log`（默认 `./logs/download-service.log`），同时输出到控制台。文件按天和单文件 10MB 滚动压缩，保留 7 天且总大小不超过 1GB。
+应用日志由 `src/main/resources/logback-spring.xml` 配置，写入 `${logging.file.path}/file-hub.log`（默认 `./logs/file-hub.log`），同时输出到控制台。文件按天和单文件 10MB 滚动压缩，保留 7 天且总大小不超过 1GB。
 
 共享目录不存在时的处理策略（全局默认 `fail`，每个目录可单独覆盖）：
 
 ```yaml
-download:
+file-hub:
   roots:
     - name: local
       path: ./data/files
@@ -221,20 +228,20 @@ download:
 - `fail`：目录不存在时启动失败，不创建目录（默认行为）。
 - `create`：启动时自动创建不存在的目录（含多级父目录），创建失败则启动失败。
 - `ignore`：跳过不存在的目录并打印 WARN 日志，其余目录正常提供服务；所有目录都被忽略时服务仍可启动，但登记接口会返回 `400`。
-- 优先级：`download.roots[].missing-policy` > `download.roots-missing-policy` > `fail`。例如全局配置为 `fail`，可以只给某个目录配置 `missing-policy: create`，不影响其他目录仍按 `fail` 阻止启动。
+- 优先级：`file-hub.roots[].missing-policy` > `file-hub.roots-missing-policy` > `fail`。例如全局配置为 `fail`，可以只给某个目录配置 `missing-policy: create`，不影响其他目录仍按 `fail` 阻止启动。
 - 所有目录的配置（名称唯一性、`path`、全局及单目录策略）都会先完成校验，再创建目录，因此后续目录配置非法时不会留下前面目录被提前创建的副作用。
 - 如果路径已存在但不是目录（例如指向普通文件），无论策略为何都会阻止启动，避免配置错误被静默吞掉。
 
 切换存储示例（YAML 或环境变量）：
 
 ```yaml
-download:
+file-hub:
   store:
     type: sqlite
 ```
 
 ```powershell
-$env:DOWNLOAD_STORE_TYPE = "h2"
+$env:FILE_HUB_STORE_TYPE = "h2"
 ```
 
 > 多实例部署请使用 Redis；SQLite / H2 仅适合单实例部署（SQLite 连接池固定为 1，H2 为内嵌文件库）。
@@ -242,19 +249,19 @@ $env:DOWNLOAD_STORE_TYPE = "h2"
 
 ### 动态共享目录管理
 
-开启后可在管理页面「管理目录」中维护动态共享目录；`application.yml` 的 `download.roots` 为静态目录，始终只读（页面修改/删除返回 403）。
+开启后可在管理页面「管理目录」中维护动态共享目录；`application.yml` 的 `file-hub.roots` 为静态目录，始终只读（页面修改/删除返回 403）。
 
 ```yaml
-download:
+file-hub:
   dynamic-roots:
-    enabled: ${DOWNLOAD_DYNAMIC_ROOTS_ENABLED:false} # 默认关闭
-    file: ${DOWNLOAD_DYNAMIC_ROOTS_FILE:./config/dynamic-roots.yml}
+    enabled: ${FILE_HUB_DYNAMIC_ROOTS_ENABLED:false} # 默认关闭
+    file: ${FILE_HUB_DYNAMIC_ROOTS_FILE:./config/dynamic-roots.yml}
 ```
 
 - 动态配置文件默认 `./config/dynamic-roots.yml`（相对进程工作目录），格式如下；文件由服务原子写入（临时文件 + 替换），请勿在服务运行时手工编辑：
 
 ```yaml
-# 此文件由 download-service 管理页面维护，请勿在服务运行时手工修改
+# 此文件由 file-hub 管理页面维护，请勿在服务运行时手工修改
 version: 1
 roots:
   - name: media
@@ -262,10 +269,10 @@ roots:
     missing-policy: fail
 ```
 
-- 开启时启动过程校验并加载动态配置：名称需满足 1–64 个字符（字母/数字/中文开头，可含 `_.-`），不能与静态目录或其它动态目录重名，路径规范化后不能重复，不能包含 `.download-service` 内部目录；不合法配置会阻止启动。动态目录缺失策略默认 `fail`，配置为 `ignore` 且目录缺失时启动跳过该目录并保留配置；`create` 时自动创建。
+- 开启时启动过程校验并加载动态配置：名称需满足 1–64 个字符（字母/数字/中文开头，可含 `_.-`），不能与静态目录或其它动态目录重名，路径规范化后不能重复，不能包含 `.file-hub` 内部目录；不合法配置会阻止启动。动态目录缺失策略默认 `fail`，配置为 `ignore` 且目录缺失时启动跳过该目录并保留配置；`create` 时自动创建。
 - 关闭动态开关时：启动不会读取或写入动态配置文件，页面只展示静态目录，`POST/PUT/DELETE /api/admin/roots/**` 返回 403，但静态目录浏览/下载/上传仍正常。
 - 页面新增/修改动态目录时，目标目录必须立即可用：`fail` 要求目录已存在，`create` 自动创建，`ignore` 对本次新增/修改的目标目录缺失也会拒绝（返回 400）；其它已有动态目录若为 `ignore` 且缺失仍按忽略保留。
-- 修改或删除动态目录时会在写锁内依次执行：校验并规划全部配置 → 按目录删除该目录的全部下载映射（旧短链立即 404，Redis/SQLite/H2 均支持）→ 清理旧目录 `.download-service/uploads` 下的未完成上传临时文件（之后查询/写入这些上传会话返回 404，临时目录清理完后移除内部目录）→ 原子写动态配置文件 → 切换内存目录快照。已开始的下载流不持锁，不受影响；共享目录内的业务文件不会被删除。
+- 修改或删除动态目录时会在写锁内依次执行：校验并规划全部配置 → 按目录删除该目录的全部下载映射（旧短链立即 404，Redis/SQLite/H2 均支持）→ 清理旧目录 `.file-hub/uploads` 下的未完成上传临时文件（之后查询/写入这些上传会话返回 404，临时目录清理完后移除内部目录）→ 原子写动态配置文件 → 切换内存目录快照。已开始的下载流不持锁，不受影响；共享目录内的业务文件不会被删除。
 - 持久化失败时接口返回 500；旧映射/上传临时文件可能已清理，但旧目录快照继续生效，配置文件保持原状。成功响应包含 `invalidatedLinks`、`removedUploadSessions`、`warnings` 便于核对副作用。
 - 多实例部署请注意：动态目录变更只更新当前实例，其它实例需重启或后续接入配置同步；SQLite/H2 只适合单实例部署，Redis 多实例共享映射时也需自行保证动态目录配置同步。
 
@@ -279,7 +286,7 @@ roots:
 
 `POST /api/download-links`
 
-请求头：`Content-Type: application/json`、`X-API-Key: <download.api-token>`
+请求头：`Content-Type: application/json`、`X-API-Key: <file-hub.api-token>`
 
 ```json
 {
@@ -329,7 +336,7 @@ curl -H "Range: bytes=0-1023" -o part.bin http://localhost:22222/d/k3X9aB2mQ7
 
 ### 管理页面
 
-- 访问 `/admin/`（`:22222` 内部端口）或通过 Nginx 访问 `/download/admin/`；直接访问 `/admin` 会 302 重定向到 `/admin/`，兼容相对路径静态资源。
+- 访问 `/admin/`（`:22222` 内部端口）或通过 Nginx 访问 `/file-hub/admin/`；直接访问 `/admin` 会 302 重定向到 `/admin/`，兼容相对路径静态资源。
 - 页面使用 Vue 3 + Vite 构建，产物位于 `src/main/resources/static/admin/`，已随应用 jar 打包，无需单独部署前端。
 - 响应式布局：
   - **桌面端**（> 900px）：左侧共享目录栏 + 顶部路径面包屑 + 表格文件列表 + 右侧上传队列抽屉。
@@ -337,15 +344,15 @@ curl -H "Range: bytes=0-1023" -o part.bin http://localhost:22222/d/k3X9aB2mQ7
   - **手机端**（≤ 640px）：顶部精简为图标按钮，操作按钮占满工具栏，上传队列变为底部抽屉并适配安全区。
 - 页面功能：切换共享目录、进入/返回目录、面包屑跳转、刷新、新建文件夹、删除文件或空文件夹（有确认弹窗）、下载文件（走 Range 下载端点）、上传文件/文件夹（自动按 `webkitRelativePath` 创建目标子路径）、上传队列管理（暂停/继续/取消/重试/覆盖并重试/选择原文件续传）、清除已完成任务。
 - 文件列表缩略图：图片（`jpg/jpeg/png/gif/bmp/webp/avif`）和视频（`mp4/m4v/mov/mkv/webm/3gp/avi/flv/ts/mpg/mpeg/wmv`）行内请求 `/api/admin/files/thumbnail?size=160` 显示 44×44 缩略图，视频缩略图复用持久化封面；请求带 `v=修改时间-大小` 版本参数避免覆盖文件后命中旧缓存；仅渲染可视区域行，加载中显示骨架、图片或视频抽帧失败自动回退对应图标，其他文件与目录保持原图标。移动端同样显示缩略图。
-- 列表/卡片视图切换：排序栏右侧提供「列表视图 / 卡片视图」切换按钮，选择保存到 `localStorage`（键 `download-service-view-mode`），刷新或重新打开页面后保持当前视图。卡片视图类似 Windows 资源管理器平铺视图：按容器宽度自适应列数（桌面常见 4–6 列，手机 2 列），目录显示大文件夹图标，图片/视频卡片请求 `size=256` 缩略图；卡片名称最多两行，下方显示大小/修改时间（搜索模式显示所属共享目录与路径）；下载/删除按钮在桌面端悬停或键盘聚焦时显示，触屏与窄屏常驻；切换视图时按第一个可见条目保持大致滚动位置。
+- 列表/卡片视图切换：排序栏右侧提供「列表视图 / 卡片视图」切换按钮，选择保存到 `localStorage`（键 `file-hub-view-mode`），刷新或重新打开页面后保持当前视图。卡片视图类似 Windows 资源管理器平铺视图：按容器宽度自适应列数（桌面常见 4–6 列，手机 2 列），目录显示大文件夹图标，图片/视频卡片请求 `size=256` 缩略图；卡片名称最多两行，下方显示大小/修改时间（搜索模式显示所属共享目录与路径）；下载/删除按钮在桌面端悬停或键盘聚焦时显示，触屏与窄屏常驻；切换视图时按第一个可见条目保持大致滚动位置。
 - 动态目录管理：「管理目录」弹窗在所有屏幕尺寸可用；列出静态/动态目录、路径、缺失策略及动态配置文件路径。开关开启时可新增/编辑（名称、路径、缺失策略）和删除（内联确认并说明旧链接失效、上传任务清理、业务文件保留）；保存/删除中防重复提交，失败信息内联展示，操作后自动刷新目录列表与管理弹窗，删除当前所在目录后切换到剩余首个目录或空态，toast 汇总失效链接数、清理上传任务数与警告。开关关闭时只展示静态目录与开启提示，不提供写按钮。
 - 大目录浏览：
   - 后端每次返回一页（默认 `size=200`，范围 1–500），页面滚动接近底部时自动加载下一页，底部显示「正在加载更多 / 加载更多 / 重试 / 已全部加载」。
   - 文件列表采用**虚拟滚动**：列表视图固定行高 64px，卡片视图按动态列数与卡片行高只渲染可视区域及上下少量缓冲行，即使目录有数万项，DOM 节点数也保持稳定；窗口尺寸变化时卡片列数、卡片尺寸和虚拟窗口自动重算。
-  - 搜索支持三种范围：`directory`（仅当前目录）、`subtree`（当前目录及子目录，跳过符号链接与 `.download-service` 内部目录）、`all`（所有共享目录及其子目录，跨共享目录结果显示 `root:/path`）；文件名子串匹配，大小写不敏感。
+  - 搜索支持三种范围：`directory`（仅当前目录）、`subtree`（当前目录及子目录，跳过符号链接与 `.file-hub` 内部目录）、`all`（所有共享目录及其子目录，跨共享目录结果显示 `root:/path`）；文件名子串匹配，大小写不敏感。
   - 排序支持 `name`（名称）、`size`（大小）、`lastModified`（修改时间），配合 `asc` / `desc` 切换升降序；目录始终排在文件前面，目录和文件组内分别按所选字段排序，同值项以名称/路径做稳定排序，保证翻页结果不重复、不遗漏。
   - 搜索范围内点击目录会切换到该目录所属共享目录并清空搜索；搜索结果的下载、删除操作均按结果自身的共享目录与路径执行。
-- 上传队列保存在浏览器 `localStorage`（键 `download-service-upload-tasks-v1`），刷新后可按 `uploadId` 查询服务端已上传分片恢复；若原文件未重新选择则提示「选择文件续传」，校验文件名和大小一致后继续上传缺失分片。
+- 上传队列保存在浏览器 `localStorage`（键 `file-hub-upload-tasks-v1`），刷新后可按 `uploadId` 查询服务端已上传分片恢复；若原文件未重新选择则提示「选择文件续传」，校验文件名和大小一致后继续上传缺失分片。
 
 前端开发/构建：
 
@@ -369,7 +376,7 @@ npm run dev         # 可选：http://localhost:5173，/api 与 /d 代理到 127
 | `POST` | `/api/admin/roots` | 新增动态目录：`{name, path, missingPolicy?}`，成功 `201`；动态关闭返回 `403`，参数/策略/缺失目录校验失败 `400`，重名/路径冲突 `409`；响应含 `action=created`、`root`、`invalidatedLinks`、`removedUploadSessions`、`warnings` |
 | `PUT` | `/api/admin/roots/{name}` | 修改动态目录：`{path, missingPolicy?}`；成功 `200`，旧链接与旧目录未完成上传会被清理；静态目录 `403`，不存在 `404`，参数/缺失目录 `400`，路径冲突 `409` |
 | `DELETE` | `/api/admin/roots/{name}` | 删除动态目录，成功 `200`，旧链接立即失效且清理旧目录未完成上传临时文件，业务文件保留；静态目录 `403`，不存在 `404` |
-| `GET` | `/api/admin/files` | 分页浏览/搜索目录。查询参数：`root`、`path`（目录路径，默认空）、`keyword`（文件名关键字，默认空）、`scope=directory\|subtree\|all`（默认 `directory`）、`sort=name\|size\|lastModified`（默认 `name`）、`order=asc\|desc`（默认 `asc`）、`page`（默认 `0`）、`size`（默认 `200`，范围 1–500）。返回 `{root, path, entries:[{root, name, path, type, size, lastModified}], page, size, total, hasMore, keyword, scope, sort, order}`；`scope=all` 时不要求 `root`，响应 `root`/`path` 为空串，条目携带所属 `root`；目录优先排序，内部目录 `.download-service` 不可见；`page<0`、`size` 越界或非法枚举参数返回 `400` |
+| `GET` | `/api/admin/files` | 分页浏览/搜索目录。查询参数：`root`、`path`（目录路径，默认空）、`keyword`（文件名关键字，默认空）、`scope=directory\|subtree\|all`（默认 `directory`）、`sort=name\|size\|lastModified`（默认 `name`）、`order=asc\|desc`（默认 `asc`）、`page`（默认 `0`）、`size`（默认 `200`，范围 1–500）。返回 `{root, path, entries:[{root, name, path, type, size, lastModified}], page, size, total, hasMore, keyword, scope, sort, order}`；`scope=all` 时不要求 `root`，响应 `root`/`path` 为空串，条目携带所属 `root`；目录优先排序，内部目录 `.file-hub` 不可见；`page<0`、`size` 越界或非法枚举参数返回 `400` |
 | `POST` | `/api/admin/directories` | 请求体 `{root, path}` 创建目录，成功 `201`，已存在返回 `409`；创建时校验父目录真实路径，防止符号链接逃出共享目录 |
 | `DELETE` | `/api/admin/files?root=&path=` | 删除文件或**空目录**，成功 `204`，非空目录返回 `409`；删除文件时立即清理该路径对应的视频封面元数据与封面文件 |
 | `GET` / `HEAD` | `/api/admin/files/download?root=&path=` | 直接下载共享目录内文件，支持与 `/d/{code}` 相同的 `Range`（单段）、`If-Range`、`HEAD` 语义；`Content-Disposition: attachment`、`Cache-Control: no-store` |
@@ -383,17 +390,17 @@ npm run dev         # 可选：http://localhost:5173，/api 与 /d 代理到 127
 
 视频封面持久化要点：
 
-- 封面目录由 `download.thumbnail.directory` 配置（默认 `./data/thumbnails`）：`covers/<sha256(root + "\0" + 相对路径)>.jpg` 保存封面图片，`metadata.db` 为独立的 SQLite 元数据库（不依赖 `download.store.type`，Redis / SQLite / H2 模式通用）。
+- 封面目录由 `file-hub.thumbnail.directory` 配置（默认 `./data/thumbnails`）：`covers/<sha256(root + "\0" + 相对路径)>.jpg` 保存封面图片，`metadata.db` 为独立的 SQLite 元数据库（不依赖 `file-hub.store.type`，Redis / SQLite / H2 模式通用）。
 - `video_thumbnail` 表按 `(root, rel_path)` 主键记录原视频 `source_size`、`source_mtime`、封面文件名、宽高、状态（`READY` / `FAILED`）与生成时间；请求封面时若源视频大小与修改时间均未变化且封面文件存在，直接读取磁盘封面（请求更小尺寸时仅缩放已存 JPEG），不再抽帧。
 - 视频通过管理接口删除时立即删除对应元数据与封面；动态共享目录修改或删除时清理该共享目录的全部封面元数据；原视频被外部删除、被替换或封面文件缺失时，由启动扫描与后续请求自动清理或重建。
-- 程序启动后由后台守护线程 `video-thumbnail-scanner` 遍历所有共享目录（跳过 `.download-service` 内部目录与符号链接），预生成缺失/过期的视频封面，并清理源文件已不存在的元数据及未被引用的孤立封面文件；可通过 `download.thumbnail.scan-on-startup=false` 关闭启动扫描。
+- 程序启动后由后台守护线程 `video-thumbnail-scanner` 遍历所有共享目录（跳过 `.file-hub` 内部目录与符号链接），预生成缺失/过期的视频封面，并清理源文件已不存在的元数据及未被引用的孤立封面文件；可通过 `file-hub.thumbnail.scan-on-startup=false` 关闭启动扫描。
 - 通过分片上传接口完成视频上传后，单线程后台队列 `video-thumbnail-upload` 会自动抽帧并写入封面文件与元数据，不阻塞 `complete` 响应；覆盖上传视频时会按新文件的大小/修改时间刷新封面，抽帧失败只记录 `FAILED` 元数据与日志，不影响上传成功。
 
 上传实现要点：
 
-- 会话目录位于 `<root>/.download-service/uploads/<uploadId>/`，包含 `meta.properties`（会话元数据）与 `data.part`（按偏移直接写入的临时文件），**不依赖 Redis / SQLite / H2**；完成后 `force(true)` 并在同文件系统原子重命名到目标路径，不会把几百 GB 文件复制两份。
+- 会话目录位于 `<root>/.file-hub/uploads/<uploadId>/`，包含 `meta.properties`（会话元数据）与 `data.part`（按偏移直接写入的临时文件），**不依赖 Redis / SQLite / H2**；完成后 `force(true)` 并在同文件系统原子重命名到目标路径，不会把几百 GB 文件复制两份。
 - 会话操作按 `uploadId` 加锁串行化；支持乱序分片、重复分片幂等、分片长度校验；同一分片缺片时完成返回 `409`；中途失败的分片可以重试。
-- 初始化时检查磁盘可用空间（至少需 `size + 16MB`）；分片数量上限 100000；过期会话由清理任务按 `download.upload.session-ttl` 清理。
+- 初始化时检查磁盘可用空间（至少需 `size + 16MB`）；分片数量上限 100000；过期会话由清理任务按 `file-hub.upload.session-ttl` 清理。
 - 管理页面中若目标已存在导致 `409`，任务卡片会显示「覆盖并重试」，点击后以 `overwrite=true` 重新初始化会话并上传。
 
 示例（PowerShell）：
@@ -423,15 +430,15 @@ Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:22222/api/admin/uploads/$u
 
 ## 单端口反向代理部署
 
-服务器对外只暴露一个端口时，由 Nginx（或其它网关）监听对外端口（如 443），按路径前缀把请求分发给多个后端服务；本服务内部监听 `127.0.0.1:22222`，不直接对外。完整示例见 `deploy/nginx-download-service.conf.example`，核心点：
+服务器对外只暴露一个端口时，由 Nginx（或其它网关）监听对外端口（如 443），按路径前缀把请求分发给多个后端服务；本服务内部监听 `127.0.0.1:22222`，不直接对外。完整示例见 `deploy/nginx-file-hub.conf.example`，核心点：
 
 ```nginx
-location = /download {
-    return 301 /download/;
+location = /file-hub {
+    return 301 /file-hub/;
 }
 
-location /download/ {
-    proxy_pass http://127.0.0.1:22222/;   # 末尾 / 去掉 /download 前缀
+location /file-hub/ {
+    proxy_pass http://127.0.0.1:22222/;   # 末尾 / 去掉 /file-hub 前缀
     proxy_http_version 1.1;
     proxy_set_header Connection "";
     proxy_set_header Host $http_host;
@@ -439,12 +446,12 @@ location /download/ {
     proxy_set_header X-Forwarded-Proto $scheme;
     proxy_set_header X-Forwarded-Host $http_host;
     proxy_set_header X-Forwarded-Port $server_port;
-    proxy_set_header X-Forwarded-Prefix /download;
+    proxy_set_header X-Forwarded-Prefix /file-hub;
 
     proxy_buffering off;               # 大文件流式透传，避免 Nginx 先缓冲落盘
     proxy_request_buffering off;       # 上传分片直接透传，不先完整缓冲请求体
     proxy_max_temp_file_size 0;
-    client_max_body_size 64m;          # 必须大于 download.upload.chunk-size（默认 32MB）
+    client_max_body_size 64m;          # 必须大于 file-hub.upload.chunk-size（默认 32MB）
     gzip off;                          # 禁止二次压缩，避免破坏 Content-Length / Range
     proxy_read_timeout 3600s;          # 超大文件/限速下载按需调大（空闲超时）
     proxy_send_timeout 3600s;
@@ -453,14 +460,14 @@ location /download/ {
 }
 ```
 
-- 外部访问路径：短链 `https://<host>:<port>/download/d/{code}`、登记接口 `https://<host>:<port>/download/api/download-links`、管理页面 `https://<host>:<port>/download/admin/`、管理接口 `https://<host>:<port>/download/api/admin/**`。
-- 管理页面静态资源使用相对路径，`/download/admin` 由应用 302 到相对地址 `admin/`，浏览器解析为 `/download/admin/`；页面内的管理 API 也按相对路径计算为 `/download/api/admin/`，无需额外改写。
-- 注册接口返回的短链：优先用 `download.base-url`（如 `https://files.example.com:8443/download`）；留空时根据 `X-Forwarded-Proto/Host/Port/Prefix` 自动生成，两种方式都可用。
-- 若采用域名分流而不是路径前缀，去掉 `location /download/` 的前缀和 `X-Forwarded-Prefix` 即可。
+- 外部访问路径：短链 `https://<host>:<port>/file-hub/d/{code}`、登记接口 `https://<host>:<port>/file-hub/api/download-links`、管理页面 `https://<host>:<port>/file-hub/admin/`、管理接口 `https://<host>:<port>/file-hub/api/admin/**`。
+- 管理页面静态资源使用相对路径，`/file-hub/admin` 由应用 302 到相对地址 `admin/`，浏览器解析为 `/file-hub/admin/`；页面内的管理 API 也按相对路径计算为 `/file-hub/api/admin/`，无需额外改写。
+- 注册接口返回的短链：优先用 `file-hub.base-url`（如 `https://files.example.com:8443/file-hub`）；留空时根据 `X-Forwarded-Proto/Host/Port/Prefix` 自动生成，两种方式都可用。
+- 若采用域名分流而不是路径前缀，去掉 `location /file-hub/` 的前缀和 `X-Forwarded-Prefix` 即可。
 - **安全前提**：`X-Forwarded-*` 默认应只信任 Nginx。保持 `server.address=127.0.0.1`（同机代理）或用防火墙只放行代理 IP，不要让 22222 直接对外，否则客户端可伪造转发头。
 - 代理层超时与应用层解耦：`server.tomcat.connection-timeout` 只控制请求读取阶段；下载使用同步流式写出，没有 Spring MVC 异步总超时，`proxy_read_timeout / proxy_send_timeout / send_timeout` 都是两次 I/O 之间的空闲超时（持续有数据会不断重置），按允许客户端停顿的最长时间调整即可，不需要覆盖整个下载耗时。
-- 上传同样采用「分片原始请求体 + `proxy_request_buffering off`」，单次请求体大小由 `client_max_body_size` 控制（需略大于 `download.upload.chunk-size`）；若调大分片大小，记得同步调大该值。上传接口是同步写文件，分片大小建议结合网络带宽、内存和超时设置评估，不要盲目调得过大。
-- 如需在网关限速，可在 Nginx `location` 使用 `limit_rate`；也可以继续用应用内置的 `download.stream.*` 限速（两者二选一或叠加均可）。
+- 上传同样采用「分片原始请求体 + `proxy_request_buffering off`」，单次请求体大小由 `client_max_body_size` 控制（需略大于 `file-hub.upload.chunk-size`）；若调大分片大小，记得同步调大该值。上传接口是同步写文件，分片大小建议结合网络带宽、内存和超时设置评估，不要盲目调得过大。
+- 如需在网关限速，可在 Nginx `location` 使用 `limit_rate`；也可以继续用应用内置的 `file-hub.stream.*` 限速（两者二选一或叠加均可）。
 
 ## jpackage 打包
 
@@ -468,9 +475,9 @@ location /download/ {
 
 | 平台 | 脚本 | 默认输出 |
 |---|---|---|
-| Windows | `packaging/package-windows.ps1` | `build/jpackage/dist/download-service/download-service.exe` |
-| Linux | `packaging/package-linux.sh` | `build/jpackage/dist/download-service/bin/download-service` |
-| macOS | `packaging/package-macos.sh` | `build/jpackage/dist/download-service.app` |
+| Windows | `packaging/package-windows.ps1` | `build/jpackage/dist/file-hub/file-hub.exe` |
+| Linux | `packaging/package-linux.sh` | `build/jpackage/dist/file-hub/bin/file-hub` |
+| macOS | `packaging/package-macos.sh` | `build/jpackage/dist/file-hub.app` |
 
 三个平台脚本使用统一的 `--java-home`、`--jar`、`--type`、`--skip-build` 等参数，不依赖环境变量指定 JDK 或 jar。
 
@@ -478,7 +485,7 @@ location /download/ {
 # Windows：直接使用预先构建好的 jar，不现场编译
 .\packaging\package-windows.ps1 `
   --java-home D:\env\java\21 `
-  --jar D:\artifacts\download-service-0.0.1.jar
+  --jar D:\artifacts\file-hub-0.0.1.jar
 
 # 生成 exe 安装包需要安装 WiX Toolset
 .\packaging\package-windows.ps1 --java-home D:\env\java\21 --type exe --skip-build
@@ -488,12 +495,12 @@ location /download/ {
 # Linux：app-image / deb / rpm
 ./packaging/package-linux.sh \
   --java-home /opt/jdk-21 \
-  --jar /opt/artifacts/download-service-0.0.1.jar
+  --jar /opt/artifacts/file-hub-0.0.1.jar
 
 # macOS：app-image / dmg / pkg
 ./packaging/package-macos.sh \
   --java-home /Library/Java/JavaVirtualMachines/jdk-21.jdk/Contents/Home \
-  --jar /opt/artifacts/download-service-0.0.1.jar \
+  --jar /opt/artifacts/file-hub-0.0.1.jar \
   --type dmg
 ```
 
@@ -504,14 +511,14 @@ Windows 默认生成 GUI 启动器，双击不会弹出命令行窗口；调试�
 ```powershell
 .\packaging\windows-service\service-windows.ps1 `
   --action install `
-  --app-dir D:\apps\download-service `
-  --install-dir D:\apps\download-service-service `
-  --env DOWNLOAD_STORE_TYPE=sqlite `
-  --env DOWNLOAD_SQLITE_PATH=D:\data\download.db `
-  --env DOWNLOAD_ROOT_PATH=D:\data\files
+  --app-dir D:\apps\file-hub `
+  --install-dir D:\apps\file-hub-service `
+  --env FILE_HUB_STORE_TYPE=sqlite `
+  --env FILE_HUB_SQLITE_PATH=D:\data\file-hub.db `
+  --env FILE_HUB_ROOT_PATH=D:\data\files
 ```
 
-服务安装/启停/卸载需要管理员 PowerShell；`--action prepare` 只生成配置，`--action status` 查看状态。WinSW 输出日志已关闭（`<log mode="none" />`），应用日志由 `logback-spring.xml` 写入 `<app-dir>\logs\download-service.log`。详细步骤见 `packaging/windows-service/README.md`，WinSW 命令与 XML 配置说明见 `packaging/windows-service/WinSW-guide.md`。
+服务安装/启停/卸载需要管理员 PowerShell；`--action prepare` 只生成配置，`--action status` 查看状态。WinSW 输出日志已关闭（`<log mode="none" />`），应用日志由 `logback-spring.xml` 写入 `<app-dir>\logs\file-hub.log`。详细步骤见 `packaging/windows-service/README.md`，WinSW 命令与 XML 配置说明见 `packaging/windows-service/WinSW-guide.md`。
 
 ## 测试
 
@@ -525,20 +532,20 @@ mvn test
 Redis 测试默认跳过，需要可连接的 Redis（默认用 `127.0.0.1:6380` 的 DB 15，测试 key 带随机前缀）：
 
 ```powershell
-docker run -d --rm --name download-test-redis -p 127.0.0.1:16379:6379 redis:latest
-mvn test -Ddownload.test.redis=true -Ddownload.test.redis.port=16379
-docker stop download-test-redis
+docker run -d --rm --name file-hub-test-redis -p 127.0.0.1:16379:6379 redis:latest
+mvn test -Dfile-hub.test.redis=true -Dfile-hub.test.redis.port=16379
+docker stop file-hub-test-redis
 ```
 
-如 Redis 启用了密码认证，追加 `-Ddownload.test.redis.password=<密码>`；本机服务使用默认端口时可执行：
+如 Redis 启用了密码认证，追加 `-Dfile-hub.test.redis.password=<密码>`；本机服务使用默认端口时可执行：
 
 ```powershell
-mvn test -Ddownload.test.redis=true -Ddownload.test.redis.port=6379 -Ddownload.test.redis.password=kingshine12345
+mvn test -Dfile-hub.test.redis=true -Dfile-hub.test.redis.port=6379 -Dfile-hub.test.redis.password=kingshine12345
 ```
 
 > 服务连接带密码的 Redis 时，通过环境变量 `SPRING_DATA_REDIS_PASSWORD` 传入密码（Spring Boot 标准配置），可选 `SPRING_DATA_REDIS_DATABASE` 指定数据库编号。
 
-测试覆盖：三种存储下的注册/下载、HEAD、Range（首段/中段/末尾/开放区间/后缀/越界 416/非法 Range/多段/If-Range）、多共享目录、共享目录缺失策略（全局策略、单目录覆盖、非法策略与副作用顺序）、鉴权与路径越界校验、TTL 默认值/上限/过期 404、文件变化 410、过期记录物理清理、`ForwardedUrlApiTest` 验证单端口代理场景下按 `X-Forwarded-*` 生成外部短链、`SyncDownloadApiTest` 验证慢速下载超过异步超时配置时不会被截断、`AdminFileUploadApiTest` 验证目录浏览/创建/删除/越界拦截、管理下载 Range、分片断点上传（乱序、重复幂等、缺片 409、短分片 400）、覆盖写入冲突 409 与 `overwrite=true` 覆盖、取消会话、视频上传完成后自动抽帧并持久化封面；`AdminFileBrowseSearchTest` 验证分页、三种搜索范围、大小写不敏感、目录匹配、跨共享目录结果、排序升降序、隐藏目录排除和非法参数 400；`AdminMediaApiTest` 验证安卓客户端依赖的 `/api/admin/files/content`（inline、HEAD、Range、ETag 缓存响应）与 `/api/admin/files/thumbnail`（图片 JPEG 缩略图、视频 H.264 抽帧封面持久化与复用、删除视频同步清理封面与元数据、参数校验、不支持的格式回退、损坏视频返回 400 并持久化失败状态）；`VideoThumbnailScanTest` 验证启动后台线程扫描多个共享目录预生成封面、记录失败视频、清理失效元数据与孤立封面文件；`DynamicRootStartupTest` 验证动态配置加载、缺失策略/损坏配置与启动行为，`DynamicRootDisabledTest` 验证关闭开关后的只读限制，`DynamicRootApiTest` 验证动态目录完整生命周期（静态只读、增删改落盘、旧链接与上传清理、业务文件保留、参数/冲突/失败回滚），以及三种存储下按目录删除映射（默认共 73 个测试，其中 11 个 Redis 测试跳过、62 个通过；启用 Redis 后全部执行）。
+测试覆盖：三种存储下的注册/下载、HEAD、Range（首段/中段/末尾/开放区间/后缀/越界 416/非法 Range/多段/If-Range）、多共享目录、共享目录缺失策略（全局策略、单目录覆盖、非法策略与副作用顺序）、鉴权与路径越界校验、TTL 默认值/上限/过期 404、文件变化 410、过期记录物理清理、`ForwardedUrlApiTest` 验证单端口代理场景下按 `X-Forwarded-*` 生成外部短链、`SyncFileHubApiTest` 验证慢速下载超过异步超时配置时不会被截断、`AdminFileUploadApiTest` 验证目录浏览/创建/删除/越界拦截、管理下载 Range、分片断点上传（乱序、重复幂等、缺片 409、短分片 400）、覆盖写入冲突 409 与 `overwrite=true` 覆盖、取消会话、视频上传完成后自动抽帧并持久化封面；`AdminFileBrowseSearchTest` 验证分页、三种搜索范围、大小写不敏感、目录匹配、跨共享目录结果、排序升降序、隐藏目录排除和非法参数 400；`AdminMediaApiTest` 验证安卓客户端依赖的 `/api/admin/files/content`（inline、HEAD、Range、ETag 缓存响应）与 `/api/admin/files/thumbnail`（图片 JPEG 缩略图、视频 H.264 抽帧封面持久化与复用、删除视频同步清理封面与元数据、参数校验、不支持的格式回退、损坏视频返回 400 并持久化失败状态）；`VideoThumbnailScanTest` 验证启动后台线程扫描多个共享目录预生成封面、记录失败视频、清理失效元数据与孤立封面文件；`DynamicRootStartupTest` 验证动态配置加载、缺失策略/损坏配置与启动行为，`DynamicRootDisabledTest` 验证关闭开关后的只读限制，`DynamicRootApiTest` 验证动态目录完整生命周期（静态只读、增删改落盘、旧链接与上传清理、业务文件保留、参数/冲突/失败回滚），以及三种存储下按目录删除映射（默认共 73 个测试，其中 11 个 Redis 测试跳过、62 个通过；启用 Redis 后全部执行）。
 
 前端管理页构建校验（Vue 3 + Vite）：
 
@@ -556,7 +563,7 @@ npm run build
 
 ### 已实现功能
 
-- 服务器连接配置：填写基础地址（支持单端口反向代理路径前缀，例如 `http://192.168.1.10:22222/download`），支持测试连接与保存；允许内网 HTTP 明文访问
+- 服务器连接配置：填写基础地址（支持单端口反向代理路径前缀，例如 `http://192.168.1.10:22222/file-hub`），支持测试连接与保存；允许内网 HTTP 明文访问
 - 共享目录：切换静态/动态共享目录、面包屑导航、下拉刷新
 - 文件浏览：分页加载、虚拟滚动（`LazyColumn` 列表 / `LazyVerticalGrid` 卡片）、列表与卡片视图切换（按钮位于排序/升序工具区，切换时保留首个可见条目位置，选择持久化到本地设置，默认列表视图）、搜索（当前目录/当前目录及子目录/全部共享目录）、排序（名称/大小/修改时间，升降序）；卡片视图自适应列宽约 132dp（手机约 2–3 列，平板/横屏更多列），目录使用文件夹渐变卡片，图片/视频显示缩略图或封面（视频叠加播放角标），名称最多两行，右上角常驻更多操作菜单；列表项与卡片均加载缩略图/封面（视频封面走 `/api/admin/files/thumbnail`，加载中或无法抽帧时显示占位图标）
 - 文件操作：新建文件夹、删除文件/空目录（需确认）、下载到系统下载目录
@@ -573,6 +580,6 @@ npm run build
 
 Android 客户端所需 JDK 17 / Android SDK 35 / Gradle Wrapper 环境要求、命令行构建与测试命令、APK 输出路径及真机安装步骤见上文 [构建与运行](#构建与运行) 中的“Android 客户端”小节。
 
-- 调试 APK 输出：`android-client/app/build/outputs/apk/debug/download-client-v1.6.0-debug.apk`（版本号由 `app/build.gradle.kts` 的 `appVersionName` 控制，文件名自动带版本；debug 签名仅用于测试，正式发布需自行配置 release 签名）。
+- 调试 APK 输出：`android-client/app/build/outputs/apk/debug/file-hub-client-v1.7.0-debug.apk`（版本号由 `app/build.gradle.kts` 的 `appVersionName` 控制，文件名自动带版本；debug 签名仅用于测试，正式发布需自行配置 release 签名）。
 - 运行单元测试与静态检查：`cd android-client` 后执行 `.\gradlew.bat :app:testDebugUnitTest :app:lintDebug`（Linux/macOS 使用 `./gradlew`）。
 - 当前验证环境无 Android 模拟器/真机，已完成 Gradle 构建、单元测试、Android Lint 以及后端接口契约联调；安装到真机后可直接在首次启动页填写服务地址使用。正式环境建议在服务端前加 HTTPS 反向代理，客户端默认允许 HTTP 仅用于内网联调。

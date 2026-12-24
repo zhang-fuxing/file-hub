@@ -1,6 +1,6 @@
-﻿<#
+<#
 .SYNOPSIS
-    使用项目内置的 WinSW 将 download-service 注册为 Windows 服务。
+    使用项目内置的 WinSW 将 file-hub 注册为 Windows 服务。
 
 .DESCRIPTION
     必须在 Windows x64 上运行；WinSW 已随项目放在 packaging/windows-service/WinSW.exe，
@@ -8,8 +8,8 @@
 
     常用流程:
       1. .\packaging\package-windows.ps1 --type app-image ... 生成 app-image
-      2. 将 app-image 目录复制到部署目录，例如 D:\apps\download-service
-      3. 以管理员身份运行本脚本 --action install --app-dir D:\apps\download-service ...
+      2. 将 app-image 目录复制到部署目录，例如 D:\apps\file-hub
+      3. 以管理员身份运行本脚本 --action install --app-dir D:\apps\file-hub ...
 
     动作:
       install     生成 WinSW 配置并注册服务，默认随后启动服务
@@ -21,15 +21,15 @@
       status      查看服务状态
 
 .EXAMPLE
-    .\packaging\windows-service\service-windows.ps1 --action prepare --app-dir D:\apps\download-service
+    .\packaging\windows-service\service-windows.ps1 --action prepare --app-dir D:\apps\file-hub
 
 .EXAMPLE
     .\packaging\windows-service\service-windows.ps1 `
       --action install `
-      --app-dir D:\apps\download-service `
-      --env DOWNLOAD_STORE_TYPE=sqlite `
-      --env DOWNLOAD_SQLITE_PATH=D:\data\download.db `
-      --env DOWNLOAD_ROOT_PATH=D:\data\files
+      --app-dir D:\apps\file-hub `
+      --env FILE_HUB_STORE_TYPE=sqlite `
+      --env FILE_HUB_SQLITE_PATH=D:\data\file-hub.db `
+      --env FILE_HUB_ROOT_PATH=D:\data\files
 #>
 
 $ErrorActionPreference = 'Stop'
@@ -39,9 +39,9 @@ $ProjectDir = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
 $Action = ''
 $AppDirArg = ''
 $InstallDirArg = ''
-$ServiceName = 'download-service'
-$DisplayName = 'Download Service'
-$Description = 'File download service'
+$ServiceName = 'file-hub'
+$DisplayName = 'FileHub'
+$Description = 'FileHub file management service'
 $WinSwArg = ''
 $EnvEntries = @()
 $NoStart = $false
@@ -63,11 +63,11 @@ function Show-Usage {
 选项:
   --action <动作>        必填，见上方动作列表
   --app-dir <dir>        app-image 目录，需包含 jpackage 生成的启动器 .exe 与 app\ 目录
-                         默认: <项目目录>\build\jpackage\dist\download-service
+                         默认: <项目目录>\build\jpackage\dist\file-hub
   --install-dir <dir>    WinSW.exe 与 XML 配置的存放目录，默认与 --app-dir 相同
-  --service-name <name>  Windows 服务 ID，默认 download-service
-  --display-name <name>  服务显示名称，默认 Download Service
-  --description <text>   服务描述，默认 File download service
+  --service-name <name>  Windows 服务 ID，默认 file-hub
+  --display-name <name>  服务显示名称，默认 FileHub
+  --description <text>   服务描述，默认 FileHub file management service
   --winsw <path>         可选，覆盖默认的 packaging\windows-service\WinSW.exe
   --env <KEY=VALUE>      可重复，为服务设置环境变量（如数据库、共享目录、端口配置）
   --no-start             仅 install 有效：注册后不立即启动服务
@@ -75,11 +75,11 @@ function Show-Usage {
 
 说明:
   - 服务使用 app-image 根目录的 jpackage 启动器 exe（已内置 Java 运行时）。
-  - 应用日志由 logback-spring.xml 写入 <app-dir>\logs\download-service.log；
+  - 应用日志由 logback-spring.xml 写入 <app-dir>\logs\file-hub.log；
     WinSW 输出日志已关闭（XML 中 <log mode="none" />），不再生成 .out.log / .err.log。
   - 服务工作目录设置为 --app-dir，因此配置中的 ./data、./logs 等相对路径会落在该目录下；
-    生产部署建议用绝对路径，例如 --env DOWNLOAD_ROOT_PATH=D:\data\files；
-    应用日志可用 --env DOWNLOAD_LOG_PATH=D:\data\logs 指定到独立目录。
+    生产部署建议用绝对路径，例如 --env FILE_HUB_ROOT_PATH=D:\data\files；
+    应用日志可用 --env FILE_HUB_LOG_PATH=D:\data\logs 指定到独立目录。
   - 配置写入 <install-dir>\<service-name>-service.xml，可手工调整后重启服务。
   - WinSW 命令行与 XML 配置详见 packaging\windows-service\WinSW-guide.md。
 '@ | Write-Host
@@ -401,7 +401,7 @@ if ([string]::IsNullOrWhiteSpace($Description)) {
 
 $currentDir = (Get-Location).ProviderPath
 if ([string]::IsNullOrWhiteSpace($AppDirArg)) {
-    $AppDir = Join-Path $ProjectDir 'build\jpackage\dist\download-service'
+    $AppDir = Join-Path $ProjectDir 'build\jpackage\dist\file-hub'
 }
 else {
     $AppDir = Resolve-NormalizedPath -Path $AppDirArg -BaseDir $currentDir
@@ -426,8 +426,8 @@ switch ($Action) {
     'prepare' {
         $envMap = Parse-ServiceEnv
         Prepare-ServiceFiles -EnvMap $envMap
-        $appLogDir = if ($envMap.Contains('DOWNLOAD_LOG_PATH') -and -not [string]::IsNullOrWhiteSpace([string]$envMap['DOWNLOAD_LOG_PATH'])) {
-            [string]$envMap['DOWNLOAD_LOG_PATH']
+        $appLogDir = if ($envMap.Contains('FILE_HUB_LOG_PATH') -and -not [string]::IsNullOrWhiteSpace([string]$envMap['FILE_HUB_LOG_PATH'])) {
+            [string]$envMap['FILE_HUB_LOG_PATH']
         }
         else {
             Join-Path $script:AppDir 'logs'
@@ -458,8 +458,8 @@ switch ($Action) {
         }
         Write-Host "服务已注册: $ServiceName"
         Write-Host "  配置文件: $($script:WrapperXmlPath)"
-        $appLogDir = if ($envMap.Contains('DOWNLOAD_LOG_PATH') -and -not [string]::IsNullOrWhiteSpace([string]$envMap['DOWNLOAD_LOG_PATH'])) {
-            [string]$envMap['DOWNLOAD_LOG_PATH']
+        $appLogDir = if ($envMap.Contains('FILE_HUB_LOG_PATH') -and -not [string]::IsNullOrWhiteSpace([string]$envMap['FILE_HUB_LOG_PATH'])) {
+            [string]$envMap['FILE_HUB_LOG_PATH']
         }
         else {
             Join-Path $script:AppDir 'logs'

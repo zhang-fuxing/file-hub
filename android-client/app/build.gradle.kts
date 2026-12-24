@@ -4,15 +4,15 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
-val appVersionName = "1.6.0"
-val appVersionCode = 8
+val appVersionName = "1.7.0"
+val appVersionCode = 9
 
 android {
-    namespace = "cn.com.kingshine.downloadclient"
+    namespace = "cn.com.kingshine.filehub.client"
     compileSdk = 35
 
     defaultConfig {
-        applicationId = "cn.com.kingshine.downloadclient"
+        applicationId = "cn.com.kingshine.filehub.client"
         minSdk = 29
         targetSdk = 35
         versionCode = appVersionCode
@@ -54,7 +54,7 @@ androidComponents {
         val buildType = variant.buildType ?: "debug"
         variant.outputs.forEach { output ->
             val variantOutput = output as? com.android.build.api.variant.impl.VariantOutputImpl
-            variantOutput?.outputFileName?.set("download-client-v$appVersionName-$buildType.apk")
+            variantOutput?.outputFileName?.set("file-hub-client-v$appVersionName-$buildType.apk")
         }
     }
 }

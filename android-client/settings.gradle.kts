@@ -19,5 +19,5 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "download-client"
+rootProject.name = "file-hub-client"
 include(":app")
