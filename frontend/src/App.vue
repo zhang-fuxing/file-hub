@@ -2,6 +2,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 import { adminApi } from './api.js'
 import AppIcon from './components/AppIcon.vue'
+import FileThumbnail from './components/FileThumbnail.vue'
 import {
   uploadState,
   initializeUploads,
@@ -1025,7 +1026,17 @@ onBeforeUnmount(() => {
                   @keyup.enter="openEntry(row.entry)"
                 >
                   <div class="cell-icon" :class="row.entry.type">
-                    <AppIcon :name="row.entry.type === 'directory' ? 'folder' : 'file'" :size="22" />
+                    <AppIcon
+                      v-if="row.entry.type === 'directory'"
+                      name="folder"
+                      :size="22"
+                    />
+                    <FileThumbnail
+                      v-else
+                      :entry="row.entry"
+                      :root="entryRoot(row.entry)"
+                      :size="160"
+                    />
                   </div>
                   <div class="cell-name">
                     <div class="name-text" :title="row.entry.name">{{ row.entry.name }}</div>

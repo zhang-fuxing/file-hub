@@ -82,6 +82,14 @@ export const adminApi = {
     return `${API_ROOT}files/download?${query({ root, path })}`
   },
 
+  thumbnailUrl(root, path, size = 160, version = '') {
+    const params = { root, path, size }
+    if (version) {
+      params.v = version
+    }
+    return `${API_ROOT}files/thumbnail?${query(params)}`
+  },
+
   initUpload(payload) {
     return request('uploads', {
       method: 'POST',
