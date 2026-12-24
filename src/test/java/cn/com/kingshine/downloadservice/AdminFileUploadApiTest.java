@@ -1,5 +1,9 @@
 package cn.com.kingshine.downloadservice;
 
+import org.jcodec.api.awt.AWTSequenceEncoder;
+import org.jcodec.common.io.NIOUtils;
+import org.jcodec.common.io.SeekableByteChannel;
+import org.jcodec.common.model.Rational;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -7,6 +11,11 @@ import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 
+import javax.imageio.ImageIO;
+import java.awt.Color;
+import java.awt.Graphics2D;
+import java.awt.image.BufferedImage;
+import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.net.URI;
 import java.net.URLEncoder;
@@ -16,9 +25,15 @@ import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.security.MessageDigest;
+import java.sql.Connection;
+import java.sql.DriverManager;
+import java.sql.PreparedStatement;
+import java.sql.ResultSet;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -42,6 +57,9 @@ class AdminFileUploadApiTest {
             .build();
     private static final Path WORK = createWorkDirectory();
     private static final Path ROOT = WORK.resolve("root");
+    private static final Path THUMBNAILS = WORK.resolve("thumbnails");
+    private static final Path COVERS = THUMBNAILS.resolve("covers");
+    private static final Path METADATA_DB = THUMBNAILS.resolve("metadata.db");
 
     @LocalServerPort
     int port;
@@ -58,6 +76,8 @@ class AdminFileUploadApiTest {
         registry.add("download.store.h2.path", () -> WORK.resolve("db/download").toString());
         registry.add("download.roots[0].name", () -> "rootA");
         registry.add("download.roots[0].path", ROOT::toString);
+        registry.add("download.thumbnail.directory", THUMBNAILS::toString);
+        registry.add("download.thumbnail.scan-on-startup", () -> "false");
     }
 
     @Test
@@ -207,6 +227,77 @@ class AdminFileUploadApiTest {
         String cancelId = extract(uploadIdPattern(), cancelInit.body());
         assertThat(delete(API_BASE + "/uploads/" + cancelId).statusCode()).isEqualTo(204);
         assertThat(send("GET", API_BASE + "/uploads/" + cancelId, null, null).statusCode()).isEqualTo(404);
+    }
+
+    @Test
+    void uploadingVideoAutomaticallyGeneratesCover() throws Exception {
+        Path sourceVideo = WORK.resolve("upload-source.mp4");
+        createTestVideo(sourceVideo);
+        byte[] videoBytes = Files.readAllBytes(sourceVideo);
+        String targetDir = "video-uploads/" + System.nanoTime();
+        String initBody = "{\"root\":\"rootA\",\"targetPath\":\"" + targetDir
+                + "\",\"fileName\":\"uploaded.mp4\",\"size\":" + videoBytes.length + "}";
+        HttpResponse<String> init = postJson(API_BASE + "/uploads", initBody);
+        assertThat(init.statusCode()).isEqualTo(201);
+        String uploadId = extract(uploadIdPattern(), init.body());
+        assertThat(putPart(uploadId, 0, videoBytes).statusCode()).isEqualTo(200);
+        HttpResponse<String> complete = postJson(API_BASE + "/uploads/" + uploadId + "/complete", "{}");
+        assertThat(complete.statusCode()).isEqualTo(200);
+        assertThat(text(complete.body(), "path")).isEqualTo(targetDir + "/uploaded.mp4");
+
+        Path coverFile = COVERS.resolve(coverFileName("rootA", targetDir + "/uploaded.mp4"));
+        long deadline = System.currentTimeMillis() + 10_000;
+        while (System.currentTimeMillis() < deadline && !Files.isRegularFile(coverFile)) {
+            Thread.sleep(100);
+        }
+        assertThat(coverFile).exists();
+        BufferedImage cover = ImageIO.read(new ByteArrayInputStream(Files.readAllBytes(coverFile)));
+        assertThat(cover).isNotNull();
+        assertThat(cover.getWidth()).isEqualTo(160);
+        assertThat(cover.getHeight()).isEqualTo(90);
+
+        try (Connection connection = DriverManager.getConnection(
+                "jdbc:sqlite:" + METADATA_DB.toString().replace('\\', '/'));
+             PreparedStatement statement = connection.prepareStatement("""
+                     SELECT status, thumbnail_file, width, height
+                     FROM video_thumbnail WHERE root = ? AND rel_path = ?
+                     """)) {
+            statement.setString(1, "rootA");
+            statement.setString(2, targetDir + "/uploaded.mp4");
+            try (ResultSet rs = statement.executeQuery()) {
+                assertThat(rs.next()).isTrue();
+                assertThat(rs.getString("status")).isEqualTo("READY");
+                assertThat(rs.getString("thumbnail_file")).isEqualTo(coverFile.getFileName().toString());
+                assertThat(rs.getInt("width")).isEqualTo(160);
+                assertThat(rs.getInt("height")).isEqualTo(90);
+            }
+        }
+    }
+
+    private static void createTestVideo(Path file) throws IOException {
+        BufferedImage frame = new BufferedImage(160, 90, BufferedImage.TYPE_INT_RGB);
+        Graphics2D graphics = frame.createGraphics();
+        try {
+            graphics.setColor(Color.MAGENTA);
+            graphics.fillRect(0, 0, 160, 90);
+        } finally {
+            graphics.dispose();
+        }
+        try (SeekableByteChannel channel = NIOUtils.writableChannel(file.toFile())) {
+            AWTSequenceEncoder encoder = new AWTSequenceEncoder(channel, Rational.R(2, 1));
+            for (int i = 0; i < 4; i++) {
+                encoder.encodeImage(frame);
+            }
+            encoder.finish();
+        } catch (Exception e) {
+            throw new IOException("无法生成测试视频", e);
+        }
+    }
+
+    private static String coverFileName(String root, String relPath) throws Exception {
+        MessageDigest digest = MessageDigest.getInstance("SHA-256");
+        byte[] hash = digest.digest((root + "\u0000" + relPath).getBytes(StandardCharsets.UTF_8));
+        return HexFormat.of().formatHex(hash) + ".jpg";
     }
 
     private static Pattern uploadIdPattern() {

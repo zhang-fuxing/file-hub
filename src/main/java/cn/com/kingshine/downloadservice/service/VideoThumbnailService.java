@@ -43,7 +43,11 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.HashSet;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.Semaphore;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.ReentrantReadWriteLock;
 import java.util.stream.Collectors;
 
@@ -75,6 +79,11 @@ public class VideoThumbnailService {
     private final Object[] keyLocks = new Object[KEY_LOCK_STRIPES];
     private final ReentrantReadWriteLock cleanupLock = new ReentrantReadWriteLock();
     private final Semaphore extractionSemaphore = new Semaphore(VIDEO_THUMBNAIL_CONCURRENCY, true);
+    private final ExecutorService uploadExecutor = Executors.newSingleThreadExecutor(runnable -> {
+        Thread thread = new Thread(runnable, "video-thumbnail-upload");
+        thread.setDaemon(true);
+        return thread;
+    });
 
     private volatile VideoThumbnailMetadataStore metadataStore;
 
@@ -145,6 +154,54 @@ public class VideoThumbnailService {
             }
         } finally {
             cleanupLock.readLock().unlock();
+        }
+    }
+
+    /**
+     * 视频上传完成后在后台队列中自动抽帧并持久化封面，不阻塞上传完成响应。
+     * 非视频文件直接忽略；抽帧失败只记录日志与 FAILED 元数据，不影响上传结果。
+     */
+    public void generateForUpload(String root, String relativePath, Path videoPath) {
+        if (!isEnabled() || root == null || relativePath == null || videoPath == null) {
+            return;
+        }
+        if (!isVideoFileName(videoPath.getFileName().toString())) {
+            return;
+        }
+        try {
+            uploadExecutor.execute(() -> generateForUploadTask(root, relativePath, videoPath));
+        } catch (RejectedExecutionException e) {
+            log.debug("视频封面生成队列已关闭，跳过上传后抽帧: root={}, path={}", root, relativePath);
+        }
+    }
+
+    private void generateForUploadTask(String root, String relativePath, Path videoPath) {
+        long start = System.currentTimeMillis();
+        try {
+            BasicFileAttributes attrs = Files.readAttributes(videoPath, BasicFileAttributes.class);
+            VideoThumbnailMetadataStore store = storeOrInitialize();
+            EnsureResult result;
+            cleanupLock.readLock().lock();
+            try {
+                synchronized (lockFor(root, relativePath)) {
+                    result = ensureMetadataLocked(store, root, relativePath, videoPath,
+                            attrs.size(), attrs.lastModifiedTime().toMillis());
+                }
+            } finally {
+                cleanupLock.readLock().unlock();
+            }
+            long duration = System.currentTimeMillis() - start;
+            if (result.metadata().ready()) {
+                log.info("上传视频封面生成成功: root={}, path={}, size={}x{}, 耗时={}ms",
+                        root, relativePath, result.metadata().width(), result.metadata().height(), duration);
+            } else {
+                log.warn("上传视频无法抽帧，已记录失败元数据: root={}, path={}, 耗时={}ms",
+                        root, relativePath, duration);
+            }
+        } catch (NoSuchFileException e) {
+            log.debug("上传视频已不存在，跳过封面生成: root={}, path={}", root, relativePath);
+        } catch (Throwable e) {
+            log.warn("上传视频封面生成失败: root={}, path={}, reason={}", root, relativePath, e.getMessage());
         }
     }
 
@@ -297,6 +354,12 @@ public class VideoThumbnailService {
 
     @PreDestroy
     public void close() {
+        uploadExecutor.shutdownNow();
+        try {
+            uploadExecutor.awaitTermination(2, TimeUnit.SECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
         synchronized (initLock) {
             if (metadataStore != null) {
                 metadataStore.close();

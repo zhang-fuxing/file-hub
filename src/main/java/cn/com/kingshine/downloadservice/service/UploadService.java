@@ -59,12 +59,15 @@ public class UploadService {
     private final DownloadProperties properties;
     private final RootPathRegistry rootPathRegistry;
     private final Clock clock;
+    private final VideoThumbnailService videoThumbnailService;
     private final ConcurrentHashMap<String, ReentrantLock> locks = new ConcurrentHashMap<>();
 
-    public UploadService(DownloadProperties properties, RootPathRegistry rootPathRegistry, Clock clock) {
+    public UploadService(DownloadProperties properties, RootPathRegistry rootPathRegistry, Clock clock,
+                         VideoThumbnailService videoThumbnailService) {
         this.properties = properties;
         this.rootPathRegistry = rootPathRegistry;
         this.clock = clock;
+        this.videoThumbnailService = videoThumbnailService;
     }
 
     public UploadSessionInfo init(String root, String targetPath, String fileName, Long size, Boolean overwrite) {
@@ -252,7 +255,10 @@ public class UploadService {
             deleteQuietly(location.sessionDir());
             locks.remove(uploadId, lock);
             Instant lastModified = Files.getLastModifiedTime(target).toInstant();
-            return new UploadedFileInfo(state.root, rootPathRegistry.relativePath(rootPath, target),
+            String relativePath = rootPathRegistry.relativePath(rootPath, target);
+            // 视频完成上传后由后台队列自动抽帧并持久化封面，不阻塞 complete 响应
+            videoThumbnailService.generateForUpload(state.root, relativePath, target);
+            return new UploadedFileInfo(state.root, relativePath,
                     state.fileName, state.totalSize, lastModified);
         } catch (IOException e) {
             throw new IllegalStateException("读取上传文件信息失败: " + e.getMessage(), e);
