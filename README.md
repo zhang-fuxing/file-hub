@@ -67,7 +67,7 @@ curl -X POST http://127.0.0.1:22222/api/download-links \
 ### 4. 体验安卓客户端
 
 1. 准备一台 Android 10（API 29）及以上的手机，与后端服务处于同一局域网；
-2. 安装 APK：如果已有构建产物，可直接安装共享目录中的 `data/files/download-client-v1.4.0-debug.apk`（该文件属于构建产物，不纳入 Git；其他机器从源码构建的方法见下文）；
+2. 安装 APK：如果已有构建产物，可直接安装共享目录中的 `data/files/download-client-v1.5.0-debug.apk`（该文件属于构建产物，不纳入 Git；其他机器从源码构建的方法见下文）；
 3. 首次启动填写服务器地址：直连后端填 `http://<电脑局域网IP>:22222`；如果经过单端口路径前缀代理填 `http://<域名或IP>:<端口>/download`；
 4. 点击“测试连接”，通过后保存即可浏览共享目录、上传/下载文件、查看图片和播放视频。
 
@@ -147,9 +147,9 @@ export ANDROID_HOME=/path/to/android-sdk
 ./gradlew :app:testDebugUnitTest :app:assembleDebug :app:lintDebug
 ```
 
-- 调试 APK 输出：`android-client/app/build/outputs/apk/debug/download-client-v1.4.0-debug.apk`；
+- 调试 APK 输出：`android-client/app/build/outputs/apk/debug/download-client-v1.5.0-debug.apk`；
 - 版本号在 `android-client/app/build.gradle.kts` 的 `appVersionName` / `appVersionCode` 中修改，APK 文件名自动带版本号；
-- 真机安装：开启 USB 调试后执行 `adb install -r android-client\app\build\outputs\apk\debug\download-client-v1.4.0-debug.apk`；
+- 真机安装：开启 USB 调试后执行 `adb install -r android-client\app\build\outputs\apk\debug\download-client-v1.5.0-debug.apk`；
 - 如需通过共享目录分发 APK：把 APK 复制到 `data/files/`（例如 `Copy-Item ... D:\workspace\kingshine\download-service\data\files\`），`data/` 不纳入 Git；
 - 仅配置了 debug 签名，适合内网/自用体验；正式发布请在 Android Studio 中生成签名 APK 或自行配置 release 签名；
 - 客户端图片/视频播放依赖后端 `/api/admin/files/content`（inline + Range）和 `/api/admin/files/thumbnail` 接口，当前仓库后端代码已包含。
@@ -368,7 +368,7 @@ npm run dev         # 可选：http://localhost:5173，/api 与 /d 代理到 127
 | `DELETE` | `/api/admin/files?root=&path=` | 删除文件或**空目录**，成功 `204`，非空目录返回 `409` |
 | `GET` / `HEAD` | `/api/admin/files/download?root=&path=` | 直接下载共享目录内文件，支持与 `/d/{code}` 相同的 `Range`（单段）、`If-Range`、`HEAD` 语义；`Content-Disposition: attachment`、`Cache-Control: no-store` |
 | `GET` / `HEAD` | `/api/admin/files/content?root=&path=` | 媒体内联访问接口（供安卓客户端图片查看器、视频播放器使用）：`Content-Disposition: inline`、`Cache-Control: private, no-cache`、`ETag`、`Last-Modified`，同样支持 `Range`（单段）、`If-Range`、`HEAD` |
-| `GET` | `/api/admin/files/thumbnail?root=&path=&size=320` | 服务端生成图片缩略图（JPEG，`size` 范围 64–1024，按比例缩放）；内存 LRU 缓存最多 256 项，响应 `Cache-Control: private, max-age=600`；不支持的图片格式回退原图（不超过 50MB） |
+| `GET` | `/api/admin/files/thumbnail?root=&path=&size=320` | 服务端生成图片缩略图或视频封面（JPEG，`size` 范围 64–1024，按比例缩放）；视频通过纯 Java JCodec 抽取约 1 秒处帧（失败时回退首帧），支持 H.264 编码的 MP4/MOV/MKV 等常见容器，并发限制 2 个；内存 LRU 缓存最多 256 项，响应 `Cache-Control: private, max-age=600`；不支持的图片格式回退原图（不超过 50MB），无法抽帧的视频返回 400（客户端显示占位图标） |
 | `POST` | `/api/admin/uploads` | 初始化上传：`{root, targetPath, fileName, size, overwrite?}`；`targetPath` 不存在时自动创建，`overwrite` 默认 `false`；目标已存在且不覆盖返回 `409`，超出 `max-file-size` 返回 `413` |
 | `GET` | `/api/admin/uploads/{uploadId}` | 查询上传会话与已上传分片；不存在/已过期/已完成返回 `404` |
 | `PUT` | `/api/admin/uploads/{uploadId}/parts/{partNumber}` | 上传分片，`partNumber` 从 0 开始，`Content-Type: application/octet-stream`，请求体为分片原始字节；长度必须与该分片预期长度一致，重复上传同一分片幂等成功 |
@@ -524,7 +524,7 @@ mvn test -Ddownload.test.redis=true -Ddownload.test.redis.port=6379 -Ddownload.t
 
 > 服务连接带密码的 Redis 时，通过环境变量 `SPRING_DATA_REDIS_PASSWORD` 传入密码（Spring Boot 标准配置），可选 `SPRING_DATA_REDIS_DATABASE` 指定数据库编号。
 
-测试覆盖：三种存储下的注册/下载、HEAD、Range（首段/中段/末尾/开放区间/后缀/越界 416/非法 Range/多段/If-Range）、多共享目录、共享目录缺失策略（全局策略、单目录覆盖、非法策略与副作用顺序）、鉴权与路径越界校验、TTL 默认值/上限/过期 404、文件变化 410、过期记录物理清理、`ForwardedUrlApiTest` 验证单端口代理场景下按 `X-Forwarded-*` 生成外部短链、`SyncDownloadApiTest` 验证慢速下载超过异步超时配置时不会被截断、`AdminFileUploadApiTest` 验证目录浏览/创建/删除/越界拦截、管理下载 Range、分片断点上传（乱序、重复幂等、缺片 409、短分片 400）、覆盖写入冲突 409 与 `overwrite=true` 覆盖、取消会话，`AdminFileBrowseSearchTest` 验证分页、三种搜索范围、大小写不敏感、目录匹配、跨共享目录结果、排序升降序、隐藏目录排除和非法参数 400；`AdminMediaApiTest` 验证安卓客户端依赖的 `/api/admin/files/content`（inline、HEAD、Range、ETag 缓存响应）与 `/api/admin/files/thumbnail`（JPEG 缩略图、参数校验、不支持的格式回退）；`DynamicRootStartupTest` 验证动态配置加载、缺失策略/损坏配置与启动行为，`DynamicRootDisabledTest` 验证关闭开关后的只读限制，`DynamicRootApiTest` 验证动态目录完整生命周期（静态只读、增删改落盘、旧链接与上传清理、业务文件保留、参数/冲突/失败回滚），以及三种存储下按目录删除映射（默认共 68 个测试，其中 11 个 Redis 测试跳过、57 个通过；启用 Redis 后全部执行）。
+测试覆盖：三种存储下的注册/下载、HEAD、Range（首段/中段/末尾/开放区间/后缀/越界 416/非法 Range/多段/If-Range）、多共享目录、共享目录缺失策略（全局策略、单目录覆盖、非法策略与副作用顺序）、鉴权与路径越界校验、TTL 默认值/上限/过期 404、文件变化 410、过期记录物理清理、`ForwardedUrlApiTest` 验证单端口代理场景下按 `X-Forwarded-*` 生成外部短链、`SyncDownloadApiTest` 验证慢速下载超过异步超时配置时不会被截断、`AdminFileUploadApiTest` 验证目录浏览/创建/删除/越界拦截、管理下载 Range、分片断点上传（乱序、重复幂等、缺片 409、短分片 400）、覆盖写入冲突 409 与 `overwrite=true` 覆盖、取消会话，`AdminFileBrowseSearchTest` 验证分页、三种搜索范围、大小写不敏感、目录匹配、跨共享目录结果、排序升降序、隐藏目录排除和非法参数 400；`AdminMediaApiTest` 验证安卓客户端依赖的 `/api/admin/files/content`（inline、HEAD、Range、ETag 缓存响应）与 `/api/admin/files/thumbnail`（图片 JPEG 缩略图、视频 H.264 抽帧封面与缓存、参数校验、不支持的格式回退、损坏视频返回 400）；`DynamicRootStartupTest` 验证动态配置加载、缺失策略/损坏配置与启动行为，`DynamicRootDisabledTest` 验证关闭开关后的只读限制，`DynamicRootApiTest` 验证动态目录完整生命周期（静态只读、增删改落盘、旧链接与上传清理、业务文件保留、参数/冲突/失败回滚），以及三种存储下按目录删除映射（默认共 70 个测试，其中 11 个 Redis 测试跳过、59 个通过；启用 Redis 后全部执行）。
 
 前端管理页构建校验（Vue 3 + Vite）：
 
@@ -544,7 +544,7 @@ npm run build
 
 - 服务器连接配置：填写基础地址（支持单端口反向代理路径前缀，例如 `http://192.168.1.10:22222/download`），支持测试连接与保存；允许内网 HTTP 明文访问
 - 共享目录：切换静态/动态共享目录、面包屑导航、下拉刷新
-- 文件浏览：分页加载、虚拟滚动（LazyColumn）、搜索（当前目录/当前目录及子目录/全部共享目录）、排序（名称/大小/修改时间，升降序）
+- 文件浏览：分页加载、虚拟滚动（LazyColumn）、搜索（当前目录/当前目录及子目录/全部共享目录）、排序（名称/大小/修改时间，升降序）；图片与视频列表项均加载缩略图/封面（视频封面走 `/api/admin/files/thumbnail`，加载中或无法抽帧时显示电影图标占位）
 - 文件操作：新建文件夹、删除文件/空目录（需确认）、下载到系统下载目录
 - 上传：选择文件或文件夹（SAF）、按服务端分片大小分片断点上传、暂停/继续/取消/重试、409 冲突提供“覆盖并重试”、任务持久化到本地，未完成任务重启后可继续；上传完成自动刷新目录
 - 动态共享目录管理：查看静态/动态目录与缺失策略、动态开关状态与配置文件路径；动态开启时支持新增、编辑、删除，删除/修改后提示失效链接数、清理上传任务数，静态目录只读
@@ -559,6 +559,6 @@ npm run build
 
 Android 客户端所需 JDK 17 / Android SDK 35 / Gradle Wrapper 环境要求、命令行构建与测试命令、APK 输出路径及真机安装步骤见上文 [构建与运行](#构建与运行) 中的“Android 客户端”小节。
 
-- 调试 APK 输出：`android-client/app/build/outputs/apk/debug/download-client-v1.4.0-debug.apk`（版本号由 `app/build.gradle.kts` 的 `appVersionName` 控制，文件名自动带版本；debug 签名仅用于测试，正式发布需自行配置 release 签名）。
+- 调试 APK 输出：`android-client/app/build/outputs/apk/debug/download-client-v1.5.0-debug.apk`（版本号由 `app/build.gradle.kts` 的 `appVersionName` 控制，文件名自动带版本；debug 签名仅用于测试，正式发布需自行配置 release 签名）。
 - 运行单元测试与静态检查：`cd android-client` 后执行 `.\gradlew.bat :app:testDebugUnitTest :app:lintDebug`（Linux/macOS 使用 `./gradlew`）。
 - 当前验证环境无 Android 模拟器/真机，已完成 Gradle 构建、单元测试、Android Lint 以及后端接口契约联调；安装到真机后可直接在首次启动页填写服务地址使用。正式环境建议在服务端前加 HTTPS 反向代理，客户端默认允许 HTTP 仅用于内网联调。

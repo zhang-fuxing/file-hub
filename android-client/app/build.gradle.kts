@@ -4,8 +4,8 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
-val appVersionName = "1.4.0"
-val appVersionCode = 6
+val appVersionName = "1.5.0"
+val appVersionCode = 7
 
 android {
     namespace = "cn.com.kingshine.downloadclient"

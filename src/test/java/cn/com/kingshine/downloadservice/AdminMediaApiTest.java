@@ -1,5 +1,9 @@
 package cn.com.kingshine.downloadservice;
 
+import org.jcodec.api.awt.AWTSequenceEncoder;
+import org.jcodec.common.io.NIOUtils;
+import org.jcodec.common.io.SeekableByteChannel;
+import org.jcodec.common.model.Rational;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -61,6 +65,29 @@ class AdminMediaApiTest {
         }
         ImageIO.write(image, "png", ROOT.resolve("photo.png").toFile());
         Files.write(ROOT.resolve("dummy.webp"), new byte[]{1, 2, 3, 4, 5});
+        createTestVideo(ROOT.resolve("video.mp4"));
+    }
+
+    private static void createTestVideo(Path file) throws IOException {
+        BufferedImage frame = new BufferedImage(160, 90, BufferedImage.TYPE_INT_RGB);
+        Graphics2D graphics = frame.createGraphics();
+        try {
+            graphics.setColor(Color.ORANGE);
+            graphics.fillRect(0, 0, 160, 90);
+            graphics.setColor(Color.BLUE);
+            graphics.fillRect(40, 20, 80, 50);
+        } finally {
+            graphics.dispose();
+        }
+        try (SeekableByteChannel channel = NIOUtils.writableChannel(file.toFile())) {
+            AWTSequenceEncoder encoder = new AWTSequenceEncoder(channel, Rational.R(2, 1));
+            for (int i = 0; i < 4; i++) {
+                encoder.encodeImage(frame);
+            }
+            encoder.finish();
+        } catch (Exception e) {
+            throw new IOException("无法生成测试视频", e);
+        }
     }
 
     @DynamicPropertySource
@@ -148,5 +175,33 @@ class AdminMediaApiTest {
         assertThat(fallback.statusCode()).isEqualTo(200);
         assertThat(fallback.body()).containsExactly(1, 2, 3, 4, 5);
         assertThat(fallback.headers().firstValue("Content-Type").orElse("")).isEqualTo("image/webp");
+    }
+
+    @Test
+    void thumbnailEndpointGeneratesVideoCoverAndCaches() throws Exception {
+        HttpResponse<byte[]> first = getBytes("/api/admin/files/thumbnail?root=media&path=video.mp4&size=90", null);
+        assertThat(first.statusCode()).isEqualTo(200);
+        assertThat(first.headers().firstValue("Content-Type")).hasValue("image/jpeg");
+        assertThat(first.headers().firstValue("Cache-Control").orElse("")).contains("max-age=600").contains("private");
+        BufferedImage cover = ImageIO.read(new ByteArrayInputStream(first.body()));
+        assertThat(cover).isNotNull();
+        assertThat(cover.getWidth()).isEqualTo(90);
+        assertThat(cover.getHeight()).isEqualTo(51);
+        Color center = new Color(cover.getRGB(45, 25));
+        assertThat(center.getBlue()).isGreaterThan(150);
+        assertThat(center.getRed()).isLessThan(100);
+
+        HttpResponse<byte[]> second = getBytes("/api/admin/files/thumbnail?root=media&path=video.mp4&size=90", null);
+        assertThat(second.statusCode()).isEqualTo(200);
+        assertThat(second.body()).isEqualTo(first.body());
+    }
+
+    @Test
+    void thumbnailEndpointRejectsUnreadableVideo() throws Exception {
+        HttpResponse<byte[]> broken = getBytes("/api/admin/files/thumbnail?root=media&path=clip.mp4&size=64", null);
+        assertThat(broken.statusCode()).isEqualTo(400);
+
+        HttpResponse<byte[]> again = getBytes("/api/admin/files/thumbnail?root=media&path=clip.mp4&size=64", null);
+        assertThat(again.statusCode()).isEqualTo(400);
     }
 }
