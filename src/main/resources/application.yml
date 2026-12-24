@@ -94,6 +94,17 @@ download:
     enabled: true
     cron: "0 */10 * * * *"
 
+  # 视频封面持久化：封面 JPEG 与 SQLite 元数据（metadata.db）保存在 directory 下，
+  # 与原视频大小/修改时间比对，未变化时不再重复抽帧
+  thumbnail:
+    enabled: ${DOWNLOAD_THUMBNAIL_ENABLED:true}
+    # 启动时是否启动后台线程扫描所有共享目录，预生成封面并清理无效元数据
+    scan-on-startup: ${DOWNLOAD_THUMBNAIL_SCAN_ON_STARTUP:true}
+    # 封面目录；相对路径相对于进程工作目录，默认当前目录下 data/thumbnails
+    directory: ${DOWNLOAD_THUMBNAIL_DIR:./data/thumbnails}
+    # 持久化封面的最大边长，请求更小尺寸时由已保存封面缩放，不重新抽帧
+    size: 320
+
 logging:
   file:
     # 日志输出目录；相对路径相对于进程工作目录，默认当前目录下 logs/

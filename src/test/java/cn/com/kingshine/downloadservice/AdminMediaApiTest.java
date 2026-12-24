@@ -21,9 +21,16 @@ import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.security.MessageDigest;
+import java.sql.Connection;
+import java.sql.DriverManager;
+import java.sql.PreparedStatement;
+import java.sql.ResultSet;
 import java.time.Duration;
+import java.util.HexFormat;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -40,6 +47,9 @@ class AdminMediaApiTest {
             .build();
     private static final Path WORK = createWorkDirectory();
     private static final Path ROOT = WORK.resolve("media");
+    private static final Path THUMBNAILS = WORK.resolve("thumbnails");
+    private static final Path COVERS = THUMBNAILS.resolve("covers");
+    private static final Path METADATA_DB = THUMBNAILS.resolve("metadata.db");
     private static final byte[] VIDEO_BYTES = new byte[256];
 
     @LocalServerPort
@@ -66,6 +76,7 @@ class AdminMediaApiTest {
         ImageIO.write(image, "png", ROOT.resolve("photo.png").toFile());
         Files.write(ROOT.resolve("dummy.webp"), new byte[]{1, 2, 3, 4, 5});
         createTestVideo(ROOT.resolve("video.mp4"));
+        Files.copy(ROOT.resolve("video.mp4"), ROOT.resolve("deletable.mp4"));
     }
 
     private static void createTestVideo(Path file) throws IOException {
@@ -95,6 +106,8 @@ class AdminMediaApiTest {
         registry.add("download.store.h2.path", () -> WORK.resolve("db/download").toString());
         registry.add("download.roots[0].name", () -> "media");
         registry.add("download.roots[0].path", ROOT::toString);
+        registry.add("download.thumbnail.directory", THUMBNAILS::toString);
+        registry.add("download.thumbnail.scan-on-startup", () -> "false");
     }
 
     private static Path createWorkDirectory() {
@@ -191,17 +204,93 @@ class AdminMediaApiTest {
         assertThat(center.getBlue()).isGreaterThan(150);
         assertThat(center.getRed()).isLessThan(100);
 
+        Path coverFile = COVERS.resolve(coverFileName("media", "video.mp4"));
+        assertThat(coverFile).exists();
+        long coverModified = Files.getLastModifiedTime(coverFile).toMillis();
+        try (Connection connection = openMetadataDb()) {
+            try (PreparedStatement statement = connection.prepareStatement("""
+                    SELECT status, width, height, thumbnail_file, source_size
+                    FROM video_thumbnail WHERE root = ? AND rel_path = ?
+                    """)) {
+                statement.setString(1, "media");
+                statement.setString(2, "video.mp4");
+                try (ResultSet rs = statement.executeQuery()) {
+                    assertThat(rs.next()).isTrue();
+                    assertThat(rs.getString("status")).isEqualTo("READY");
+                    assertThat(rs.getInt("width")).isEqualTo(160);
+                    assertThat(rs.getInt("height")).isEqualTo(90);
+                    assertThat(rs.getString("thumbnail_file")).isEqualTo(coverFile.getFileName().toString());
+                    assertThat(rs.getLong("source_size")).isEqualTo(Files.size(ROOT.resolve("video.mp4")));
+                }
+            }
+        }
+
         HttpResponse<byte[]> second = getBytes("/api/admin/files/thumbnail?root=media&path=video.mp4&size=90", null);
         assertThat(second.statusCode()).isEqualTo(200);
         assertThat(second.body()).isEqualTo(first.body());
+        // 相同原视频大小/修改时间直接复用持久化封面，不会重新抽帧覆盖文件
+        assertThat(Files.getLastModifiedTime(coverFile).toMillis()).isEqualTo(coverModified);
+    }
+
+    @Test
+    void deletingVideoRemovesPersistedCoverAndMetadata() throws Exception {
+        HttpResponse<byte[]> cover = getBytes("/api/admin/files/thumbnail?root=media&path=deletable.mp4&size=90", null);
+        assertThat(cover.statusCode()).isEqualTo(200);
+        Path coverFile = COVERS.resolve(coverFileName("media", "deletable.mp4"));
+        assertThat(coverFile).exists();
+        assertThat(metadataCount("media", "deletable.mp4")).isEqualTo(1);
+
+        HttpResponse<byte[]> deleted = HTTP.send(HttpRequest.newBuilder(
+                        uri("/api/admin/files?root=media&path=deletable.mp4"))
+                .DELETE().build(), HttpResponse.BodyHandlers.ofByteArray());
+        assertThat(deleted.statusCode()).isEqualTo(204);
+        assertThat(ROOT.resolve("deletable.mp4")).doesNotExist();
+        assertThat(coverFile).doesNotExist();
+        assertThat(metadataCount("media", "deletable.mp4")).isZero();
     }
 
     @Test
     void thumbnailEndpointRejectsUnreadableVideo() throws Exception {
         HttpResponse<byte[]> broken = getBytes("/api/admin/files/thumbnail?root=media&path=clip.mp4&size=64", null);
         assertThat(broken.statusCode()).isEqualTo(400);
+        assertThat(metadataStatus("media", "clip.mp4")).isEqualTo("FAILED");
 
         HttpResponse<byte[]> again = getBytes("/api/admin/files/thumbnail?root=media&path=clip.mp4&size=64", null);
         assertThat(again.statusCode()).isEqualTo(400);
+    }
+
+    private static Connection openMetadataDb() throws Exception {
+        return DriverManager.getConnection("jdbc:sqlite:" + METADATA_DB.toString().replace('\\', '/'));
+    }
+
+    private static int metadataCount(String root, String relPath) throws Exception {
+        try (Connection connection = openMetadataDb();
+             PreparedStatement statement = connection.prepareStatement(
+                     "SELECT COUNT(*) FROM video_thumbnail WHERE root = ? AND rel_path = ?")) {
+            statement.setString(1, root);
+            statement.setString(2, relPath);
+            try (ResultSet rs = statement.executeQuery()) {
+                rs.next();
+                return rs.getInt(1);
+            }
+        }
+    }
+
+    private static String metadataStatus(String root, String relPath) throws Exception {
+        try (Connection connection = openMetadataDb();
+             PreparedStatement statement = connection.prepareStatement(
+                     "SELECT status FROM video_thumbnail WHERE root = ? AND rel_path = ?")) {
+            statement.setString(1, root);
+            statement.setString(2, relPath);
+            try (ResultSet rs = statement.executeQuery()) {
+                return rs.next() ? rs.getString(1) : null;
+            }
+        }
+    }
+
+    private static String coverFileName(String root, String relPath) throws Exception {
+        MessageDigest digest = MessageDigest.getInstance("SHA-256");
+        byte[] hash = digest.digest((root + "\u0000" + relPath).getBytes(StandardCharsets.UTF_8));
+        return HexFormat.of().formatHex(hash) + ".jpg";
     }
 }

@@ -185,6 +185,10 @@ export ANDROID_HOME=/path/to/android-sdk
 | `download.upload.max-file-size` | 单文件大小上限，必须大于等于 `chunk-size` | `1024GB` |
 | `download.upload.session-ttl` | 未完成上传会话保留时间（从最后一次活动时间起算） | `7d` |
 | `download.cleanup.enabled` / `cron` | SQLite/H2 过期记录清理任务与过期上传会话清理任务 | `true` / `0 */10 * * * *` |
+| `download.thumbnail.enabled` | 是否启用视频封面抽帧与持久化；关闭后视频封面接口返回 400 | `true` |
+| `download.thumbnail.scan-on-startup` | 启动时是否启动后台线程扫描所有共享目录，预生成视频封面并清理无效元数据 | `true` |
+| `download.thumbnail.directory` | 视频封面持久化目录：`covers/*.jpg` 保存封面图片，`metadata.db` 保存 SQLite 元数据（独立于 `download.store.type`） | `./data/thumbnails` |
+| `download.thumbnail.size` | 持久化封面的最大边长；请求更小 `size` 时由已保存封面缩放，不重新抽帧 | `320` |
 | `logging.file.path` | 应用日志输出目录（由 `logback-spring.xml` 读取），相对路径相对于进程工作目录；可用环境变量 `DOWNLOAD_LOG_PATH` 覆盖 | `./logs/` |
 
 服务端与代理相关的固定配置（`application.yml`）：
@@ -365,15 +369,22 @@ npm run dev         # 可选：http://localhost:5173，/api 与 /d 代理到 127
 | `DELETE` | `/api/admin/roots/{name}` | 删除动态目录，成功 `200`，旧链接立即失效且清理旧目录未完成上传临时文件，业务文件保留；静态目录 `403`，不存在 `404` |
 | `GET` | `/api/admin/files` | 分页浏览/搜索目录。查询参数：`root`、`path`（目录路径，默认空）、`keyword`（文件名关键字，默认空）、`scope=directory\|subtree\|all`（默认 `directory`）、`sort=name\|size\|lastModified`（默认 `name`）、`order=asc\|desc`（默认 `asc`）、`page`（默认 `0`）、`size`（默认 `200`，范围 1–500）。返回 `{root, path, entries:[{root, name, path, type, size, lastModified}], page, size, total, hasMore, keyword, scope, sort, order}`；`scope=all` 时不要求 `root`，响应 `root`/`path` 为空串，条目携带所属 `root`；目录优先排序，内部目录 `.download-service` 不可见；`page<0`、`size` 越界或非法枚举参数返回 `400` |
 | `POST` | `/api/admin/directories` | 请求体 `{root, path}` 创建目录，成功 `201`，已存在返回 `409`；创建时校验父目录真实路径，防止符号链接逃出共享目录 |
-| `DELETE` | `/api/admin/files?root=&path=` | 删除文件或**空目录**，成功 `204`，非空目录返回 `409` |
+| `DELETE` | `/api/admin/files?root=&path=` | 删除文件或**空目录**，成功 `204`，非空目录返回 `409`；删除文件时立即清理该路径对应的视频封面元数据与封面文件 |
 | `GET` / `HEAD` | `/api/admin/files/download?root=&path=` | 直接下载共享目录内文件，支持与 `/d/{code}` 相同的 `Range`（单段）、`If-Range`、`HEAD` 语义；`Content-Disposition: attachment`、`Cache-Control: no-store` |
 | `GET` / `HEAD` | `/api/admin/files/content?root=&path=` | 媒体内联访问接口（供安卓客户端图片查看器、视频播放器使用）：`Content-Disposition: inline`、`Cache-Control: private, no-cache`、`ETag`、`Last-Modified`，同样支持 `Range`（单段）、`If-Range`、`HEAD` |
-| `GET` | `/api/admin/files/thumbnail?root=&path=&size=320` | 服务端生成图片缩略图或视频封面（JPEG，`size` 范围 64–1024，按比例缩放）；视频通过纯 Java JCodec 抽取约 1 秒处帧（失败时回退首帧），支持 H.264 编码的 MP4/MOV/MKV 等常见容器，并发限制 2 个；内存 LRU 缓存最多 256 项，响应 `Cache-Control: private, max-age=600`；不支持的图片格式回退原图（不超过 50MB），无法抽帧的视频返回 400（客户端显示占位图标） |
+| `GET` | `/api/admin/files/thumbnail?root=&path=&size=320` | 服务端生成图片缩略图或视频封面（JPEG，`size` 范围 64–1024，按比例缩放）；视频通过纯 Java JCodec 抽取约 1 秒处帧（失败时回退首帧），支持 H.264 编码的 MP4/MOV/MKV 等常见容器，并发限制 2 个；视频封面按 `root + 相对路径` 持久化到磁盘与 SQLite 元数据（记录原视频大小/修改时间，未变化时直接复用，不再重复抽帧；失败结果也记录为 `FAILED` 避免反复探测），响应 `Cache-Control: private, max-age=600`；图片缩略图仍使用内存 LRU 缓存（最多 256 项）；不支持的图片格式回退原图（不超过 50MB），无法抽帧的视频返回 400（客户端显示占位图标） |
 | `POST` | `/api/admin/uploads` | 初始化上传：`{root, targetPath, fileName, size, overwrite?}`；`targetPath` 不存在时自动创建，`overwrite` 默认 `false`；目标已存在且不覆盖返回 `409`，超出 `max-file-size` 返回 `413` |
 | `GET` | `/api/admin/uploads/{uploadId}` | 查询上传会话与已上传分片；不存在/已过期/已完成返回 `404` |
 | `PUT` | `/api/admin/uploads/{uploadId}/parts/{partNumber}` | 上传分片，`partNumber` 从 0 开始，`Content-Type: application/octet-stream`，请求体为分片原始字节；长度必须与该分片预期长度一致，重复上传同一分片幂等成功 |
 | `POST` | `/api/admin/uploads/{uploadId}/complete` | 合并并原子移动到目标路径；缺片或目标冲突返回 `409` |
 | `DELETE` | `/api/admin/uploads/{uploadId}` | 取消上传并清理临时会话，成功 `204` |
+
+视频封面持久化要点：
+
+- 封面目录由 `download.thumbnail.directory` 配置（默认 `./data/thumbnails`）：`covers/<sha256(root + "\0" + 相对路径)>.jpg` 保存封面图片，`metadata.db` 为独立的 SQLite 元数据库（不依赖 `download.store.type`，Redis / SQLite / H2 模式通用）。
+- `video_thumbnail` 表按 `(root, rel_path)` 主键记录原视频 `source_size`、`source_mtime`、封面文件名、宽高、状态（`READY` / `FAILED`）与生成时间；请求封面时若源视频大小与修改时间均未变化且封面文件存在，直接读取磁盘封面（请求更小尺寸时仅缩放已存 JPEG），不再抽帧。
+- 视频通过管理接口删除时立即删除对应元数据与封面；动态共享目录修改或删除时清理该共享目录的全部封面元数据；原视频被外部删除、被替换或封面文件缺失时，由启动扫描与后续请求自动清理或重建。
+- 程序启动后由后台守护线程 `video-thumbnail-scanner` 遍历所有共享目录（跳过 `.download-service` 内部目录与符号链接），预生成缺失/过期的视频封面，并清理源文件已不存在的元数据及未被引用的孤立封面文件；可通过 `download.thumbnail.scan-on-startup=false` 关闭启动扫描。
 
 上传实现要点：
 
@@ -524,7 +535,7 @@ mvn test -Ddownload.test.redis=true -Ddownload.test.redis.port=6379 -Ddownload.t
 
 > 服务连接带密码的 Redis 时，通过环境变量 `SPRING_DATA_REDIS_PASSWORD` 传入密码（Spring Boot 标准配置），可选 `SPRING_DATA_REDIS_DATABASE` 指定数据库编号。
 
-测试覆盖：三种存储下的注册/下载、HEAD、Range（首段/中段/末尾/开放区间/后缀/越界 416/非法 Range/多段/If-Range）、多共享目录、共享目录缺失策略（全局策略、单目录覆盖、非法策略与副作用顺序）、鉴权与路径越界校验、TTL 默认值/上限/过期 404、文件变化 410、过期记录物理清理、`ForwardedUrlApiTest` 验证单端口代理场景下按 `X-Forwarded-*` 生成外部短链、`SyncDownloadApiTest` 验证慢速下载超过异步超时配置时不会被截断、`AdminFileUploadApiTest` 验证目录浏览/创建/删除/越界拦截、管理下载 Range、分片断点上传（乱序、重复幂等、缺片 409、短分片 400）、覆盖写入冲突 409 与 `overwrite=true` 覆盖、取消会话，`AdminFileBrowseSearchTest` 验证分页、三种搜索范围、大小写不敏感、目录匹配、跨共享目录结果、排序升降序、隐藏目录排除和非法参数 400；`AdminMediaApiTest` 验证安卓客户端依赖的 `/api/admin/files/content`（inline、HEAD、Range、ETag 缓存响应）与 `/api/admin/files/thumbnail`（图片 JPEG 缩略图、视频 H.264 抽帧封面与缓存、参数校验、不支持的格式回退、损坏视频返回 400）；`DynamicRootStartupTest` 验证动态配置加载、缺失策略/损坏配置与启动行为，`DynamicRootDisabledTest` 验证关闭开关后的只读限制，`DynamicRootApiTest` 验证动态目录完整生命周期（静态只读、增删改落盘、旧链接与上传清理、业务文件保留、参数/冲突/失败回滚），以及三种存储下按目录删除映射（默认共 70 个测试，其中 11 个 Redis 测试跳过、59 个通过；启用 Redis 后全部执行）。
+测试覆盖：三种存储下的注册/下载、HEAD、Range（首段/中段/末尾/开放区间/后缀/越界 416/非法 Range/多段/If-Range）、多共享目录、共享目录缺失策略（全局策略、单目录覆盖、非法策略与副作用顺序）、鉴权与路径越界校验、TTL 默认值/上限/过期 404、文件变化 410、过期记录物理清理、`ForwardedUrlApiTest` 验证单端口代理场景下按 `X-Forwarded-*` 生成外部短链、`SyncDownloadApiTest` 验证慢速下载超过异步超时配置时不会被截断、`AdminFileUploadApiTest` 验证目录浏览/创建/删除/越界拦截、管理下载 Range、分片断点上传（乱序、重复幂等、缺片 409、短分片 400）、覆盖写入冲突 409 与 `overwrite=true` 覆盖、取消会话，`AdminFileBrowseSearchTest` 验证分页、三种搜索范围、大小写不敏感、目录匹配、跨共享目录结果、排序升降序、隐藏目录排除和非法参数 400；`AdminMediaApiTest` 验证安卓客户端依赖的 `/api/admin/files/content`（inline、HEAD、Range、ETag 缓存响应）与 `/api/admin/files/thumbnail`（图片 JPEG 缩略图、视频 H.264 抽帧封面持久化与复用、删除视频同步清理封面与元数据、参数校验、不支持的格式回退、损坏视频返回 400 并持久化失败状态）；`VideoThumbnailScanTest` 验证启动后台线程扫描多个共享目录预生成封面、记录失败视频、清理失效元数据与孤立封面文件；`DynamicRootStartupTest` 验证动态配置加载、缺失策略/损坏配置与启动行为，`DynamicRootDisabledTest` 验证关闭开关后的只读限制，`DynamicRootApiTest` 验证动态目录完整生命周期（静态只读、增删改落盘、旧链接与上传清理、业务文件保留、参数/冲突/失败回滚），以及三种存储下按目录删除映射（默认共 72 个测试，其中 11 个 Redis 测试跳过、61 个通过；启用 Redis 后全部执行）。
 
 前端管理页构建校验（Vue 3 + Vite）：
 

@@ -30,13 +30,16 @@ public class RootManagementService {
     private final RootPathRegistry rootPathRegistry;
     private final DownloadLinkStore downloadLinkStore;
     private final UploadService uploadService;
+    private final VideoThumbnailService videoThumbnailService;
 
     public RootManagementService(RootPathRegistry rootPathRegistry,
                                  DownloadLinkStore downloadLinkStore,
-                                 UploadService uploadService) {
+                                 UploadService uploadService,
+                                 VideoThumbnailService videoThumbnailService) {
         this.rootPathRegistry = rootPathRegistry;
         this.downloadLinkStore = downloadLinkStore;
         this.uploadService = uploadService;
+        this.videoThumbnailService = videoThumbnailService;
     }
 
     public RootOptions options() {
@@ -88,11 +91,13 @@ public class RootManagementService {
 
             saveConfig(plan);
             rootPathRegistry.applyDynamicRoots(plan);
+            int removedThumbnails = videoThumbnailService.deleteByRoot(rootName);
 
             RootPathRegistry.RootInfo info = rootPathRegistry.findRootInfo(rootName).orElse(null);
-            log.info("动态共享目录修改成功: root={}, oldPath={}, newPath={}, invalidatedLinks={}, removedUploadSessions={}",
+            log.info("动态共享目录修改成功: root={}, oldPath={}, newPath={}, invalidatedLinks={}, removedUploadSessions={}, removedThumbnails={}",
                     rootName, oldActivePath == null ? oldConfiguredPath : oldActivePath,
-                    info == null ? path : info.path(), invalidatedLinks, cleanup.removedSessions());
+                    info == null ? path : info.path(), invalidatedLinks, cleanup.removedSessions(),
+                    removedThumbnails);
             return new RootChangeResult(rootName, "updated", info, invalidatedLinks,
                     cleanup.removedSessions(), cleanup.warnings());
         });
@@ -123,10 +128,11 @@ public class RootManagementService {
 
             saveConfig(plan);
             rootPathRegistry.applyDynamicRoots(plan);
+            int removedThumbnails = videoThumbnailService.deleteByRoot(rootName);
 
-            log.info("动态共享目录删除成功: root={}, path={}, invalidatedLinks={}, removedUploadSessions={}",
+            log.info("动态共享目录删除成功: root={}, path={}, invalidatedLinks={}, removedUploadSessions={}, removedThumbnails={}",
                     rootName, oldActivePath == null ? oldConfiguredPath : oldActivePath,
-                    invalidatedLinks, cleanup.removedSessions());
+                    invalidatedLinks, cleanup.removedSessions(), removedThumbnails);
             return new RootChangeResult(rootName, "deleted", null, invalidatedLinks,
                     cleanup.removedSessions(), cleanup.warnings());
         });

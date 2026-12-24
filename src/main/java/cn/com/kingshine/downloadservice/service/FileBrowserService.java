@@ -39,9 +39,12 @@ public class FileBrowserService {
     private static final Set<String> ORDERS = Set.of("asc", "desc");
 
     private final RootPathRegistry rootPathRegistry;
+    private final VideoThumbnailService videoThumbnailService;
 
-    public FileBrowserService(RootPathRegistry rootPathRegistry) {
+    public FileBrowserService(RootPathRegistry rootPathRegistry,
+                              VideoThumbnailService videoThumbnailService) {
         this.rootPathRegistry = rootPathRegistry;
+        this.videoThumbnailService = videoThumbnailService;
     }
 
     /**
@@ -286,8 +289,15 @@ public class FileBrowserService {
         if (root == null || root.isBlank()) {
             throw new InvalidDownloadRequestException("root 不能为空");
         }
-        Path target = rootPathRegistry.resolveExisting(root.trim(), path);
-        if (Files.isDirectory(target)) {
+        String rootName = root.trim();
+        Path target = rootPathRegistry.resolveExisting(rootName, path);
+        boolean directory = Files.isDirectory(target);
+        String relativePath = null;
+        if (!directory) {
+            Path rootPath = rootPathRegistry.rootPath(rootName);
+            relativePath = rootPathRegistry.relativePath(rootPath, target);
+        }
+        if (directory) {
             try (DirectoryStream<Path> stream = Files.newDirectoryStream(target)) {
                 if (stream.iterator().hasNext()) {
                     throw new ConflictException("目录非空，请先删除目录内文件");
@@ -300,6 +310,10 @@ public class FileBrowserService {
             Files.delete(target);
         } catch (IOException e) {
             throw new IllegalStateException("删除失败: " + e.getMessage(), e);
+        }
+        if (relativePath != null) {
+            // 视频被删除后立即清理对应的封面元数据与封面文件，避免留下无效记录
+            videoThumbnailService.deleteMetadata(rootName, relativePath);
         }
     }
 

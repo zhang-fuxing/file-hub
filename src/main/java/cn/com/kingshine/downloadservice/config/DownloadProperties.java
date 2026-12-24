@@ -36,6 +36,8 @@ public class DownloadProperties {
 
     private Cleanup cleanup = new Cleanup();
 
+    private Thumbnail thumbnail = new Thumbnail();
+
     public String getBaseUrl() {
         return baseUrl;
     }
@@ -122,6 +124,14 @@ public class DownloadProperties {
 
     public void setCleanup(Cleanup cleanup) {
         this.cleanup = cleanup;
+    }
+
+    public Thumbnail getThumbnail() {
+        return thumbnail;
+    }
+
+    public void setThumbnail(Thumbnail thumbnail) {
+        this.thumbnail = thumbnail;
     }
 
     public static class Store {
@@ -418,6 +428,49 @@ public class DownloadProperties {
 
         public void setCron(String cron) {
             this.cron = cron;
+        }
+    }
+
+    public static class Thumbnail {
+
+        private boolean enabled = true;
+
+        private boolean scanOnStartup = true;
+
+        private String directory = "./data/thumbnails";
+
+        private int size = 320;
+
+        public boolean isEnabled() {
+            return enabled;
+        }
+
+        public void setEnabled(boolean enabled) {
+            this.enabled = enabled;
+        }
+
+        public boolean isScanOnStartup() {
+            return scanOnStartup;
+        }
+
+        public void setScanOnStartup(boolean scanOnStartup) {
+            this.scanOnStartup = scanOnStartup;
+        }
+
+        public String getDirectory() {
+            return directory;
+        }
+
+        public void setDirectory(String directory) {
+            this.directory = directory;
+        }
+
+        public int getSize() {
+            return size;
+        }
+
+        public void setSize(int size) {
+            this.size = size;
         }
     }
 }

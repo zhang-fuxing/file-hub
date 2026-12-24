@@ -4,8 +4,8 @@ import cn.com.kingshine.downloadservice.config.RootPathRegistry;
 import cn.com.kingshine.downloadservice.exception.DownloadLinkNotFoundException;
 import cn.com.kingshine.downloadservice.service.DownloadStreamer;
 import cn.com.kingshine.downloadservice.service.FileBrowserService;
+import cn.com.kingshine.downloadservice.service.VideoThumbnailService;
 import jakarta.servlet.http.HttpServletResponse;
-import org.jcodec.api.awt.AWTFrameGrab;
 import org.springframework.http.CacheControl;
 import org.springframework.http.ContentDisposition;
 import org.springframework.http.HttpHeaders;
@@ -32,7 +32,6 @@ import java.awt.Graphics2D;
 import java.awt.RenderingHints;
 import java.awt.image.BufferedImage;
 import java.io.ByteArrayOutputStream;
-import java.io.File;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -42,12 +41,10 @@ import java.time.Instant;
 import java.time.ZonedDateTime;
 import java.time.format.DateTimeFormatter;
 import java.time.format.DateTimeParseException;
-import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import java.util.concurrent.Semaphore;
 
 /**
  * 管理页面的共享目录浏览、目录创建/删除与直接文件下载（无认证，仅用于内网/受信任环境）。
@@ -58,11 +55,8 @@ public class AdminFileController {
 
     private static final MediaType DEFAULT_MEDIA_TYPE = MediaType.APPLICATION_OCTET_STREAM;
     private static final Set<String> THUMBNAIL_EXTENSIONS = Set.of("jpg", "jpeg", "png", "gif", "bmp");
-    private static final Set<String> VIDEO_THUMBNAIL_EXTENSIONS = Set.of(
-            "mp4", "m4v", "mov", "mkv", "webm", "3gp", "avi", "flv", "ts", "mpg", "mpeg", "wmv");
     private static final long THUMBNAIL_FALLBACK_MAX_BYTES = 50L * 1024 * 1024;
     private static final int THUMBNAIL_CACHE_CAPACITY = 256;
-    private static final int VIDEO_THUMBNAIL_CONCURRENCY = 2;
     private static final MediaType IMAGE_JPEG = MediaType.IMAGE_JPEG;
 
     private final Map<String, byte[]> thumbnailCache = new LinkedHashMap<>(64, 0.75f, true) {
@@ -72,26 +66,19 @@ public class AdminFileController {
         }
     };
 
-    private final Set<String> failedVideoThumbnailCache = Collections.newSetFromMap(
-            new LinkedHashMap<>(64, 0.75f, true) {
-                @Override
-                protected boolean removeEldestEntry(Map.Entry<String, Boolean> eldest) {
-                    return size() > THUMBNAIL_CACHE_CAPACITY;
-                }
-            });
-
-    private final Semaphore videoThumbnailSemaphore = new Semaphore(VIDEO_THUMBNAIL_CONCURRENCY, true);
-
     private final RootPathRegistry rootPathRegistry;
     private final FileBrowserService fileBrowserService;
     private final DownloadStreamer streamer;
+    private final VideoThumbnailService videoThumbnailService;
 
     public AdminFileController(RootPathRegistry rootPathRegistry,
                                FileBrowserService fileBrowserService,
-                               DownloadStreamer streamer) {
+                               DownloadStreamer streamer,
+                               VideoThumbnailService videoThumbnailService) {
         this.rootPathRegistry = rootPathRegistry;
         this.fileBrowserService = fileBrowserService;
         this.streamer = streamer;
+        this.videoThumbnailService = videoThumbnailService;
     }
 
     @GetMapping("/files")
@@ -196,8 +183,8 @@ public class AdminFileController {
     }
 
     /**
-     * 缩略图接口：图片按比例缩放为 JPEG；视频抽取首帧生成 JPEG 封面（纯 Java JCodec，支持 H.264 的常见容器）；
-     * 不支持的图片格式回退原图（不超过 50MB），视频无法抽帧时返回 400 由客户端展示占位图标。
+     * 缩略图接口：图片按比例缩放为 JPEG；视频封面持久化到磁盘与 SQLite 元数据（按原视频大小/修改时间复用，
+     * 支持 H.264 的常见容器）；不支持的图片格式回退原图（不超过 50MB），视频无法抽帧时返回 400 由客户端展示占位图标。
      */
     @GetMapping("/files/thumbnail")
     public ResponseEntity<byte[]> thumbnail(
@@ -214,8 +201,12 @@ public class AdminFileController {
         Instant lastModified = Files.getLastModifiedTime(realPath).toInstant();
         String extension = extensionOf(file.fileName());
 
-        if (VIDEO_THUMBNAIL_EXTENSIONS.contains(extension)) {
-            return videoThumbnail(realPath, fileSize, lastModified, target);
+        if (videoThumbnailService.isVideoFileName(file.fileName())) {
+            String rootName = root.trim();
+            byte[] bytes = videoThumbnailService.getOrGenerate(rootName, file.relativePath(), realPath, target);
+            String cacheKey = "video|" + rootName + "|" + file.relativePath() + "|"
+                    + fileSize + "|" + lastModified.toEpochMilli() + "|" + target;
+            return jpegResponse(bytes, cacheKey);
         }
 
         if (!THUMBNAIL_EXTENSIONS.contains(extension)) {
@@ -249,30 +240,14 @@ public class AdminFileController {
         return jpegResponse(cached, cacheKey);
     }
 
-    private ResponseEntity<byte[]> videoThumbnail(Path realPath, long fileSize, Instant lastModified, int target) {
-        String cacheKey = "video|" + realPath + "|" + fileSize + "|" + lastModified.toEpochMilli() + "|" + target;
-        byte[] cached = cachedThumbnail(cacheKey);
-        if (cached == null) {
-            boolean failed;
-            synchronized (failedVideoThumbnailCache) {
-                failed = failedVideoThumbnailCache.contains(cacheKey);
-            }
-            if (!failed) {
-                cached = generateVideoThumbnail(realPath, target);
-                if (cached != null) {
-                    cacheThumbnail(cacheKey, cached);
-                } else {
-                    synchronized (failedVideoThumbnailCache) {
-                        failedVideoThumbnailCache.add(cacheKey);
-                    }
-                }
-            }
-        }
-        if (cached == null) {
-            throw new cn.com.kingshine.downloadservice.exception.InvalidDownloadRequestException(
-                    "无法为该视频生成封面，当前支持 H.264 编码的 MP4/MOV/MKV 等常见格式");
-        }
-        return jpegResponse(cached, cacheKey);
+    private ResponseEntity<byte[]> jpegResponse(byte[] bytes, String cacheKey) {
+        HttpHeaders headers = new HttpHeaders();
+        headers.setContentType(IMAGE_JPEG);
+        headers.setContentLength(bytes.length);
+        headers.setCacheControl(CacheControl.maxAge(Duration.ofMinutes(10)).cachePrivate());
+        headers.setETag("\"" + Integer.toHexString(cacheKey.hashCode()) + "\"");
+        headers.set("X-Content-Type-Options", "nosniff");
+        return ResponseEntity.ok().headers(headers).body(bytes);
     }
 
     private byte[] cachedThumbnail(String cacheKey) {
@@ -290,16 +265,6 @@ public class AdminFileController {
         }
     }
 
-    private ResponseEntity<byte[]> jpegResponse(byte[] bytes, String cacheKey) {
-        HttpHeaders headers = new HttpHeaders();
-        headers.setContentType(IMAGE_JPEG);
-        headers.setContentLength(bytes.length);
-        headers.setCacheControl(CacheControl.maxAge(Duration.ofMinutes(10)).cachePrivate());
-        headers.setETag("\"" + Integer.toHexString(cacheKey.hashCode()) + "\"");
-        headers.set("X-Content-Type-Options", "nosniff");
-        return ResponseEntity.ok().headers(headers).body(bytes);
-    }
-
     private byte[] generateImageThumbnail(Path realPath, int targetSize) {
         try {
             BufferedImage source = ImageIO.read(realPath.toFile());
@@ -308,45 +273,6 @@ public class AdminFileController {
             }
             return encodeScaledJpeg(source, targetSize);
         } catch (Exception e) {
-            return null;
-        }
-    }
-
-    private byte[] generateVideoThumbnail(Path realPath, int targetSize) {
-        boolean acquired = false;
-        try {
-            videoThumbnailSemaphore.acquire();
-            acquired = true;
-            BufferedImage frame = extractVideoFrame(realPath);
-            if (frame == null || frame.getWidth() <= 0 || frame.getHeight() <= 0) {
-                return null;
-            }
-            return encodeScaledJpeg(frame, targetSize);
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            return null;
-        } catch (Throwable e) {
-            return null;
-        } finally {
-            if (acquired) {
-                videoThumbnailSemaphore.release();
-            }
-        }
-    }
-
-    private BufferedImage extractVideoFrame(Path realPath) {
-        File file = realPath.toFile();
-        try {
-            BufferedImage frame = AWTFrameGrab.getFrame(file, 1.0);
-            if (frame != null) {
-                return frame;
-            }
-        } catch (Throwable ignored) {
-            // 视频短于 1 秒或抽帧失败时回退到首帧
-        }
-        try {
-            return AWTFrameGrab.getFrame(file, 0.0);
-        } catch (Throwable ignored) {
             return null;
         }
     }
