@@ -78,7 +78,7 @@ curl -X POST http://127.0.0.1:22222/api/download-links \
 ### 4. 体验安卓客户端
 
 1. 准备一台 Android 10（API 29）及以上的手机，与后端服务处于同一局域网；
-2. 安装 APK：如果已有构建产物，可直接安装共享目录中的 `data/files/file-hub-client-v1.10.0-debug.apk`（该文件属于构建产物，不纳入 Git；其他机器从源码构建的方法见下文）；
+2. 安装 APK：如果已有构建产物，可直接安装共享目录中的 `data/files/file-hub-client-v1.10.1-debug.apk`（该文件属于构建产物，不纳入 Git；其他机器从源码构建的方法见下文）；
 3. 首次启动填写服务器地址：直连后端填 `http://<电脑局域网IP>:22222`；如果经过单端口路径前缀代理填 `http://<域名或IP>:<端口>/file-hub`；
 4. 点击“测试连接”，通过后保存即可浏览共享目录、上传/下载文件、查看图片和播放视频。
 
@@ -159,9 +159,9 @@ export ANDROID_HOME=/path/to/android-sdk
 ./gradlew :app:testDebugUnitTest :app:assembleDebug :app:lintDebug
 ```
 
-- 调试 APK 输出：`android-client/app/build/outputs/apk/debug/file-hub-client-v1.10.0-debug.apk`；
+- 调试 APK 输出：`android-client/app/build/outputs/apk/debug/file-hub-client-v1.10.1-debug.apk`；
 - 版本号在 `android-client/app/build.gradle.kts` 的 `appVersionName` / `appVersionCode` 中修改，APK 文件名自动带版本号；
-- 真机安装：开启 USB 调试后执行 `adb install -r android-client\app\build\outputs\apk\debug\file-hub-client-v1.10.0-debug.apk`；
+- 真机安装：开启 USB 调试后执行 `adb install -r android-client\app\build\outputs\apk\debug\file-hub-client-v1.10.1-debug.apk`；
 - 如需通过共享目录分发 APK：把 APK 复制到 `data/files/`（例如 `Copy-Item ... D:\workspace\kingshine\file-hub\data\files\`），`data/` 不纳入 Git；
 - 仅配置了 debug 签名，适合内网/自用体验；正式发布请在 Android Studio 中生成签名 APK 或自行配置 release 签名；
 - 客户端图片/视频播放依赖后端 `/api/admin/files/content`（inline + Range）、`/api/admin/files/thumbnail`，以及视频封面调整使用的 `/api/admin/files/thumbnail/meta` 与 `/api/admin/files/thumbnail/refresh` 接口，当前仓库后端代码已包含。
@@ -675,8 +675,8 @@ npm run build
 - 文件操作：新建文件夹、删除文件/空目录（需确认）、下载到系统下载目录；视频条目更多菜单提供「调整视频封面」，弹窗展示当前封面与状态，可输入抽帧秒数重新抽帧或恢复自动抽帧，成功后通过版本参数刷新列表/卡片封面缩略图
 - 上传：选择文件或文件夹（SAF）、按服务端分片大小分片断点上传、暂停/继续/取消/重试、409 冲突提供“覆盖并重试”、任务持久化到本地，未完成任务重启后可继续；上传完成自动刷新目录
 - 动态共享目录管理：查看静态/动态目录与缺失策略、动态开关状态与配置文件路径；动态开启时支持新增、编辑、删除，删除/修改后提示失效链接数、清理上传任务数，静态目录只读
-- 图片查看器：HorizontalPager 左右滑动切换上一张/下一张、双指缩放、双击放大/还原、拖动平移、相邻图片预加载；目录缩略图走 `/api/admin/files/thumbnail`，大图走 `/api/admin/files/content`；关闭后保留进入前的目录、搜索状态与滚动位置，不再跳回首页
-- 图片自动播放：可开关幻灯片轮播，间隔可选 2/3/5/10 秒，用户手动滑动时自动暂停
+- 图片查看器：HorizontalPager 无限循环左右滑动切换上一张/下一张（首尾无缝衔接）、双指缩放、双击放大/还原、拖动平移、预组合相邻页面实现相邻图片预加载；目录缩略图走 `/api/admin/files/thumbnail`，大图走 `/api/admin/files/content`；关闭后保留进入前的目录、搜索状态与滚动位置，不再跳回首页
+- 图片自动播放：可开关幻灯片轮播，间隔可选 2/3/5/10 秒，用户手动滑动时自动暂停；翻页动画独立于计时协程执行，避免切换过半时被取消导致画面卡在半页，末张之后无缝回到第一张
 - 视频播放：Media3 ExoPlayer 直接通过服务端 `/api/admin/files/content` 的 Range 接口流式播放 MP4/WebM/MKV 等 Android 支持的格式；支持拖动进度条、播放/暂停、前进/后退 10 秒、音量滑块与静音、倍速（0.5x–2x）、全屏横屏切换、缓冲/错误重试；顶部控制栏提供「设为封面」按钮，把当前播放进度（秒）提交给封面重抽接口并立即刷新缩略图缓存版本；关闭后保留进入前的目录、搜索状态与滚动位置
 - 传输任务面板：集中查看上传/下载进度、状态与操作按钮；支持多选文件上传、清空已结束任务；传输完成不再弹出 Snackbar 提示，失败/冲突/下载失败任务在传输按钮上显示红色感叹号角标，打开面板时异常任务优先置顶展示；支持“自动清理已完成任务”开关（持久化保存，开启后完成的上传/下载任务直接静默移除，仅保留异常与进行中的任务）
 - 界面与交互：固定面包屑导航（从 `/` 开始，依次为共享目录名与子目录；`/` 下仅显示根目录）；折叠搜索面板（搜索入口在顶栏，默认不占空间）、排序与面包屑同行、多选文件上传、列表下拉刷新（顶栏不再放刷新按钮）；系统返回键优先关闭搜索/返回上一级目录，在共享目录根目录返回 `/`，位于 `/` 才弹出退出确认；图片/视频查看页作为全屏覆盖层显示，底层浏览界面保持组合，关闭媒体后保留目录、搜索与滚动位置；主界面透明 Scaffold + 半透明圆角卡片
@@ -686,6 +686,6 @@ npm run build
 
 Android 客户端所需 JDK 17 / Android SDK 35 / Gradle Wrapper 环境要求、命令行构建与测试命令、APK 输出路径及真机安装步骤见上文 [构建与运行](#构建与运行) 中的“Android 客户端”小节。
 
-- 调试 APK 输出：`android-client/app/build/outputs/apk/debug/file-hub-client-v1.10.0-debug.apk`（版本号由 `app/build.gradle.kts` 的 `appVersionName` 控制，文件名自动带版本；debug 签名仅用于测试，正式发布需自行配置 release 签名）。
+- 调试 APK 输出：`android-client/app/build/outputs/apk/debug/file-hub-client-v1.10.1-debug.apk`（版本号由 `app/build.gradle.kts` 的 `appVersionName` 控制，文件名自动带版本；debug 签名仅用于测试，正式发布需自行配置 release 签名）。
 - 运行单元测试与静态检查：`cd android-client` 后执行 `.\gradlew.bat :app:testDebugUnitTest :app:lintDebug`（Linux/macOS 使用 `./gradlew`）。
 - 当前验证环境无 Android 模拟器/真机，已完成 Gradle 构建、单元测试、Android Lint 以及后端接口契约联调；安装到真机后可直接在首次启动页填写服务地址使用。正式环境建议在服务端前加 HTTPS 反向代理，客户端默认允许 HTTP 仅用于内网联调。

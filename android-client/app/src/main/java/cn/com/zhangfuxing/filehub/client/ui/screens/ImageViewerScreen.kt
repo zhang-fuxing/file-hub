@@ -47,6 +47,7 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -69,8 +70,8 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import cn.com.zhangfuxing.filehub.client.data.FileEntry
 import cn.com.zhangfuxing.filehub.client.ui.AppViewModel
+import cn.com.zhangfuxing.filehub.client.util.InfinitePages
 import cn.com.zhangfuxing.filehub.client.util.formatSize
-import coil.imageLoader
 import coil.request.ImageRequest
 import coil.compose.SubcomposeAsyncImage
 import kotlinx.coroutines.Job
@@ -94,7 +95,11 @@ fun ImageViewerScreen(
     val context = LocalContext.current
     val view = LocalView.current
     val safeInitial = initialIndex.coerceIn(0, images.lastIndex)
-    val pagerState = rememberPagerState(initialPage = safeInitial, pageCount = { images.size })
+    val pagerState = rememberPagerState(
+        initialPage = InfinitePages.initialPage(safeInitial, images.size),
+        pageCount = { InfinitePages.pageCount(images.size) }
+    )
+    val coroutineScope = rememberCoroutineScope()
     var autoPlay by remember { mutableStateOf(false) }
     var intervalSeconds by remember { mutableIntStateOf(3) }
     var controlsVisible by remember { mutableStateOf(true) }
@@ -127,25 +132,18 @@ fun ImageViewerScreen(
     LaunchedEffect(autoPlay, intervalSeconds, pagerState.currentPage, images.size, isDragged) {
         if (autoPlay && images.size > 1 && !isDragged) {
             delay(intervalSeconds * 1000L)
-            val next = (pagerState.currentPage + 1) % images.size
-            pagerState.animateScrollToPage(next)
+            // 动画放到组合作用域的协程中执行：翻页过半时 currentPage 会变化并重启当前 effect，
+            // 若在此 effect 内直接执行 animateScrollToPage，动画协程会被取消，Pager 停在半页位置。
+            if (!pagerState.isScrollInProgress) {
+                coroutineScope.launch {
+                    pagerState.animateScrollToPage(pagerState.currentPage + 1)
+                }
+            }
         }
     }
 
-    LaunchedEffect(pagerState.currentPage, images.size) {
-        val loader = context.imageLoader
-        listOf(pagerState.currentPage - 1, pagerState.currentPage + 1)
-            .filter { it in images.indices }
-            .forEach { index ->
-                loader.enqueue(
-                    ImageRequest.Builder(context)
-                        .data(viewModel.mediaUrl(images[index]))
-                        .build()
-                )
-            }
-    }
-
-    val currentEntry = images[pagerState.currentPage.coerceIn(0, images.lastIndex)]
+    val currentImageIndex = InfinitePages.imageIndex(pagerState.currentPage, images.size)
+    val currentEntry = images[currentImageIndex]
 
     Box(
         modifier = Modifier
@@ -154,9 +152,10 @@ fun ImageViewerScreen(
     ) {
         HorizontalPager(
             state = pagerState,
+            beyondViewportPageCount = 1,
             modifier = Modifier.fillMaxSize()
         ) { page ->
-            val entry = images[page]
+            val entry = images[InfinitePages.imageIndex(page, images.size)]
             ZoomableImage(
                 url = viewModel.mediaUrl(entry),
                 contentDescription = entry.name,
@@ -190,7 +189,7 @@ fun ImageViewerScreen(
                         overflow = TextOverflow.Ellipsis
                     )
                     Text(
-                        "${pagerState.currentPage + 1} / ${images.size}  ·  ${formatSize(currentEntry.size)}  ·  双指缩放",
+                        "${currentImageIndex + 1} / ${images.size}  ·  ${formatSize(currentEntry.size)}  ·  双指缩放",
                         color = Color.White.copy(alpha = 0.75f),
                         style = MaterialTheme.typography.labelSmall
                     )
@@ -277,6 +276,12 @@ private fun ZoomableImage(
     var scale by remember(url) { mutableFloatStateOf(1f) }
     var offset by remember(url) { mutableStateOf(Offset.Zero) }
     var containerSize by remember(url) { mutableStateOf(IntSize.Zero) }
+    val imageRequest = remember(url) {
+        ImageRequest.Builder(context)
+            .data(url)
+            .crossfade(true)
+            .build()
+    }
 
     Box(
         modifier = Modifier
@@ -353,10 +358,7 @@ private fun ZoomableImage(
         contentAlignment = Alignment.Center
     ) {
         SubcomposeAsyncImage(
-            model = ImageRequest.Builder(context)
-                .data(url)
-                .crossfade(true)
-                .build(),
+            model = imageRequest,
             contentDescription = contentDescription,
             contentScale = ContentScale.Fit,
             modifier = Modifier
