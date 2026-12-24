@@ -90,14 +90,14 @@ curl -X POST http://127.0.0.1:22222/api/download-links \
 | 后端 | Maven | 3.9+（也可使用项目内 Maven Wrapper：Windows 用 `mvnw.cmd`，Linux/macOS 用 `./mvnw`） |
 | 后端（可选） | Redis | 默认 `file-hub.store.type=redis` 时需要；快速体验可切换 SQLite/H2。有密码时用 `SPRING_DATA_REDIS_PASSWORD`，可选 `SPRING_DATA_REDIS_DATABASE` |
 | 管理页前端（可选） | Node.js + npm | 仅修改 `frontend/` 源码时需要：Node.js 20 LTS+、npm 9+（已用 Node v22 / npm 10 验证）；只运行后端不需要 Node.js |
-| Android 客户端 | JDK | 17+（Android Gradle Plugin 8.7.3 要求；建议使用 JDK 17） |
+| Android 客户端 | JDK | 17+（Android Gradle Plugin 8.7.3 最低要求；已用 JDK 17 与 JDK 21 验证，可统一使用 JDK 21） |
 | Android 客户端 | Android SDK | 需安装 `platform-tools`、`platforms;android-35`、`build-tools;35.0.0`；`compileSdk = 35`、`targetSdk = 35`、`minSdk = 29` |
 | Android 客户端 | Gradle | 无需单独安装，项目自带 Gradle Wrapper（Gradle 8.9，首次构建自动下载）；手动安装时需 Gradle 8.9+ |
 | Android 客户端 | 工具/设备 | 可选 Android Studio（支持 AGP 8.7 的版本，如 Ladybug 2024.2+）或纯命令行；真机/模拟器 Android 10（API 29）及以上 |
 | 服务端安装包（可选） | JDK + 平台工具 | `jpackage` 需要 JDK 21+；Windows 生成 exe/msi 需安装 WiX Toolset 并加入 `PATH`；Linux deb/rpm 需 `dpkg-deb`、`fakeroot`、`rpm-build` 等，详见 `packaging/README.md` |
 | 其他 | Git / 网络 | Git 用于拉取代码；首次 Maven/Gradle/npm 构建需联网下载依赖（Gradle 已配置阿里云/腾讯云镜像） |
 
-> 如果一台机器同时开发后端和 Android 客户端，可安装 JDK 21（后端）和 JDK 17（Android）两套，按需切换 `JAVA_HOME`；Android 构建不要使用低于 JDK 17 的版本。
+> Android 客户端已用 JDK 17 和 JDK 21 分别验证构建、单测与 Lint；如果一台机器同时开发后端和 Android 客户端，可以只安装 JDK 21 统一使用，也可以安装 JDK 21 + JDK 17 两套按需切换 `JAVA_HOME`。Android 工程的 `compileOptions` / `kotlinOptions` 目标仍固定为 Java 17，构建 JDK 版本不会改变产物的字节码目标。
 
 ## 构建与运行
 

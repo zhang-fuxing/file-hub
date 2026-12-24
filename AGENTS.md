@@ -102,14 +102,14 @@ FileHub（原名 `download-service`，已重命名并迁移）不是一个单纯
 |---|---|---|
 | 后端构建/运行 | JDK 21+、Maven 3.9+ | `D:\env\java\21`、`D:\env\maven\3.9.9\bin\mvn.cmd` |
 | 前端构建（可选） | Node.js 20 LTS+、npm 9+ | 系统 PATH 中 `node` / `npm` |
-| Android 构建 | JDK 17+（建议 17）、Android SDK `platform-tools`、`platforms;android-35`、`build-tools;35.0.0` | `D:\env\java\17`、`D:\env\android-sdk` |
+| Android 构建 | JDK 17+（已用 JDK 17 和 JDK 21 验证，可与后端统一使用 JDK 21）、Android SDK `platform-tools`、`platforms;android-35`、`build-tools;35.0.0` | `D:\env\java\17` 或 `D:\env\java\21`、`D:\env\android-sdk` |
 | Redis（可选） | 默认 `store.type=redis` 时需要 | `D:\app\Redis-8.10.1`，本机 `127.0.0.1:6379`（密码以本机实际配置/README 测试命令为准） |
 | jpackage | JDK 21+；Windows 生成 exe/msi 需 WiX Toolset 在 PATH | 同 JDK 21 |
 | Android 真机 | Android 10（API 29）及以上，USB 调试 | `adb` 位于 SDK `platform-tools` |
 
 注意：
 
-- 后端和 Android 可以使用两套 JDK，命令行里显式指定 `JAVA_HOME`，不要互相污染。
+- 后端和 Android 可以使用两套 JDK，也可以都用 JDK 21（Android 工程已实测 JDK 21 可完成单测、Lint、assembleDebug；`compileOptions` / `kotlinOptions` 仍保持字节码目标 Java 17）。命令行里显式指定 `JAVA_HOME`，不要互相污染。
 - **Windows 上重命名/删除 Android 工程目录前先执行 `adb kill-server`**：adb server 是常驻进程，会继承启动时工作目录并锁住旧目录；杀掉 IDEA/Gradle 不会释放该句柄。
 - `android-client/local.properties` 是机器相关文件，不提交；可用 `ANDROID_HOME` 环境变量代替。
 
@@ -154,7 +154,7 @@ mvn package -DskipTests
 
 ```powershell
 cd android-client
-$env:JAVA_HOME = "D:\env\java\17"
+$env:JAVA_HOME = "D:\env\java\17"   # 已用 JDK 21 验证通过，也可直接使用 JDK 21
 $env:ANDROID_HOME = "D:\env\android-sdk"
 $env:Path = "$env:JAVA_HOME\bin;$env:Path"
 
