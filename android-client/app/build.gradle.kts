@@ -1,3 +1,6 @@
+import java.io.FileInputStream
+import java.util.Properties
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
@@ -6,6 +9,24 @@ plugins {
 
 val appVersionName = "1.10.1"
 val appVersionCode = 14
+
+val keystorePropertiesFile = rootProject.file("keystore.properties")
+val keystoreProperties = Properties().apply {
+    if (keystorePropertiesFile.exists()) {
+        FileInputStream(keystorePropertiesFile).use { load(it) }
+    }
+}
+val releaseKeystoreFile: File? = keystoreProperties.getProperty("storeFile")
+    ?.takeIf { it.isNotBlank() }
+    ?.let { rootProject.file(it) }
+
+if (gradle.startParameter.taskNames.any { it.contains("Release") } &&
+    (releaseKeystoreFile == null || !releaseKeystoreFile.exists())
+) {
+    throw GradleException(
+        "缺少 release 签名配置：请在 android-client/ 下提供 keystore.properties 与 keystore/file-hub-release.jks（可从备份恢复）"
+    )
+}
 
 android {
     namespace = "cn.com.zhangfuxing.filehub.client"
@@ -19,9 +40,25 @@ android {
         versionName = appVersionName
     }
 
+    signingConfigs {
+        if (releaseKeystoreFile != null && releaseKeystoreFile.exists()) {
+            create("release") {
+                storeFile = releaseKeystoreFile
+                storePassword = keystoreProperties.getProperty("storePassword")
+                keyAlias = keystoreProperties.getProperty("keyAlias")
+                keyPassword = keystoreProperties.getProperty("keyPassword")
+                enableV1Signing = true
+                enableV2Signing = true
+                enableV3Signing = true
+            }
+        }
+    }
+
     buildTypes {
         release {
             isMinifyEnabled = false
+            isDebuggable = false
+            signingConfig = signingConfigs.findByName("release")
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
