@@ -21,6 +21,9 @@ import {
 const PAGE_SIZE = 200
 const ROW_HEIGHT = 64
 const OVERSCAN = 6
+const GRID_OVERSCAN_ROWS = 2
+const VIEW_MODE_KEY = 'download-service-view-mode'
+const viewMode = ref(localStorage.getItem(VIEW_MODE_KEY) === 'grid' ? 'grid' : 'list')
 
 const roots = ref([])
 const currentRoot = ref('')
@@ -53,6 +56,7 @@ const scrollContainer = ref(null)
 const listHead = ref(null)
 const scrollTop = ref(0)
 const viewportHeight = ref(600)
+const viewportWidth = ref(800)
 const headerHeight = ref(42)
 
 const newFolderModal = ref(false)
@@ -130,7 +134,7 @@ const virtualHeight = computed(() => entries.value.length * ROW_HEIGHT)
 
 const visibleRows = computed(() => {
   const count = entries.value.length
-  if (!count) return []
+  if (!count || viewMode.value !== 'list') return []
   const startIndex = Math.max(
     0,
     Math.floor(Math.max(0, scrollTop.value - headerHeight.value) / ROW_HEIGHT) - OVERSCAN
@@ -148,6 +152,72 @@ const visibleRows = computed(() => {
     })
   }
   return rows
+})
+
+const gridLayout = computed(() => {
+  const width = Math.max(280, viewportWidth.value || 800)
+  const compact = width <= 640
+  const tablet = width <= 900
+  const gap = compact ? 10 : 14
+  const paddingX = compact ? 10 : 16
+  const paddingTop = compact ? 10 : 14
+  const paddingBottom = compact ? 16 : 20
+  const minCardWidth = compact ? 132 : tablet ? 144 : 164
+  const availableWidth = Math.max(minCardWidth, width - paddingX * 2)
+  const columns = Math.max(1, Math.floor((availableWidth + gap) / (minCardWidth + gap)))
+  const cardWidth = Math.floor((availableWidth - gap * (columns - 1)) / columns)
+  const previewHeight = Math.max(84, Math.round(cardWidth * 0.72))
+  const cardHeight = previewHeight + 74
+  const rowHeight = cardHeight + gap
+  const totalRows = entries.value.length ? Math.ceil(entries.value.length / columns) : 0
+  const contentHeight = totalRows ? paddingTop + totalRows * rowHeight - gap + paddingBottom : 0
+  return {
+    columns,
+    gap,
+    paddingX,
+    paddingTop,
+    paddingBottom,
+    cardWidth,
+    previewHeight,
+    cardHeight,
+    rowHeight,
+    totalRows,
+    contentHeight
+  }
+})
+
+const visibleCards = computed(() => {
+  if (viewMode.value !== 'grid') return []
+  const count = entries.value.length
+  if (!count) return []
+  const layout = gridLayout.value
+  const firstRow = Math.max(
+    0,
+    Math.floor(Math.max(0, scrollTop.value - layout.paddingTop) / layout.rowHeight) - GRID_OVERSCAN_ROWS
+  )
+  const visibleRowCount = Math.ceil((viewportHeight.value || 600) / layout.rowHeight) + GRID_OVERSCAN_ROWS * 2
+  const lastRow = Math.min(layout.totalRows, firstRow + visibleRowCount)
+  const startIndex = firstRow * layout.columns
+  const endIndex = Math.min(count, lastRow * layout.columns)
+  const cards = []
+  for (let index = startIndex; index < endIndex; index++) {
+    const entry = entries.value[index]
+    const row = Math.floor(index / layout.columns)
+    const column = index % layout.columns
+    const x = layout.paddingX + column * (layout.cardWidth + layout.gap)
+    const y = layout.paddingTop + row * layout.rowHeight
+    cards.push({
+      entry,
+      index,
+      key: `${entry.root || ''}:${entry.path || entry.name}:${index}`,
+      style: {
+        transform: `translate3d(${x}px, ${y}px, 0)`,
+        width: `${layout.cardWidth}px`,
+        height: `${layout.cardHeight}px`
+      }
+    })
+  }
+  return cards
 })
 
 const statusLabels = {
@@ -242,12 +312,18 @@ function updateViewport() {
   const container = scrollContainer.value
   if (container) {
     viewportHeight.value = container.clientHeight || window.innerHeight
+    viewportWidth.value = container.clientWidth || window.innerWidth
     scrollTop.value = container.scrollTop
   } else {
     viewportHeight.value = window.innerHeight
+    viewportWidth.value = window.innerWidth
   }
   const head = listHead.value
   headerHeight.value = head && head.offsetParent !== null ? head.offsetHeight : 0
+}
+
+function loadMoreThreshold() {
+  return viewMode.value === 'grid' ? gridLayout.value.rowHeight * 2 : ROW_HEIGHT * 8
 }
 
 function onScroll(event) {
@@ -256,7 +332,7 @@ function onScroll(event) {
   viewportHeight.value = container.clientHeight
   if (hasMore.value && !loadingInitial.value && !loadingMore.value && !loadMoreError.value) {
     const distanceToBottom = container.scrollHeight - container.scrollTop - container.clientHeight
-    if (distanceToBottom < ROW_HEIGHT * 8) {
+    if (distanceToBottom < loadMoreThreshold()) {
       loadMore()
     }
   }
@@ -266,9 +342,42 @@ function maybeLoadMore() {
   if (!hasMore.value || loadingInitial.value || loadingMore.value || loadMoreError.value) return
   const container = scrollContainer.value
   if (!container) return
-  if (container.scrollHeight <= container.scrollTop + container.clientHeight + ROW_HEIGHT * 3) {
+  if (container.scrollHeight <= container.scrollTop + container.clientHeight + loadMoreThreshold() * 0.4) {
     loadMore()
   }
+}
+
+function currentFirstVisibleIndex() {
+  const offset = Math.max(0, scrollTop.value - headerHeight.value)
+  if (viewMode.value === 'grid') {
+    const layout = gridLayout.value
+    return Math.floor(offset / layout.rowHeight) * layout.columns
+  }
+  return Math.floor(offset / ROW_HEIGHT)
+}
+
+async function setViewMode(mode) {
+  if (mode !== 'list' && mode !== 'grid') return
+  if (viewMode.value === mode) return
+  const anchorIndex = currentFirstVisibleIndex()
+  viewMode.value = mode
+  localStorage.setItem(VIEW_MODE_KEY, mode)
+  await nextTick()
+  updateViewport()
+  const container = scrollContainer.value
+  if (!container) return
+  let targetTop = 0
+  if (anchorIndex > 0) {
+    if (mode === 'grid') {
+      const layout = gridLayout.value
+      const row = Math.floor(anchorIndex / layout.columns)
+      targetTop = layout.paddingTop + row * layout.rowHeight
+    } else {
+      targetTop = headerHeight.value + anchorIndex * ROW_HEIGHT
+    }
+  }
+  container.scrollTop = targetTop
+  scrollTop.value = container.scrollTop
 }
 
 async function reloadEntries() {
@@ -962,6 +1071,28 @@ onBeforeUnmount(() => {
               <AppIcon :name="orderInput === 'asc' ? 'arrowUp' : 'arrowDown'" :size="15" />
               <span>{{ orderInput === 'asc' ? '升序' : '降序' }}</span>
             </button>
+            <div class="view-toggle" role="group" aria-label="显示方式">
+              <button
+                class="view-toggle-btn"
+                :class="{ active: viewMode === 'list' }"
+                :aria-pressed="viewMode === 'list'"
+                title="列表视图"
+                aria-label="列表视图"
+                @click="setViewMode('list')"
+              >
+                <AppIcon name="list" :size="17" />
+              </button>
+              <button
+                class="view-toggle-btn"
+                :class="{ active: viewMode === 'grid' }"
+                :aria-pressed="viewMode === 'grid'"
+                title="卡片视图"
+                aria-label="卡片视图"
+                @click="setViewMode('grid')"
+              >
+                <AppIcon name="grid" :size="17" />
+              </button>
+            </div>
           </div>
         </div>
 
@@ -996,7 +1127,7 @@ onBeforeUnmount(() => {
           </div>
 
           <div v-else ref="scrollContainer" class="file-scroll" @scroll.passive="onScroll">
-            <div v-if="!loadingInitial && entries.length" ref="listHead" class="file-list-head">
+            <div v-if="!loadingInitial && entries.length && viewMode === 'list'" ref="listHead" class="file-list-head">
               <div class="cell-icon"></div>
               <div class="cell-name">名称</div>
               <div class="cell-size">大小</div>
@@ -1005,16 +1136,78 @@ onBeforeUnmount(() => {
             </div>
 
             <template v-if="loadingInitial">
-              <div v-for="n in 6" :key="n" class="skeleton-row">
-                <div class="skeleton-box icon"></div>
-                <div class="skeleton-line"></div>
-                <div class="skeleton-line short"></div>
-                <div class="skeleton-line short"></div>
+              <div
+                v-if="viewMode === 'grid'"
+                class="grid-skeleton"
+                :style="{
+                  gridTemplateColumns: `repeat(${gridLayout.columns}, minmax(0, 1fr))`,
+                  padding: `${gridLayout.paddingTop}px ${gridLayout.paddingX}px ${gridLayout.paddingBottom}px`,
+                  gap: `${gridLayout.gap}px`
+                }"
+              >
+                <div v-for="n in 8" :key="n" class="skeleton-card">
+                  <div class="skeleton-box card-preview-skeleton" :style="{ height: gridLayout.previewHeight + 'px' }"></div>
+                  <div class="skeleton-line"></div>
+                  <div class="skeleton-line short"></div>
+                </div>
               </div>
+              <template v-else>
+                <div v-for="n in 6" :key="n" class="skeleton-row">
+                  <div class="skeleton-box icon"></div>
+                  <div class="skeleton-line"></div>
+                  <div class="skeleton-line short"></div>
+                  <div class="skeleton-line short"></div>
+                </div>
+              </template>
             </template>
 
             <template v-else-if="entries.length">
-              <div class="virtual-spacer" :style="{ height: virtualHeight + 'px' }">
+              <div v-if="viewMode === 'grid'" class="virtual-grid" :style="{ height: gridLayout.contentHeight + 'px' }">
+                <article
+                  v-for="card in visibleCards"
+                  :key="card.key"
+                  class="file-card virtual-card"
+                  :class="{ 'is-dir': card.entry.type === 'directory', 'is-file': card.entry.type === 'file' }"
+                  :style="card.style"
+                  :tabindex="card.entry.type === 'directory' ? 0 : -1"
+                  @click="openEntry(card.entry)"
+                  @keyup.enter="openEntry(card.entry)"
+                >
+                  <div class="card-preview" :class="card.entry.type" :style="{ height: gridLayout.previewHeight + 'px' }">
+                    <AppIcon v-if="card.entry.type === 'directory'" name="folder" :size="44" />
+                    <FileThumbnail
+                      v-else
+                      :entry="card.entry"
+                      :root="entryRoot(card.entry)"
+                      :size="256"
+                      :icon-size="38"
+                    />
+                    <div class="card-actions" @click.stop @keyup.enter.stop>
+                      <button
+                        v-if="card.entry.type === 'file'"
+                        class="card-action-btn"
+                        :title="`下载 ${card.entry.name}`"
+                        :aria-label="`下载 ${card.entry.name}`"
+                        @click="downloadEntry(card.entry)"
+                      >
+                        <AppIcon name="download" :size="16" />
+                      </button>
+                      <button
+                        class="card-action-btn danger"
+                        :title="`删除 ${card.entry.name}`"
+                        :aria-label="`删除 ${card.entry.name}`"
+                        @click="askDelete(card.entry)"
+                      >
+                        <AppIcon name="trash" :size="16" />
+                      </button>
+                    </div>
+                  </div>
+                  <div class="card-name" :title="card.entry.name">{{ card.entry.name }}</div>
+                  <div class="card-meta" :title="mobileEntryMeta(card.entry)">{{ mobileEntryMeta(card.entry) }}</div>
+                </article>
+              </div>
+
+              <div v-else class="virtual-spacer" :style="{ height: virtualHeight + 'px' }">
                 <div
                   v-for="row in visibleRows"
                   :key="row.key"

@@ -90,6 +90,16 @@ const paths = {
   arrowDown: [
     'M12 5v14',
     'M6 13l6 6 6-6'
+  ],
+  list: [
+    'M8 6h12M8 12h12M8 18h12',
+    'M4 6h.01M4 12h.01M4 18h.01'
+  ],
+  grid: [
+    'M4 4h6v6H4z',
+    'M14 4h6v6h-6z',
+    'M4 14h6v6H4z',
+    'M14 14h6v6h-6z'
   ]
 }
 </script>

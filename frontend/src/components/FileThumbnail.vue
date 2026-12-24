@@ -6,7 +6,8 @@ import AppIcon from './AppIcon.vue'
 const props = defineProps({
   entry: { type: Object, required: true },
   root: { type: String, required: true },
-  size: { type: Number, default: 160 }
+  size: { type: Number, default: 160 },
+  iconSize: { type: [Number, String], default: 22 }
 })
 
 const IMAGE_EXTENSIONS = new Set(['jpg', 'jpeg', 'png', 'gif', 'bmp', 'webp', 'avif'])
@@ -48,7 +49,7 @@ const fallbackIcon = computed(() => {
 
 <template>
   <span class="thumb-frame" :class="kind || 'generic'">
-    <AppIcon :name="fallbackIcon" :size="22" />
+    <AppIcon :name="fallbackIcon" :size="iconSize" />
     <img
       v-if="kind && !failed"
       :key="src"
