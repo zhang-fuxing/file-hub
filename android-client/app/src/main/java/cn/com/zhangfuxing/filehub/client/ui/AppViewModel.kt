@@ -94,7 +94,11 @@ data class BrowserState(
 
 sealed interface MediaTarget {
     data class ImageViewer(val images: List<FileEntry>, val initialIndex: Int) : MediaTarget
-    data class VideoPlayer(val entry: FileEntry) : MediaTarget
+    data class VideoPlayer(
+        val entry: FileEntry,
+        val videos: List<FileEntry> = listOf(entry),
+        val index: Int = 0
+    ) : MediaTarget
 }
 
 class AppViewModel(application: Application) : AndroidViewModel(application) {
@@ -831,7 +835,20 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun openVideo(entry: FileEntry) {
-        _mediaTarget.value = MediaTarget.VideoPlayer(entry)
+        val videos = _browser.value.entries.filter { it.isVideo() }
+        val index = videos.indexOfFirst { it.root == entry.root && it.path == entry.path }
+        _mediaTarget.value = if (index >= 0) {
+            MediaTarget.VideoPlayer(entry, videos, index)
+        } else {
+            MediaTarget.VideoPlayer(entry)
+        }
+    }
+
+    fun playVideoAt(index: Int) {
+        val target = _mediaTarget.value as? MediaTarget.VideoPlayer ?: return
+        if (target.videos.isEmpty()) return
+        val next = Math.floorMod(index, target.videos.size)
+        _mediaTarget.value = MediaTarget.VideoPlayer(target.videos[next], target.videos, next)
     }
 
     fun closeMedia() {

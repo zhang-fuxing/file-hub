@@ -132,6 +132,9 @@ class MainActivity : ComponentActivity() {
                                     VideoPlayerScreen(
                                         viewModel = viewModel,
                                         entry = target.entry,
+                                        videos = target.videos,
+                                        index = target.index,
+                                        onSelectVideo = { viewModel.playVideoAt(it) },
                                         onClose = { viewModel.closeMedia() }
                                     )
                                 }

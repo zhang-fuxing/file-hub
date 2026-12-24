@@ -10,6 +10,7 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -23,6 +24,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.VolumeOff
@@ -33,6 +35,8 @@ import androidx.compose.material.icons.filled.FullscreenExit
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Replay10
+import androidx.compose.material.icons.filled.SkipNext
+import androidx.compose.material.icons.filled.SkipPrevious
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -84,6 +88,9 @@ import java.util.Locale
 fun VideoPlayerScreen(
     viewModel: AppViewModel,
     entry: FileEntry,
+    videos: List<FileEntry> = listOf(entry),
+    index: Int = 0,
+    onSelectVideo: (Int) -> Unit = {},
     onClose: () -> Unit
 ) {
     BackHandler(onBack = onClose)
@@ -91,6 +98,15 @@ fun VideoPlayerScreen(
     val view = LocalView.current
     val activity = context.findActivity()
     val mediaUrl = remember(entry.root, entry.path) { viewModel.mediaUrl(entry) }
+    val playlist = remember(videos, entry) { videos.ifEmpty { listOf(entry) } }
+    val currentIndex = remember(playlist, entry, index) {
+        val found = playlist.indexOfFirst { it.root == entry.root && it.path == entry.path }
+        when {
+            found >= 0 -> found
+            index in playlist.indices -> index
+            else -> 0
+        }
+    }
 
     val exoPlayer = remember(entry.root, entry.path) {
         ExoPlayer.Builder(context).build().apply {
@@ -115,6 +131,29 @@ fun VideoPlayerScreen(
     var controlsVisible by remember { mutableStateOf(true) }
     var coverSaving by remember { mutableStateOf(false) }
     var coverNotice by remember { mutableStateOf<String?>(null) }
+    var seekPreview by remember { mutableStateOf<Long?>(null) }
+    var seekDeltaSeconds by remember { mutableIntStateOf(0) }
+    var seekEndToken by remember { mutableIntStateOf(0) }
+
+    LaunchedEffect(seekEndToken) {
+        if (seekEndToken > 0) {
+            delay(650)
+            seekPreview = null
+        }
+    }
+
+    val goToVideo: (Int) -> Unit = { targetIndex ->
+        if (playlist.isNotEmpty()) {
+            val next = Math.floorMod(targetIndex, playlist.size)
+            if (next == currentIndex) {
+                exoPlayer.seekTo(0L)
+                exoPlayer.play()
+                controlsVisible = true
+            } else {
+                onSelectVideo(next)
+            }
+        }
+    }
 
     LaunchedEffect(coverNotice) {
         if (coverNotice != null) {
@@ -134,6 +173,22 @@ fun VideoPlayerScreen(
             exoPlayer.play()
             controlsVisible = true
         }
+    }
+
+    LaunchedEffect(exoPlayer) {
+        playerError = null
+        isSeeking = false
+        coverNotice = null
+        coverSaving = false
+        seekPreview = null
+        position = 0L
+        duration = 0L
+        bufferedPosition = 0L
+        playbackState = Player.STATE_BUFFERING
+        isPlaying = true
+        controlsVisible = true
+        exoPlayer.volume = volume
+        exoPlayer.setPlaybackSpeed(speed)
     }
 
     DisposableEffect(exoPlayer) {
@@ -236,7 +291,7 @@ fun VideoPlayerScreen(
             modifier = Modifier.fillMaxSize()
         )
 
-        // 手势层：单击显示/隐藏控制面板，双击暂停/播放
+        // 手势层：单击显示/隐藏控制面板，双击暂停/播放，左右滑动快进/快退（右滑快进、左滑快退）
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -257,7 +312,84 @@ fun VideoPlayerScreen(
                         }
                     )
                 }
+                .pointerInput(exoPlayer) {
+                    var startPosition = 0L
+                    var accumulated = 0f
+                    detectHorizontalDragGestures(
+                        onDragStart = {
+                            startPosition = exoPlayer.currentPosition.coerceAtLeast(0L)
+                            accumulated = 0f
+                            seekDeltaSeconds = 0
+                            seekPreview = startPosition
+                            seekEndToken = 0
+                        },
+                        onDragCancel = {
+                            seekPreview = null
+                        },
+                        onHorizontalDrag = { change, dragAmount ->
+                            change.consume()
+                            accumulated += dragAmount
+                            val rawDuration = exoPlayer.duration
+                            val maxDuration = if (rawDuration == C.TIME_UNSET || rawDuration <= 0L) 0L else rawDuration
+                            val width = size.width.coerceAtLeast(1)
+                            val span = when {
+                                maxDuration > 0L -> maxDuration.coerceIn(15_000L, 120_000L)
+                                else -> 60_000L
+                            }
+                            val delta = (accumulated / width * span).toLong()
+                            val target = if (maxDuration > 0L) {
+                                (startPosition + delta).coerceIn(0L, maxDuration)
+                            } else {
+                                (startPosition + delta).coerceAtLeast(0L)
+                            }
+                            seekPreview = target
+                            seekDeltaSeconds = ((target - startPosition) / 1000L).toInt()
+                        },
+                        onDragEnd = {
+                            val target = seekPreview
+                            if (target != null) {
+                                val rawDuration = exoPlayer.duration
+                                val clamped = if (rawDuration == C.TIME_UNSET || rawDuration <= 0L) {
+                                    target.coerceAtLeast(0L)
+                                } else {
+                                    target.coerceIn(0L, rawDuration)
+                                }
+                                exoPlayer.seekTo(clamped)
+                                position = clamped
+                                seekPreview = clamped
+                                seekEndToken += 1
+                            }
+                        }
+                    )
+                }
         )
+
+        seekPreview?.let { preview ->
+            val hint = when {
+                seekDeltaSeconds > 0 -> "快进 +${seekDeltaSeconds} 秒"
+                seekDeltaSeconds < 0 -> "快退 ${-seekDeltaSeconds} 秒"
+                else -> "左右滑动调整进度"
+            }
+            Column(
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .padding(top = 104.dp)
+                    .background(Color.Black.copy(alpha = 0.68f), RoundedCornerShape(16.dp))
+                    .padding(horizontal = 18.dp, vertical = 10.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                Text(
+                    hint,
+                    color = Color.White,
+                    style = MaterialTheme.typography.titleMedium
+                )
+                Text(
+                    "${formatDurationMs(preview)} / ${formatDurationMs(duration)}",
+                    color = Color.White.copy(alpha = 0.78f),
+                    style = MaterialTheme.typography.labelMedium
+                )
+            }
+        }
 
         // 顶部标题栏
         AnimatedVisibility(
@@ -290,7 +422,16 @@ fun VideoPlayerScreen(
                         overflow = TextOverflow.Ellipsis
                     )
                     Text(
-                        formatSize(entry.size),
+                        buildString {
+                            append(formatSize(entry.size))
+                            if (playlist.size > 1) {
+                                append(" · 第 ")
+                                append(currentIndex + 1)
+                                append(" / ")
+                                append(playlist.size)
+                                append(" 个视频")
+                            }
+                        },
                         color = Color.White.copy(alpha = 0.75f),
                         style = MaterialTheme.typography.labelSmall
                     )
@@ -338,9 +479,21 @@ fun VideoPlayerScreen(
             exit = fadeOut()
         ) {
             Row(
-                horizontalArrangement = Arrangement.spacedBy(22.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
+                IconButton(
+                    onClick = { goToVideo(currentIndex - 1) },
+                    modifier = Modifier
+                        .background(Color.Black.copy(alpha = 0.45f), MaterialTheme.shapes.large)
+                        .size(46.dp)
+                ) {
+                    Icon(
+                        Icons.Default.SkipPrevious,
+                        contentDescription = "上一个视频",
+                        tint = Color.White
+                    )
+                }
                 IconButton(
                     onClick = {
                         val target = (exoPlayer.currentPosition - 10_000L).coerceAtLeast(0L)
@@ -348,7 +501,7 @@ fun VideoPlayerScreen(
                     },
                     modifier = Modifier
                         .background(Color.Black.copy(alpha = 0.45f), MaterialTheme.shapes.large)
-                        .size(52.dp)
+                        .size(50.dp)
                 ) {
                     Icon(Icons.Default.Replay10, contentDescription = "后退 10 秒", tint = Color.White)
                 }
@@ -356,20 +509,20 @@ fun VideoPlayerScreen(
                     onClick = togglePlayback,
                     modifier = Modifier
                         .background(Color.Black.copy(alpha = 0.55f), MaterialTheme.shapes.extraLarge)
-                        .size(68.dp)
+                        .size(64.dp)
                 ) {
                     if (playbackState == Player.STATE_BUFFERING) {
                         CircularProgressIndicator(
                             color = Color.White,
                             strokeWidth = 3.dp,
-                            modifier = Modifier.size(32.dp)
+                            modifier = Modifier.size(30.dp)
                         )
                     } else {
                         Icon(
                             if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
                             contentDescription = if (isPlaying) "暂停" else "播放",
                             tint = Color.White,
-                            modifier = Modifier.size(40.dp)
+                            modifier = Modifier.size(38.dp)
                         )
                     }
                 }
@@ -381,9 +534,21 @@ fun VideoPlayerScreen(
                     },
                     modifier = Modifier
                         .background(Color.Black.copy(alpha = 0.45f), MaterialTheme.shapes.large)
-                        .size(52.dp)
+                        .size(50.dp)
                 ) {
                     Icon(Icons.Default.Forward10, contentDescription = "前进 10 秒", tint = Color.White)
+                }
+                IconButton(
+                    onClick = { goToVideo(currentIndex + 1) },
+                    modifier = Modifier
+                        .background(Color.Black.copy(alpha = 0.45f), MaterialTheme.shapes.large)
+                        .size(46.dp)
+                ) {
+                    Icon(
+                        Icons.Default.SkipNext,
+                        contentDescription = "下一个视频",
+                        tint = Color.White
+                    )
                 }
             }
         }
