@@ -14,12 +14,14 @@ FileHub 是一个文件管理与传输服务：上游服务登记共享目录中
 
 > **安全提示**：按当前需求，管理页面与 `/api/admin/**` 管理接口**未启用用户认证**，仅适合内网/受信任环境或由上层网关限制访问来源；生产环境暴露到公网前请增加认证与访问控制。下载登记接口 `/api/download-links` 的 `X-API-Key` 鉴权保持不变。
 
-> **从 download-service 重命名**：项目根目录、Maven artifactId / JAR（`file-hub-0.0.1.jar`）、Java 包（`cn.com.kingshine.filehub`）、配置前缀（`file-hub.*`）、环境变量（`FILE_HUB_*`）、日志文件（`logs/file-hub.log`）、共享目录内部临时目录（`.file-hub`）、jpackage 与 WinSW 默认名称（`file-hub`）均已更新。已有部署升级时请注意：
+> **从 download-service 重命名**：项目根目录、Maven artifactId / JAR（`file-hub-0.0.1.jar`）、Java 包（`cn.com.zhangfuxing.filehub`）、配置前缀（`file-hub.*`）、环境变量（`FILE_HUB_*`）、日志文件（`logs/file-hub.log`）、共享目录内部临时目录（`.file-hub`）、jpackage 与 WinSW 默认名称（`file-hub`）均已更新。已有部署升级时请注意：
 > - 环境变量前缀由 `DOWNLOAD_*` 改为 `FILE_HUB_*`；
 > - Redis 默认 key 前缀改为 `file-hub:link:`，如需继续读取旧短链请设置 `FILE_HUB_REDIS_KEY_PREFIX=download:link:`；
 > - SQLite 默认库文件改为 `./data/file-hub.db`，如需沿用旧库请设置 `FILE_HUB_SQLITE_PATH=./data/download.db`；H2 默认前缀改为 `./data/file-hub`，可用 `FILE_HUB_H2_PATH=./data/download` 指回旧路径；
-> - 安卓客户端包名改为 `cn.com.kingshine.filehub.client`，与旧版属于不同应用，建议卸载旧版后安装新版，旧版本地设置与未完成任务不会继承；
+> - 安卓客户端包名改为 `cn.com.zhangfuxing.filehub.client`，与旧版属于不同应用，建议卸载旧版后安装新版，旧版本地设置与未完成任务不会继承；
 > - 动态共享目录配置文件路径保持 `./config/dynamic-roots.yml` 不变，已有配置可继续使用。
+
+> **包名重构说明**：Java/Maven 包前缀与 Android 包名已从 `cn.com.kingshine` 统一重构为 `cn.com.zhangfuxing`（后端包 `cn.com.zhangfuxing.filehub`、Android 包 `cn.com.zhangfuxing.filehub.client`）。后端接口、配置项与数据存储位置不变；Android 新包名与旧包 `cn.com.kingshine.filehub.client` 属于两个独立应用，旧版本地设置、后台和未完成任务不会继承，安装新版前可先卸载旧版。
 
 ## 快速体验
 
@@ -126,7 +128,7 @@ mvn clean package # 把新的管理页面打进 jar
 
 ### Android 客户端
 
-工程位于 `android-client/`（包名 `cn.com.kingshine.filehub.client`，Kotlin + Jetpack Compose + Material 3）。
+工程位于 `android-client/`（包名 `cn.com.zhangfuxing.filehub.client`，Kotlin + Jetpack Compose + Material 3）。
 
 **SDK 配置（任选其一）：**
 

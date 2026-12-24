@@ -4,15 +4,15 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
-val appVersionName = "1.7.0"
-val appVersionCode = 9
+val appVersionName = "1.7.1"
+val appVersionCode = 10
 
 android {
-    namespace = "cn.com.kingshine.filehub.client"
+    namespace = "cn.com.zhangfuxing.filehub.client"
     compileSdk = 35
 
     defaultConfig {
-        applicationId = "cn.com.kingshine.filehub.client"
+        applicationId = "cn.com.zhangfuxing.filehub.client"
         minSdk = 29
         targetSdk = 35
         versionCode = appVersionCode
