@@ -23,7 +23,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
@@ -150,7 +149,6 @@ fun BrowserScreen(
         pendingScrollIndex = null
     }
 
-    var rootMenuExpanded by remember { mutableStateOf(false) }
     var scopeMenuExpanded by remember { mutableStateOf(false) }
     var sortMenuExpanded by remember { mutableStateOf(false) }
     var showSearch by remember { mutableStateOf(false) }
@@ -169,7 +167,8 @@ fun BrowserScreen(
                     viewModel.clearSearch()
                 }
             }
-            state.path.isNotBlank() -> viewModel.navigateTo(parentPath(state.path))
+            state.selectedRoot != null && state.path.isNotBlank() -> viewModel.navigateTo(parentPath(state.path))
+            state.selectedRoot != null -> viewModel.navigateToVirtualRoot()
             else -> showExitDialog = true
         }
     }
@@ -189,9 +188,10 @@ fun BrowserScreen(
             it.status == UploadStatus.PENDING ||
             it.status == UploadStatus.PAUSED
     } + downloads.count { it.status == DownloadStatus.DOWNLOADING }
-    val selectedRootName = state.roots.firstOrNull { it.name == state.selectedRoot }?.name
-        ?: state.selectedRoot
-        ?: "选择共享目录"
+    val selectedRootName = state.selectedRoot?.let { name ->
+        state.roots.firstOrNull { it.name == name }?.name ?: name
+    }
+    val browsingVirtualRoot = state.selectedRoot == null && state.keyword.isBlank()
 
     Scaffold(
         containerColor = Color.Transparent,
@@ -250,41 +250,14 @@ fun BrowserScreen(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Box {
-                    TextButton(onClick = { rootMenuExpanded = true }) {
+                    TextButton(onClick = { viewModel.navigateToVirtualRoot() }) {
                         Icon(Icons.Default.Folder, contentDescription = null)
                         Spacer(Modifier.width(6.dp))
                         Text(
-                            selectedRootName,
+                            "/ 根目录",
                             maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.widthIn(max = 128.dp)
+                            overflow = TextOverflow.Ellipsis
                         )
-                        Icon(Icons.Default.ArrowDropDown, contentDescription = null)
-                    }
-                    DropdownMenu(
-                        expanded = rootMenuExpanded,
-                        onDismissRequest = { rootMenuExpanded = false }
-                    ) {
-                        state.roots.forEach { root ->
-                            DropdownMenuItem(
-                                text = {
-                                    Column {
-                                        Text(root.name)
-                                        if (root.source == "dynamic") {
-                                            Text(
-                                                "动态目录",
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = MaterialTheme.colorScheme.primary
-                                            )
-                                        }
-                                    }
-                                },
-                                onClick = {
-                                    rootMenuExpanded = false
-                                    viewModel.selectRoot(root.name)
-                                }
-                            )
-                        }
                     }
                 }
                 Spacer(Modifier.weight(1f))
@@ -342,6 +315,7 @@ fun BrowserScreen(
                     rootName = selectedRootName,
                     path = state.path,
                     onNavigate = viewModel::navigateTo,
+                    onNavigateRoot = viewModel::navigateToVirtualRoot,
                     modifier = Modifier.weight(1f)
                 )
                 Box {
@@ -432,6 +406,7 @@ fun BrowserScreen(
                     scope = state.scope,
                     total = state.total,
                     scopeMenuExpanded = scopeMenuExpanded,
+                    scopeSelectable = state.selectedRoot != null,
                     onKeywordChange = viewModel::updateKeyword,
                     onSubmitSearch = viewModel::submitSearch,
                     onClearSearch = viewModel::clearSearch,
@@ -505,10 +480,10 @@ fun BrowserScreen(
                                     Spacer(Modifier.height(10.dp))
                                     Text(
                                         when {
-                                            state.selectedRoot == null -> "暂无可用共享目录"
+                                            state.roots.isEmpty() && state.initialized -> "暂无可用共享目录"
                                             state.keyword.isNotBlank() -> "没有找到匹配的文件"
-                                            state.initialized -> "该目录为空，下拉可刷新"
-                                            else -> "正在加载…"
+                                            !state.initialized -> "正在加载…"
+                                            else -> "该目录为空，下拉可刷新"
                                         },
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
@@ -586,7 +561,12 @@ fun BrowserScreen(
                                         FileRow(
                                             entry = entry,
                                             thumbnailUrl = { viewModel.thumbnailUrl(entry) },
-                                            isCrossRoot = state.scope == "all" && entry.root != state.selectedRoot,
+                                            isCrossRoot = if (state.selectedRoot == null) {
+                                                !browsingVirtualRoot
+                                            } else {
+                                                state.scope == "all" && entry.root != state.selectedRoot
+                                            },
+                                            actionsEnabled = !browsingVirtualRoot,
                                             onClick = { openEntry(entry) },
                                             onViewImage = { viewModel.openImage(entry) },
                                             onPlayVideo = { viewModel.openVideo(entry) },
@@ -661,7 +641,12 @@ fun BrowserScreen(
                                     FileCard(
                                         entry = entry,
                                         thumbnailUrl = { viewModel.thumbnailUrl(entry) },
-                                        isCrossRoot = state.scope == "all" && entry.root != state.selectedRoot,
+                                        isCrossRoot = if (state.selectedRoot == null) {
+                                            !browsingVirtualRoot
+                                        } else {
+                                            state.scope == "all" && entry.root != state.selectedRoot
+                                        },
+                                        actionsEnabled = !browsingVirtualRoot,
                                         onClick = { openEntry(entry) },
                                         onViewImage = { viewModel.openImage(entry) },
                                         onPlayVideo = { viewModel.openVideo(entry) },
@@ -735,7 +720,7 @@ fun BrowserScreen(
         AlertDialog(
             onDismissRequest = { showExitDialog = false },
             title = { Text("退出程序") },
-            text = { Text("当前已位于共享目录根目录，是否退出程序？") },
+            text = { Text("当前已位于根目录 /，是否退出程序？") },
             confirmButton = {
                 TextButton(onClick = {
                     showExitDialog = false
@@ -766,9 +751,10 @@ fun BrowserScreen(
 
 @Composable
 private fun BreadcrumbRow(
-    rootName: String,
+    rootName: String?,
     path: String,
     onNavigate: (String) -> Unit,
+    onNavigateRoot: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val segments = pathSegments(path)
@@ -779,29 +765,46 @@ private fun BreadcrumbRow(
         verticalAlignment = Alignment.CenterVertically
     ) {
         TextButton(
-            onClick = { onNavigate("") },
+            onClick = onNavigateRoot,
             contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
         ) {
             Text(
-                rootName,
+                "/",
                 maxLines = 1,
-                fontWeight = FontWeight.Medium,
-                color = MaterialTheme.colorScheme.primary
+                fontWeight = FontWeight.Bold,
+                color = if (rootName == null) {
+                    MaterialTheme.colorScheme.primary
+                } else {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                }
             )
         }
-        var accumulated = ""
-        segments.forEach { segment ->
-            accumulated = joinPath(accumulated, segment)
-            Text(
-                "/",
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                style = MaterialTheme.typography.bodyMedium
-            )
+        if (rootName != null) {
             TextButton(
-                onClick = { onNavigate(accumulated) },
-                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
+                onClick = { onNavigate("") },
+                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp)
             ) {
-                Text(segment, maxLines = 1)
+                Text(
+                    rootName,
+                    maxLines = 1,
+                    fontWeight = FontWeight.Medium,
+                    color = MaterialTheme.colorScheme.primary
+                )
+            }
+            var accumulated = ""
+            segments.forEach { segment ->
+                accumulated = joinPath(accumulated, segment)
+                Text(
+                    "/",
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    style = MaterialTheme.typography.bodyMedium
+                )
+                TextButton(
+                    onClick = { onNavigate(accumulated) },
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
+                ) {
+                    Text(segment, maxLines = 1)
+                }
             }
         }
     }
@@ -813,6 +816,7 @@ private fun SearchPanel(
     scope: String,
     total: Long,
     scopeMenuExpanded: Boolean,
+    scopeSelectable: Boolean,
     onKeywordChange: (String) -> Unit,
     onSubmitSearch: () -> Unit,
     onClearSearch: () -> Unit,
@@ -865,39 +869,49 @@ private fun SearchPanel(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Box {
-                OutlinedButton(
-                    onClick = onToggleScopeMenu,
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
-                ) {
-                    Text(
-                        "范围: ${scopeChipLabel(scope)}",
-                        maxLines = 1,
-                        style = MaterialTheme.typography.labelMedium
-                    )
-                    Icon(
-                        Icons.Default.ArrowDropDown,
-                        contentDescription = null,
-                        modifier = Modifier.size(18.dp)
-                    )
+            if (scopeSelectable) {
+                Box {
+                    OutlinedButton(
+                        onClick = onToggleScopeMenu,
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                    ) {
+                        Text(
+                            "范围: ${scopeChipLabel(scope)}",
+                            maxLines = 1,
+                            style = MaterialTheme.typography.labelMedium
+                        )
+                        Icon(
+                            Icons.Default.ArrowDropDown,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                    DropdownMenu(
+                        expanded = scopeMenuExpanded,
+                        onDismissRequest = onDismissScopeMenu
+                    ) {
+                        DropdownMenuItem(
+                            text = { Text("当前目录") },
+                            onClick = { onSelectScope("directory") }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("当前目录及子目录") },
+                            onClick = { onSelectScope("subtree") }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("全部共享目录及子目录") },
+                            onClick = { onSelectScope("all") }
+                        )
+                    }
                 }
-                DropdownMenu(
-                    expanded = scopeMenuExpanded,
-                    onDismissRequest = onDismissScopeMenu
-                ) {
-                    DropdownMenuItem(
-                        text = { Text("当前目录") },
-                        onClick = { onSelectScope("directory") }
-                    )
-                    DropdownMenuItem(
-                        text = { Text("当前目录及子目录") },
-                        onClick = { onSelectScope("subtree") }
-                    )
-                    DropdownMenuItem(
-                        text = { Text("全部共享目录及子目录") },
-                        onClick = { onSelectScope("all") }
-                    )
-                }
+            } else {
+                Text(
+                    "范围: 全部共享目录及子目录",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.primary,
+                    maxLines = 1,
+                    modifier = Modifier.padding(horizontal = 4.dp)
+                )
             }
             if (keyword.isNotBlank()) {
                 Text(
@@ -916,6 +930,7 @@ private fun FileRow(
     entry: FileEntry,
     thumbnailUrl: () -> String,
     isCrossRoot: Boolean,
+    actionsEnabled: Boolean,
     onClick: () -> Unit,
     onViewImage: () -> Unit,
     onPlayVideo: () -> Unit,
@@ -1016,26 +1031,34 @@ private fun FileRow(
                 overflow = TextOverflow.Ellipsis
             )
             Spacer(Modifier.height(2.dp))
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                if (!entry.isDirectory()) {
+            if (!actionsEnabled && entry.isDirectory()) {
+                Text(
+                    "共享目录 · 点击进入",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.primary
+                )
+            } else {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (!entry.isDirectory()) {
+                        Text(
+                            formatSize(entry.size),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Text(
+                            "  ·  ",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
                     Text(
-                        formatSize(entry.size),
+                        formatModifiedTime(entry.lastModified),
                         style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Text(
-                        "  ·  ",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
-                Text(
-                    formatModifiedTime(entry.lastModified),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
             }
             if (isCrossRoot) {
                 Text(
@@ -1045,20 +1068,22 @@ private fun FileRow(
                 )
             }
         }
-        Box {
-            IconButton(onClick = { menuExpanded = true }) {
-                Icon(Icons.Default.MoreVert, contentDescription = "更多操作")
+        if (actionsEnabled) {
+            Box {
+                IconButton(onClick = { menuExpanded = true }) {
+                    Icon(Icons.Default.MoreVert, contentDescription = "更多操作")
+                }
+                EntryActionMenu(
+                    entry = entry,
+                    expanded = menuExpanded,
+                    onDismiss = { menuExpanded = false },
+                    onViewImage = onViewImage,
+                    onPlayVideo = onPlayVideo,
+                    onEditCover = onEditCover,
+                    onDownload = onDownload,
+                    onDelete = onDelete
+                )
             }
-            EntryActionMenu(
-                entry = entry,
-                expanded = menuExpanded,
-                onDismiss = { menuExpanded = false },
-                onViewImage = onViewImage,
-                onPlayVideo = onPlayVideo,
-                onEditCover = onEditCover,
-                onDownload = onDownload,
-                onDelete = onDelete
-            )
         }
     }
 }
@@ -1100,6 +1125,7 @@ private fun FileCard(
     entry: FileEntry,
     thumbnailUrl: () -> String,
     isCrossRoot: Boolean,
+    actionsEnabled: Boolean,
     onClick: () -> Unit,
     onViewImage: () -> Unit,
     onPlayVideo: () -> Unit,
@@ -1108,12 +1134,16 @@ private fun FileCard(
     onDelete: () -> Unit
 ) {
     var menuExpanded by remember { mutableStateOf(false) }
-    val metaText = buildString {
-        if (!entry.isDirectory()) {
-            append(formatSize(entry.size))
-            append(" · ")
+    val metaText = if (!actionsEnabled && entry.isDirectory()) {
+        "共享目录 · 点击进入"
+    } else {
+        buildString {
+            if (!entry.isDirectory()) {
+                append(formatSize(entry.size))
+                append(" · ")
+            }
+            append(formatModifiedTime(entry.lastModified))
         }
-        append(formatModifiedTime(entry.lastModified))
     }
     Card(
         modifier = Modifier.fillMaxWidth(),
@@ -1214,35 +1244,37 @@ private fun FileCard(
                         )
                     }
                 }
-                Box(modifier = Modifier.align(Alignment.TopEnd)) {
-                    IconButton(onClick = { menuExpanded = true }) {
-                        Surface(
-                            shape = CircleShape,
-                            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.86f),
-                            tonalElevation = 1.dp
-                        ) {
-                            Box(
-                                modifier = Modifier.size(30.dp),
-                                contentAlignment = Alignment.Center
+                if (actionsEnabled) {
+                    Box(modifier = Modifier.align(Alignment.TopEnd)) {
+                        IconButton(onClick = { menuExpanded = true }) {
+                            Surface(
+                                shape = CircleShape,
+                                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.86f),
+                                tonalElevation = 1.dp
                             ) {
-                                Icon(
-                                    Icons.Default.MoreVert,
-                                    contentDescription = "更多操作",
-                                    modifier = Modifier.size(20.dp)
-                                )
+                                Box(
+                                    modifier = Modifier.size(30.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        Icons.Default.MoreVert,
+                                        contentDescription = "更多操作",
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
                             }
                         }
+                        EntryActionMenu(
+                            entry = entry,
+                            expanded = menuExpanded,
+                            onDismiss = { menuExpanded = false },
+                            onViewImage = onViewImage,
+                            onPlayVideo = onPlayVideo,
+                            onEditCover = onEditCover,
+                            onDownload = onDownload,
+                            onDelete = onDelete
+                        )
                     }
-                    EntryActionMenu(
-                        entry = entry,
-                        expanded = menuExpanded,
-                        onDismiss = { menuExpanded = false },
-                        onViewImage = onViewImage,
-                        onPlayVideo = onPlayVideo,
-                        onEditCover = onEditCover,
-                        onDownload = onDownload,
-                        onDelete = onDelete
-                    )
                 }
             }
             Column(

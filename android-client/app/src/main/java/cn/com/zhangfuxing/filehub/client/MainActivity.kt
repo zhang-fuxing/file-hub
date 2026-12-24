@@ -60,6 +60,7 @@ class MainActivity : ComponentActivity() {
 
                 AppBackground(appearance = appearance) {
                     Box(modifier = Modifier.fillMaxSize()) {
+                        val navController = rememberNavController()
                         when {
                         baseUrl.isBlank() -> {
                             ServerConfigScreen(
@@ -68,23 +69,6 @@ class MainActivity : ComponentActivity() {
                                 onCancel = {},
                                 onSave = { viewModel.saveServerBaseUrl(it) },
                                 onTest = { url, callback -> viewModel.testServer(url, callback) }
-                            )
-                        }
-                        mediaTarget is MediaTarget.ImageViewer -> {
-                            val target = mediaTarget as MediaTarget.ImageViewer
-                            ImageViewerScreen(
-                                viewModel = viewModel,
-                                images = target.images,
-                                initialIndex = target.initialIndex,
-                                onClose = { viewModel.closeMedia() }
-                            )
-                        }
-                        mediaTarget is MediaTarget.VideoPlayer -> {
-                            val target = mediaTarget as MediaTarget.VideoPlayer
-                            VideoPlayerScreen(
-                                viewModel = viewModel,
-                                entry = target.entry,
-                                onClose = { viewModel.closeMedia() }
                             )
                         }
                         showSettings -> {
@@ -109,7 +93,8 @@ class MainActivity : ComponentActivity() {
                             )
                         }
                         else -> {
-                            val navController = rememberNavController()
+                            // 主浏览界面始终保持在组合树中，图片/视频查看器只作为覆盖层显示，
+                            // 这样关闭媒体后目录、搜索状态与滚动位置都不会丢失。
                             NavHost(
                                 navController = navController,
                                 startDestination = "browser"
@@ -128,6 +113,24 @@ class MainActivity : ComponentActivity() {
                                         onBack = { navController.popBackStack() }
                                     )
                                 }
+                            }
+                            when (val target = mediaTarget) {
+                                is MediaTarget.ImageViewer -> {
+                                    ImageViewerScreen(
+                                        viewModel = viewModel,
+                                        images = target.images,
+                                        initialIndex = target.initialIndex,
+                                        onClose = { viewModel.closeMedia() }
+                                    )
+                                }
+                                is MediaTarget.VideoPlayer -> {
+                                    VideoPlayerScreen(
+                                        viewModel = viewModel,
+                                        entry = target.entry,
+                                        onClose = { viewModel.closeMedia() }
+                                    )
+                                }
+                                null -> Unit
                             }
                         }
                     }

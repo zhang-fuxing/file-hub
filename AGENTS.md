@@ -2,7 +2,7 @@
 
 > 面向后续接手本仓库的 AI / 开发者。**请先读完本文，再按“按任务找文件”只读相关文件，不要先全仓库扫描。**
 >
-> 本文以 2026-12-24 的代码状态为准：后端 `0.0.1`（Spring Boot `4.2.1` / Java 21），Android 客户端 `1.8.0`（versionCode `11`）。
+> 本文以 2026-12-24 的代码状态为准：后端 `0.0.1`（Spring Boot `4.2.1` / Java 21），Android 客户端 `1.9.0`（versionCode `12`）。
 
 ---
 
@@ -49,6 +49,7 @@ FileHub（原名 `download-service`，已重命名并迁移）不是一个单纯
 |---|---|---|---|
 | 登记短链 + Range 下载 | ✅ | 文件直接下载 | ✅ 下载到系统下载目录 |
 | 共享目录浏览/新建目录/删除 | ✅ | ✅ | ✅ |
+| 虚拟根目录 `/` 统一挂载共享目录 | —（由 Web/Android 用 `GET /api/admin/roots` 组合，无额外后端接口） | ✅ 根目录下列出全部共享目录；根目录不可上传/新建；面包屑从 `/` 开始 | ✅ 根目录下列出全部共享目录；根目录不可上传/新建；返回键逐级回到 `/` |
 | 分页、虚拟滚动、搜索三范围、排序 | ✅ | ✅（列表/卡片） | ✅（LazyColumn/LazyVerticalGrid） |
 | 图片/视频缩略图 | ✅ | ✅ | ✅ |
 | 分片断点上传、队列 | ✅ | ✅ 多选文件/文件夹上传、队列面板 | ✅ SAF 多选文件/文件夹、暂停/继续/取消/重试、任务持久化 |
@@ -162,12 +163,12 @@ $env:Path = "$env:JAVA_HOME\bin;$env:Path"
 
 # 核对包名/版本
 & 'D:\env\android-sdk\build-tools\35.0.0\aapt.exe' dump badging `
-  'app\build\outputs\apk\debug\file-hub-client-v1.8.0-debug.apk' |
+  'app\build\outputs\apk\debug\file-hub-client-v1.9.0-debug.apk' |
   Select-String '^(package:|application-label:|launchable-activity:)'
 
 # 分发副本（不提交 Git）
-Copy-Item 'app\build\outputs\apk\debug\file-hub-client-v1.8.0-debug.apk' `
-  '..\data\files\file-hub-client-v1.8.0-debug.apk' -Force
+Copy-Item 'app\build\outputs\apk\debug\file-hub-client-v1.9.0-debug.apk' `
+  '..\data\files\file-hub-client-v1.9.0-debug.apk' -Force
 ```
 
 发版前先在 `android-client/app/build.gradle.kts` 同时增加 `appVersionName` 和 `appVersionCode`；不要复用旧版本文件名覆盖旧包。
@@ -192,13 +193,13 @@ Copy-Item 'app\build\outputs\apk\debug\file-hub-client-v1.8.0-debug.apk' `
 | 存储切换/Redis/SQLite/H2 | `store/DownloadLinkStore.java`、`JdbcDownloadLinkStore.java`、`RedisDownloadLinkStore.java`、`config/StoreConfiguration.java` | — | `SqliteFileHubApiTest`、`H2FileHubApiTest`、`RedisFileHubApiTest` |
 | 分片上传、断点、清理 | `service/UploadService.java`、`web/AdminUploadController.java`、`service/UploadCleanupJob.java` | Web `src/uploadStore.js`、`src/api.js`、`src/App.vue`；Android `data/UploadTaskStore.kt`、`data/FileHubApi.kt`、`ui/AppViewModel.kt` | `AdminFileUploadApiTest` |
 | 文件浏览、搜索、排序、新建/删除 | `service/FileBrowserService.java`、`web/AdminFileController.java`、`service/UploadService`（删除级联） | Web `src/App.vue`；Android `ui/screens/BrowserScreen.kt`、`ui/AppViewModel.kt` | `AdminFileBrowseSearchTest`、`AdminFileUploadApiTest` |
-| 共享目录静态配置、缺失策略 | `config/RootPathRegistry.java`、`config/FileHubProperties.java`、`config/StartupConfigValidator.java` | Web 根目录切换；Android `ui/screens/ServerConfigScreen.kt`、`RootsManageScreen.kt` | `RootMissingPolicyTest`、`DynamicRootStartupTest` |
+| 共享目录静态配置、缺失策略 | `config/RootPathRegistry.java`、`config/FileHubProperties.java`、`config/StartupConfigValidator.java` | Web 虚拟根目录 `/` 与共享目录管理；Android `ui/screens/ServerConfigScreen.kt`、`RootsManageScreen.kt` | `RootMissingPolicyTest`、`DynamicRootStartupTest` |
 | 动态共享目录增删改 | `config/RootPathRegistry.java`、`config/DynamicRootFileStore.java`、`config/DynamicRootSpec.java`、`service/RootManagementService.java`、`web/AdminRootController.java` | Web `App.vue` 根目录管理区域；Android `ui/screens/RootsManageScreen.kt`、`ui/AppViewModel.kt` | `DynamicRootApiTest`、`DynamicRootDisabledTest`、`DynamicRootStartupTest` |
 | 缩略图/视频封面 | `service/VideoThumbnailService.java`、`service/VideoThumbnailStartupScanner.java`、`store/VideoThumbnailMetadataStore.java`、`web/AdminFileController.java`、`web/RefreshThumbnailRequest.java`、`web/ThumbnailInfoResponse.java` | Web `src/components/FileThumbnail.vue`、`App.vue`；Android `BrowserScreen.kt`、`VideoPlayerScreen.kt`、`AppViewModel.kt`、`data/FileHubApi.kt` | `AdminMediaApiTest`、`VideoThumbnailMetadataStoreTest`、`VideoThumbnailScanTest` |
 | 鉴权、统一错误码 | `web/LinkAdminController.java`、`web/GlobalExceptionHandler.java`、`exception/*` | — | 各 API 测试 |
 | 单端口代理/短链前缀 | `application.yml`、`LinkAdminController.java`、`README.md`「单端口反向代理部署」 | Android 服务器地址配置支持带前缀 baseUrl | `ForwardedUrlApiTest` |
 | 日志/WinSW/jpackage | `logback-spring.xml`、`application.yml` 的 `logging.file.path`、`packaging/` | — | 手工冒烟 |
-| Android 媒体查看器 | — | `ui/screens/VideoPlayerScreen.kt`、`ImageViewerScreen.kt`、`theme/AppBackground.kt`、`data/AppearanceSettings.kt`、`data/SettingsStore.kt` | `:app:testDebugUnitTest`、真机验证 |
+| Android 媒体查看器 | — | `MainActivity.kt`（覆盖层保留浏览组合）、`ui/screens/VideoPlayerScreen.kt`、`ImageViewerScreen.kt`、`theme/AppBackground.kt`、`data/AppearanceSettings.kt`、`data/SettingsStore.kt` | `:app:testDebugUnitTest`、真机验证 |
 
 几个“大文件”，改之前先用 Grep 定位函数/模板区块，不要整文件硬读：
 
@@ -283,14 +284,19 @@ Copy-Item 'app\build\outputs\apk\debug\file-hub-client-v1.8.0-debug.apk' `
 
 Web 管理页：
 
-- 顶部栏含品牌、共享目录选择（移动端）、刷新（当前仍在）、上传、上传队列；左侧桌面端共享目录侧栏；面包屑固定在内容区上方；搜索栏和范围/排序工具区；列表/卡片视图切换；空/加载/骨架/错误态；响应式适配电脑/平板/手机。
-- 搜索/排序会请求后端分页接口；滚动使用虚拟列表/虚拟网格；`localStorage` key：`file-hub-current-root`、`file-hub-view-mode`、`file-hub-upload-tasks-v1`。
+- 顶部栏含品牌、刷新（当前仍在）、上传、上传队列；左侧桌面端「根目录 /」树形侧栏（根目录下列出全部共享目录，不再用顶部移动端目录下拉框）；内容区上方固定面包屑从 `/` 开始（`/` > 共享目录名 > 子目录）；搜索栏和范围/排序工具区；列表/卡片视图切换；空/加载/骨架/错误态；响应式适配电脑/平板/手机。
+- **所有共享目录统一挂在虚拟根目录 `/` 下**：`currentRoot === ''`（且 roots 非空）表示在 `/`，此时不调用浏览接口，而是把 `roots` 映射为目录条目供点击进入（`entry.root = root.name, path = ''`）；进入具体共享目录后才允许上传/新建文件夹/删除；`/` 下的共享目录条目不可删除/下载/调整封面；面包屑和返回上级都先回到 `/`。
+- 在 `/` 下搜索时范围固定为 `all`（后端支持 `scope=all` 且不传 `root`），搜索框可用；`/` 下没有关键字时 `isSearchMode=false`，避免把共享目录列表误当成搜索结果。
+- 搜索/排序会请求后端分页接口；滚动使用虚拟列表/虚拟网格；`localStorage` key：`file-hub-view-mode`、`file-hub-upload-tasks-v1`（不再保存上次共享目录）。
 - **Web 目前仍保留顶栏刷新按钮，也没有 Android 那套外观背景设置**；如果用户要求对齐，先确认范围再改，不要声称已存在。
 
 Android 客户端（用户对交互有明确要求）：
 
-- 顶栏不放刷新按钮，列表顶部下拉刷新；固定面包屑（根目录显示共享目录名，如 `local`）；搜索入口在顶栏，点击后展开搜索框和范围选择，默认不占空间；排序与面包屑同行。
-- 图片/视频查看页：进入后控制面板默认显示，播放/浏览开始后应自动隐藏；**单击屏幕显示/隐藏控制面板，双击暂停/播放**（视频）；图片同样能隐藏导航/控制层；系统返回键优先关闭查看器/返回上一级目录，根目录才弹确认退出对话框，不要直接退出 App。
+- **虚拟根目录 `/`**：`BrowserState.selectedRoot == null`（`roots` 非空时）表示位于 `/`，列表由 `buildVirtualRootEntries` 按名称/升降序生成共享目录文件夹（`root=根名, path=""`），不再自动选中第一个共享目录；进入共享目录后 `selectedRoot != null`。根目录 `/` 下隐藏条目更多操作菜单（禁止删除整个共享目录），上传/新建文件夹按钮禁用，搜索范围固定 `all`（后端 `browse(root="", path="", scope="all")`）；在 `/` 下有关键字时可全局搜索并显示所属共享目录标签。删除/失效当前共享目录后回到 `/`。
+- 顶栏不放刷新按钮，列表顶部下拉刷新；顶部有 `/ 根目录` 快捷入口；固定面包屑从 `/` 开始（`/` > 共享目录名 > 子目录）；搜索入口在顶栏，点击后展开搜索框和范围选择（`/` 下只显示固定范围提示），默认不占空间；排序与面包屑同行。
+- 返回键语义：搜索打开时先关闭搜索/清空关键字 -> 子目录返回父目录 -> 共享目录根目录返回虚拟根目录 `/` -> 位于 `/` 才弹确认退出对话框，不要直接退出 App。
+- **媒体查看后必须保留原目录与滚动位置**：`MainActivity` 保持 `NavHost/BrowserScreen` 一直在组合树中，图片查看器与视频播放器只作为同一 `Box` 中后绘制的全屏覆盖层（`mediaTarget` 变化只增删覆盖层），不要改回 `when` 分支直接替换主界面，否则返回会重建 `BrowserScreen`、丢失滚动位置并看似回到首页。
+- 图片/视频查看页：进入后控制面板默认显示，播放/浏览开始后应自动隐藏；**单击屏幕显示/隐藏控制面板，双击暂停/播放**（视频）；图片同样能隐藏导航/控制层；系统返回键优先关闭查看器。
 - 图片查看器：`HorizontalPager` 左右滑动上下张、双指缩放、双击放大/还原、拖动平移、相邻预加载；幻灯片自动播放可开关，间隔 2/3/5/10 秒，手动滑动暂停。
 - 视频播放器：Media3 ExoPlayer 走 `/api/admin/files/content` 的 inline Range；进度拖动、播放/暂停、前后 10 秒、音量滑块与静音、0.5x–2x 倍速、全屏横屏、缓冲/错误重试；顶部控制栏「设为封面」按当前播放位置调用封面重抽；`BackHandler` 关闭。
 - 视频封面调整：列表/卡片更多菜单「调整视频封面」弹窗先调 `thumbnail/meta` 回显当前状态与手动时间，可输入秒数重新抽帧或恢复自动抽帧；成功后刷新 `thumbnailRevisions` 使封面 URL 带新 `v`。保持该入口与播放器「设为封面」。
@@ -399,7 +405,7 @@ Android 客户端（用户对交互有明确要求）：
 4. **不要按客户端本地时间/大小缓存业务状态**：后端以共享目录真实文件为准，短链只在登记时保存大小，下载时大小不符要 410；文件替换后必须重新登记。
 5. **不要忘记清理联动**：删除文件/空目录、动态根目录改删、上传覆盖、启动扫描都涉及缩略图元数据和临时上传目录；只删业务文件会造成孤立封面或残留失败状态。
 6. **不要在锁外改 `RootPathRegistry` 快照或绕过读写锁**；动态目录变更期间不要让新请求看到半更新状态。
-7. **不要假设只有单个共享目录或只有 `local`**：测试里有 `rootA`/`rootB`，UI 有根目录切换；默认根名 `local` 只是默认配置。前端/Android 的 localStorage/设置里不要写死 `local`。
+7. **不要假设只有单个共享目录或只有 `local`**：测试里有 `rootA`/`rootB`，Web 与 Android 都把所有共享目录挂在虚拟根目录 `/` 下；默认根名 `local` 只是默认配置。前端/Android 的 localStorage/设置里不要写死 `local`；也不要在虚拟根 `/` 允许上传/新建/删除共享目录条目（根管理仍走「管理目录」界面/接口）。
 8. **不要破坏旧部署迁移兼容**：README 迁移说明中 `download:link:`、`./data/download.db`、`./data/download`、`DOWNLOAD_*` 等旧名称是给已有部署看的，不要清理掉这些说明文字。
 9. **不要忽略代理前缀**：任何新增的 API 调用、静态资源引用、下载 URL 生成都要兼容 `X-Forwarded-Prefix` / `base-url`；前端 API 用相对路径，不要写死 `/api/...` 根路径（当前 `api.js` 已按此处理）。
 10. **不要改变 Android 返回键/手势语义**：查看器返回关闭、目录返回上级、根目录确认退出；媒体控制层默认隐藏、单击显示、双击播放/暂停。用户已经明确提过这些 bug，回归会被认为严重。

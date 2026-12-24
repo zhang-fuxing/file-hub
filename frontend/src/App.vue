@@ -124,16 +124,23 @@ const rootLabel = computed(() => {
 
 const pathSegments = computed(() => (currentPath.value ? currentPath.value.split('/').filter(Boolean) : []))
 
-const breadcrumbs = computed(() => [
-  { label: rootLabel.value, path: '' },
-  ...pathSegments.value.map((segment, index) => ({
-    label: segment,
-    path: pathSegments.value.slice(0, index + 1).join('/')
-  }))
-])
+const breadcrumbs = computed(() => {
+  const crumbs = [{ label: '/', root: '', path: '', key: 'root:/' }]
+  if (!currentRoot.value) return crumbs
+  crumbs.push({ label: rootLabel.value, root: currentRoot.value, path: '', key: `root:${currentRoot.value}` })
+  pathSegments.value.forEach((segment, index) => {
+    crumbs.push({
+      label: segment,
+      root: currentRoot.value,
+      path: pathSegments.value.slice(0, index + 1).join('/'),
+      key: `path:${currentRoot.value}:${index}`
+    })
+  })
+  return crumbs
+})
 
-const isSearchMode = computed(() => activeQuery.scope !== 'directory')
-const isFilteredView = computed(() => activeQuery.scope !== 'directory' || Boolean(activeQuery.keyword))
+const isSearchMode = computed(() => Boolean(activeQuery.keyword) || (Boolean(currentRoot.value) && activeQuery.scope !== 'directory'))
+const isFilteredView = computed(() => isSearchMode.value)
 
 const resultSummaryText = computed(() => {
   const keywordLabel = activeQuery.keyword ? `“${activeQuery.keyword}”` : '全部条目'
@@ -439,6 +446,10 @@ async function refreshCover(forceAuto = false) {
 }
 
 function mobileEntryMeta(entry) {
+  if (entry.isVirtualRootEntry) {
+    const kind = entry.rootSource === 'dynamic' ? '动态共享目录' : '共享目录'
+    return `${kind} · 点击进入`
+  }
   const isDirectory = entry.type === 'directory'
   if (isSearchMode.value) {
     const location = entryLocation(entry)
@@ -448,16 +459,33 @@ function mobileEntryMeta(entry) {
 }
 
 function browseParams(page) {
+  const atVirtualRoot = !currentRoot.value
   return {
-    root: currentRoot.value,
-    path: currentPath.value,
+    root: atVirtualRoot ? '' : currentRoot.value,
+    path: atVirtualRoot ? '' : currentPath.value,
     keyword: activeQuery.keyword,
-    scope: activeQuery.scope,
+    scope: atVirtualRoot ? 'all' : activeQuery.scope,
     sort: activeQuery.sort,
     order: activeQuery.order,
     page,
     size: PAGE_SIZE
   }
+}
+
+function buildVirtualRootEntries() {
+  const direction = activeQuery.order === 'desc' ? -1 : 1
+  return [...roots.value]
+    .sort((left, right) => left.name.localeCompare(right.name, 'zh-CN', { numeric: true, sensitivity: 'base' }) * direction)
+    .map((root) => ({
+      root: root.name,
+      name: root.name,
+      path: '',
+      type: 'directory',
+      size: 0,
+      lastModified: null,
+      isVirtualRootEntry: true,
+      rootSource: root.source || 'static'
+    }))
 }
 
 function updateViewport() {
@@ -533,6 +561,34 @@ async function setViewMode(mode) {
 }
 
 async function reloadEntries() {
+  if (!roots.value.length) {
+    if (activeController) activeController.abort()
+    browseToken++
+    entries.value = []
+    total.value = 0
+    hasMore.value = false
+    loadingInitial.value = false
+    loadingMore.value = false
+    loadMoreError.value = ''
+    return
+  }
+  if (!currentRoot.value && !activeQuery.keyword) {
+    if (activeController) activeController.abort()
+    browseToken++
+    entries.value = buildVirtualRootEntries()
+    total.value = entries.value.length
+    hasMore.value = false
+    loadingInitial.value = false
+    loadingMore.value = false
+    loadedPage.value = 0
+    loadMoreError.value = ''
+    errorMessage.value = ''
+    scrollTop.value = 0
+    await nextTick()
+    if (scrollContainer.value) scrollContainer.value.scrollTop = 0
+    updateViewport()
+    return
+  }
   if (!currentRoot.value && activeQuery.scope !== 'all') {
     entries.value = []
     total.value = 0
@@ -580,6 +636,7 @@ async function reloadEntries() {
 
 async function loadMore() {
   if (loadingInitial.value || loadingMore.value || !hasMore.value || loadMoreError.value) return
+  if (!currentRoot.value && !activeQuery.keyword) return
   const token = browseToken
   const nextPage = loadedPage.value + 1
   loadingMore.value = true
@@ -625,7 +682,10 @@ async function loadRoots() {
       browseToken++
       currentRoot.value = ''
       currentPath.value = ''
-      localStorage.removeItem('file-hub-current-root')
+      searchInput.value = ''
+      activeQuery.keyword = ''
+      activeQuery.scope = 'all'
+      scopeInput.value = 'all'
       entries.value = []
       total.value = 0
       hasMore.value = false
@@ -634,16 +694,19 @@ async function loadRoots() {
       errorMessage.value = '没有可用的共享目录，可在 application.yml 中配置 file-hub.roots，或在页面“管理目录”中新增动态共享目录'
       return
     }
-    const saved = localStorage.getItem('file-hub-current-root')
-    if (roots.value.some((root) => root.name === saved)) {
-      currentRoot.value = saved
-    } else if (!roots.value.some((root) => root.name === currentRoot.value)) {
-      currentRoot.value = roots.value[0].name
+    if (currentRoot.value && !roots.value.some((root) => root.name === currentRoot.value)) {
+      currentRoot.value = ''
+      currentPath.value = ''
+      searchInput.value = ''
+      activeQuery.keyword = ''
+      activeQuery.scope = 'all'
     }
-    if (currentRoot.value) {
-      localStorage.setItem('file-hub-current-root', currentRoot.value)
-      await reloadEntries()
+    if (!currentRoot.value) {
+      currentPath.value = ''
+      if (!activeQuery.keyword) activeQuery.scope = 'all'
+      scopeInput.value = 'all'
     }
+    await reloadEntries()
   } catch (error) {
     errorMessage.value = error.message || '加载共享目录失败'
     showToast(errorMessage.value, 'error')
@@ -745,7 +808,10 @@ async function refreshAfterRootChange(result, { deleted = false, edited = false 
   if (deleted && currentRoot.value === changedName) {
     currentRoot.value = ''
     currentPath.value = ''
-    localStorage.removeItem('file-hub-current-root')
+    searchInput.value = ''
+    activeQuery.keyword = ''
+    activeQuery.scope = 'all'
+    scopeInput.value = 'all'
   } else if (edited && currentRoot.value === changedName) {
     currentPath.value = ''
   }
@@ -833,36 +899,45 @@ function retryLoad() {
   }
 }
 
-async function navigateTo(rootName, path) {
-  if (rootName) {
-    currentRoot.value = rootName
-    localStorage.setItem('file-hub-current-root', rootName)
+async function refreshView() {
+  if (!currentRoot.value) {
+    await loadRoots()
+  } else {
+    await reloadEntries()
   }
-  currentPath.value = path || ''
+}
+
+async function navigateTo(rootName, path) {
+  const goingToRoot = Boolean(rootName)
+  currentRoot.value = goingToRoot ? rootName : ''
+  currentPath.value = goingToRoot ? (path || '') : ''
   searchInput.value = ''
-  scopeInput.value = 'directory'
+  scopeInput.value = goingToRoot ? 'directory' : 'all'
   activeQuery.keyword = ''
-  activeQuery.scope = 'directory'
+  activeQuery.scope = goingToRoot ? 'directory' : 'all'
   activeQuery.sort = sortInput.value
   activeQuery.order = orderInput.value
   await reloadEntries()
 }
 
 function selectRoot(name) {
-  if (!name) return
+  if (!name) {
+    navigateTo('', '')
+    return
+  }
   navigateTo(name, '')
 }
 
-function handleRootSelect(event) {
-  selectRoot(event.target.value)
-}
-
-function openCrumb(path) {
-  navigateTo(currentRoot.value, path)
+function openCrumb(crumb) {
+  navigateTo(crumb.root, crumb.path)
 }
 
 function goUp() {
-  if (!currentPath.value) return
+  if (!currentRoot.value) return
+  if (!currentPath.value) {
+    navigateTo('', '')
+    return
+  }
   const segments = pathSegments.value.slice(0, -1)
   navigateTo(currentRoot.value, segments.join('/'))
 }
@@ -874,7 +949,12 @@ function openEntry(entry) {
 
 function applySearch() {
   activeQuery.keyword = searchInput.value.trim()
-  activeQuery.scope = scopeInput.value
+  if (!currentRoot.value) {
+    scopeInput.value = 'all'
+    activeQuery.scope = 'all'
+  } else {
+    activeQuery.scope = scopeInput.value
+  }
   activeQuery.sort = sortInput.value
   activeQuery.order = orderInput.value
   reloadEntries()
@@ -882,7 +962,7 @@ function applySearch() {
 
 function clearSearch() {
   searchInput.value = ''
-  scopeInput.value = 'directory'
+  scopeInput.value = currentRoot.value ? 'directory' : 'all'
   applySearch()
 }
 
@@ -910,12 +990,16 @@ function triggerFolderUpload() {
   folderInput.value?.click()
 }
 
+function warnNoUploadRoot() {
+  showToast(roots.value.length ? '请先进入一个共享目录后再上传' : '当前没有可用的共享目录', 'error')
+}
+
 function onFilesPicked(event) {
   const files = Array.from(event.target.files || [])
   event.target.value = ''
   if (!files.length) return
   if (!currentRoot.value) {
-    showToast('当前没有可用的共享目录', 'error')
+    warnNoUploadRoot()
     return
   }
   addFiles(currentRoot.value, currentPath.value, files)
@@ -927,7 +1011,7 @@ function onFolderPicked(event) {
   event.target.value = ''
   if (!files.length) return
   if (!currentRoot.value) {
-    showToast('当前没有可用的共享目录', 'error')
+    warnNoUploadRoot()
     return
   }
   addFiles(currentRoot.value, currentPath.value, files)
@@ -939,7 +1023,7 @@ function handleDrop(event) {
   const files = Array.from(event.dataTransfer?.files || [])
   if (!files.length) return
   if (!currentRoot.value) {
-    showToast('当前没有可用的共享目录', 'error')
+    warnNoUploadRoot()
     return
   }
   addFiles(currentRoot.value, currentPath.value, files)
@@ -1058,6 +1142,10 @@ function handleKeydown(event) {
 
 onMounted(async () => {
   unsubscribeFiles = onFilesChanged((event) => {
+    if (!currentRoot.value) {
+      if (activeQuery.keyword) reloadEntries()
+      return
+    }
     if (activeQuery.scope === 'all' || event.root === currentRoot.value) {
       reloadEntries()
     }
@@ -1097,25 +1185,12 @@ onBeforeUnmount(() => {
         </div>
       </div>
 
-      <div class="topbar-root-mobile">
-        <select
-          class="root-select"
-          :value="currentRoot"
-          :disabled="!roots.length"
-          aria-label="选择共享目录"
-          @change="handleRootSelect"
-        >
-          <option v-if="!roots.length" value="">无共享目录</option>
-          <option v-for="root in roots" :key="root.name" :value="root.name">{{ root.name }}</option>
-        </select>
-      </div>
-
       <div class="topbar-actions">
-        <button class="btn ghost icon-only-mobile" title="刷新当前结果" :disabled="loadingInitial || !currentRoot" @click="reloadEntries">
+        <button class="btn ghost icon-only-mobile" title="刷新当前目录" :disabled="loadingInitial || loadingRoots" @click="refreshView">
           <AppIcon name="refresh" :size="18" />
           <span class="btn-label">刷新</span>
         </button>
-        <button class="btn primary" :disabled="!currentRoot" @click="triggerFileUpload">
+        <button class="btn primary" :disabled="!currentRoot" :title="currentRoot ? '上传文件到当前目录' : '请先进入一个共享目录'" @click="triggerFileUpload">
           <AppIcon name="upload" :size="18" />
           <span class="btn-label">上传</span>
         </button>
@@ -1129,40 +1204,56 @@ onBeforeUnmount(() => {
 
     <div class="workspace">
       <aside class="sidebar">
-        <div class="sidebar-title">共享目录</div>
+        <div class="sidebar-title">根目录</div>
         <div v-if="loadingRoots" class="sidebar-skeleton">
           <div class="skeleton-line"></div>
           <div class="skeleton-line short"></div>
         </div>
         <div v-else-if="!roots.length" class="sidebar-empty">暂无可用共享目录</div>
-        <nav v-else class="root-list" aria-label="共享目录">
+        <nav v-else class="root-list root-tree" aria-label="根目录与共享目录">
           <button
-            v-for="root in roots"
-            :key="root.name"
-            class="root-item"
-            :class="{ active: root.name === currentRoot }"
-            :title="root.path"
-            @click="selectRoot(root.name)"
+            class="root-item root-home"
+            :class="{ active: !currentRoot }"
+            title="根目录 /"
+            @click="navigateTo('', '')"
           >
-            <AppIcon name="folder" :size="18" />
-            <span class="root-item-name">{{ root.name }}</span>
+            <AppIcon name="server" :size="18" />
+            <span class="root-item-name">/ 根目录</span>
           </button>
+          <div class="root-children">
+            <button
+              v-for="root in roots"
+              :key="root.name"
+              class="root-item root-child"
+              :class="{ active: root.name === currentRoot }"
+              :title="root.path"
+              @click="selectRoot(root.name)"
+            >
+              <AppIcon name="folder" :size="17" />
+              <span class="root-item-name">{{ root.name }}</span>
+            </button>
+          </div>
         </nav>
         <div class="sidebar-hint">
           <strong>提示</strong>
-          <p>大目录已启用分页与虚拟滚动；可使用搜索在子目录或全部共享目录中查找文件。</p>
+          <p>所有共享目录统一挂在根目录 / 下；根目录本身不能上传或新建文件夹，请先进入具体共享目录。</p>
         </div>
       </aside>
 
       <main class="content">
         <div class="content-header">
           <div class="path-row">
-            <button class="btn ghost icon-btn" title="返回上级" :disabled="!currentPath || loadingInitial" @click="goUp">
+            <button
+              class="btn ghost icon-btn"
+              :title="currentRoot && !currentPath ? '返回根目录 /' : '返回上级'"
+              :disabled="!currentRoot || loadingInitial"
+              @click="goUp"
+            >
               <AppIcon name="chevronLeft" :size="18" />
             </button>
             <nav class="breadcrumbs" aria-label="当前路径">
-              <template v-for="(crumb, index) in breadcrumbs" :key="crumb.path || 'root'">
-                <button class="crumb" :class="{ current: index === breadcrumbs.length - 1 }" @click="openCrumb(crumb.path)">
+              <template v-for="(crumb, index) in breadcrumbs" :key="crumb.key">
+                <button class="crumb" :class="{ current: index === breadcrumbs.length - 1 }" @click="openCrumb(crumb)">
                   {{ crumb.label }}
                 </button>
                 <span v-if="index < breadcrumbs.length - 1" class="crumb-sep">
@@ -1173,11 +1264,11 @@ onBeforeUnmount(() => {
           </div>
 
           <div class="toolbar">
-            <button class="btn ghost" :disabled="!currentRoot" @click="openNewFolder">
+            <button class="btn ghost" :disabled="!currentRoot" :title="currentRoot ? '在当前目录新建文件夹' : '请先进入一个共享目录'" @click="openNewFolder">
               <AppIcon name="folderPlus" :size="17" />
               <span>新建文件夹</span>
             </button>
-            <button class="btn ghost" :disabled="!currentRoot" @click="triggerFolderUpload">
+            <button class="btn ghost" :disabled="!currentRoot" :title="currentRoot ? '上传文件夹到当前目录' : '请先进入一个共享目录'" @click="triggerFolderUpload">
               <AppIcon name="folder" :size="17" />
               <span>上传文件夹</span>
             </button>
@@ -1195,7 +1286,7 @@ onBeforeUnmount(() => {
               v-model="searchInput"
               class="search-input"
               type="search"
-              placeholder="输入文件名关键字，回车搜索"
+              :placeholder="currentRoot ? '输入文件名关键字，回车搜索' : '输入文件名关键字，搜索所有共享目录'"
               aria-label="搜索文件名"
               @keyup.enter="applySearch"
             />
@@ -1203,12 +1294,19 @@ onBeforeUnmount(() => {
               <AppIcon name="close" :size="15" />
             </button>
           </div>
-          <select v-model="scopeInput" class="select-control scope-select" aria-label="搜索范围" @change="applySearch">
+          <select
+            v-model="scopeInput"
+            class="select-control scope-select"
+            aria-label="搜索范围"
+            :disabled="!currentRoot || !roots.length"
+            :title="currentRoot ? '搜索范围' : '根目录下搜索范围为所有共享目录及子目录'"
+            @change="applySearch"
+          >
             <option value="directory">当前目录</option>
             <option value="subtree">当前目录及子目录</option>
             <option value="all">所有共享目录及子目录</option>
           </select>
-          <button class="btn primary search-submit" :disabled="!currentRoot" @click="applySearch">
+          <button class="btn primary search-submit" :disabled="!roots.length" @click="applySearch">
             <AppIcon name="search" :size="16" />
             <span>搜索</span>
           </button>
@@ -1335,7 +1433,7 @@ onBeforeUnmount(() => {
                       :icon-size="38"
                       :revision="thumbnailRevision(card.entry)"
                     />
-                    <div class="card-actions" @click.stop @keyup.enter.stop>
+                    <div v-if="!card.entry.isVirtualRootEntry" class="card-actions" @click.stop @keyup.enter.stop>
                       <button
                         v-if="isVideoEntry(card.entry)"
                         class="card-action-btn"
@@ -1405,7 +1503,7 @@ onBeforeUnmount(() => {
                   </div>
                   <div class="cell-size">{{ row.entry.type === 'directory' ? '—' : formatBytes(row.entry.size) }}</div>
                   <div class="cell-time">{{ formatTime(row.entry.lastModified) }}</div>
-                  <div class="cell-actions" @click.stop>
+                  <div v-if="!row.entry.isVirtualRootEntry" class="cell-actions" @click.stop>
                     <button
                       v-if="isVideoEntry(row.entry)"
                       class="icon-action"

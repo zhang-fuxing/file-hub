@@ -4,8 +4,8 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
-val appVersionName = "1.8.0"
-val appVersionCode = 11
+val appVersionName = "1.9.0"
+val appVersionCode = 12
 
 android {
     namespace = "cn.com.zhangfuxing.filehub.client"

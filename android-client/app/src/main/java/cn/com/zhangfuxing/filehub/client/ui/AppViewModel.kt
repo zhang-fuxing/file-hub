@@ -271,16 +271,23 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     RootOptions()
                 }
                 val current = _browser.value
+                // selectedRoot == null 表示虚拟根目录 /；这里不再自动跳进第一个共享目录。
                 val selected = current.selectedRoot
                     ?.takeIf { name -> roots.any { it.name == name } }
-                    ?: roots.firstOrNull()?.name
-                val path = if (selected == current.selectedRoot) current.path else ""
+                val rootRemoved = current.selectedRoot != null && selected == null
+                val path = if (selected != null && selected == current.selectedRoot) current.path else ""
                 _browser.update {
                     it.copy(
                         roots = roots,
                         rootOptions = options,
                         selectedRoot = selected,
                         path = path,
+                        keyword = if (rootRemoved) "" else it.keyword,
+                        scope = if (selected == null) "all" else it.scope,
+                        entries = if (rootRemoved) emptyList() else it.entries,
+                        page = if (rootRemoved) 0 else it.page,
+                        total = if (rootRemoved) 0L else it.total,
+                        hasMore = if (rootRemoved) false else it.hasMore,
                         initialized = true
                     )
                 }
@@ -312,6 +319,28 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 selectedRoot = name,
                 path = "",
                 keyword = "",
+                scope = "directory",
+                entries = emptyList(),
+                page = 0,
+                total = 0,
+                hasMore = false,
+                error = null
+            )
+        }
+        reload()
+    }
+
+    fun navigateToVirtualRoot() {
+        val current = _browser.value
+        if (current.selectedRoot == null && current.path.isEmpty() && current.keyword.isEmpty() && current.scope == "all") {
+            return
+        }
+        _browser.update {
+            it.copy(
+                selectedRoot = null,
+                path = "",
+                keyword = "",
+                scope = "all",
                 entries = emptyList(),
                 page = 0,
                 total = 0,
@@ -323,11 +352,13 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun navigateTo(path: String) {
+        if (_browser.value.selectedRoot == null) return
         val normalized = path.trim('/')
         _browser.update {
             it.copy(
                 path = normalized,
                 keyword = "",
+                scope = "directory",
                 entries = emptyList(),
                 page = 0,
                 total = 0,
@@ -344,6 +375,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 selectedRoot = entry.root,
                 path = if (entry.isDirectory()) entry.path else it.path,
                 keyword = "",
+                scope = "directory",
                 entries = emptyList(),
                 page = 0,
                 total = 0,
@@ -359,7 +391,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun updateSearchScope(scope: String) {
-        _browser.update { it.copy(scope = scope) }
+        val normalized = if (_browser.value.selectedRoot == null) "all" else scope
+        _browser.update { it.copy(scope = normalized) }
         reload()
     }
 
@@ -374,11 +407,19 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun submitSearch() {
+        if (_browser.value.selectedRoot == null) {
+            _browser.update { it.copy(scope = "all") }
+        }
         reload()
     }
 
     fun clearSearch() {
-        _browser.update { it.copy(keyword = "") }
+        _browser.update {
+            it.copy(
+                keyword = "",
+                scope = if (it.selectedRoot == null) "all" else "directory"
+            )
+        }
         reload()
     }
 
@@ -389,19 +430,79 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    private fun buildVirtualRootEntries(roots: List<RootInfo>, order: String): List<FileEntry> {
+        val sorted = roots.sortedBy { it.name.lowercase() }
+        val ordered = if (order == "desc") sorted.reversed() else sorted
+        return ordered.map { root ->
+            FileEntry(
+                root = root.name,
+                name = root.name,
+                path = "",
+                type = "directory",
+                size = 0L,
+                lastModified = null
+            )
+        }
+    }
+
     private suspend fun loadFirstPageInternal() {
         val state = _browser.value
         val root = state.selectedRoot
         if (root == null) {
-            _browser.update {
-                it.copy(
-                    loading = false,
-                    loadingMore = false,
-                    entries = emptyList(),
-                    total = 0,
-                    hasMore = false,
-                    error = null
-                )
+            val keyword = state.keyword.trim()
+            if (keyword.isEmpty()) {
+                val entries = buildVirtualRootEntries(state.roots, state.order)
+                _browser.update {
+                    it.copy(
+                        entries = entries,
+                        page = 0,
+                        total = entries.size.toLong(),
+                        hasMore = false,
+                        loading = false,
+                        loadingMore = false,
+                        error = null,
+                        scope = "all"
+                    )
+                }
+                return
+            }
+            _browser.update { it.copy(loading = true, loadingMore = false, error = null, scope = "all") }
+            try {
+                val response = apiCall {
+                    browse(
+                        root = "",
+                        path = "",
+                        keyword = keyword,
+                        scope = "all",
+                        sort = state.sort,
+                        order = state.order,
+                        page = 0,
+                        size = PAGE_SIZE
+                    )
+                }
+                _browser.update {
+                    it.copy(
+                        entries = response.entries,
+                        page = response.page,
+                        total = response.total,
+                        hasMore = response.hasMore,
+                        loading = false,
+                        error = null
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _browser.update {
+                    it.copy(
+                        loading = false,
+                        error = errorMessage(e),
+                        entries = emptyList(),
+                        page = 0,
+                        total = 0,
+                        hasMore = false
+                    )
+                }
             }
             return
         }
@@ -447,17 +548,22 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     fun loadMore() {
         val state = _browser.value
-        val root = state.selectedRoot ?: return
+        val root = state.selectedRoot
+        val keyword = state.keyword.trim()
+        if (root == null && keyword.isEmpty()) return
         if (state.loading || state.loadingMore || !state.hasMore) return
+        val effectiveRoot = root ?: ""
+        val effectivePath = if (root == null) "" else state.path
+        val effectiveScope = if (root == null) "all" else state.scope
         viewModelScope.launch {
             _browser.update { it.copy(loadingMore = true) }
             try {
                 val response = apiCall {
                     browse(
-                        root = root,
-                        path = state.path,
-                        keyword = state.keyword.trim(),
-                        scope = state.scope,
+                        root = effectiveRoot,
+                        path = effectivePath,
+                        keyword = keyword,
+                        scope = effectiveScope,
                         sort = state.sort,
                         order = state.order,
                         page = state.page + 1,
@@ -491,7 +597,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             val result = runCatching {
                 val state = _browser.value
-                val root = state.selectedRoot ?: throw IllegalStateException("未选择共享目录")
+                val root = state.selectedRoot ?: throw IllegalStateException("请先进入一个共享目录")
                 apiCall {
                     createDirectory(CreateDirectoryRequest(root, joinPath(state.path, trimmed)))
                 }
@@ -539,7 +645,32 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 } catch (_: Exception) {
                     _browser.value.rootOptions
                 }
-                _browser.update { it.copy(roots = roots, rootOptions = options) }
+                val current = _browser.value
+                val selected = current.selectedRoot?.takeIf { name -> roots.any { it.name == name } }
+                val rootRemoved = current.selectedRoot != null && selected == null
+                val atVirtualRootList = selected == null && current.keyword.isBlank()
+                _browser.update {
+                    val entries = when {
+                        rootRemoved -> emptyList()
+                        atVirtualRootList -> buildVirtualRootEntries(roots, it.order)
+                        else -> it.entries
+                    }
+                    it.copy(
+                        roots = roots,
+                        rootOptions = options,
+                        selectedRoot = selected,
+                        path = if (selected == null) "" else it.path,
+                        keyword = if (rootRemoved) "" else it.keyword,
+                        scope = if (selected == null) "all" else it.scope,
+                        entries = entries,
+                        total = when {
+                            rootRemoved -> 0L
+                            atVirtualRootList -> entries.size.toLong()
+                            else -> it.total
+                        },
+                        hasMore = if (rootRemoved) false else it.hasMore
+                    )
+                }
             } catch (e: Exception) {
                 postMessage("刷新共享目录失败：${errorMessage(e)}")
             }
@@ -556,20 +687,28 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     _browser.value.rootOptions
                 }
                 val current = _browser.value
-                var selected = current.selectedRoot
+                val selected = current.selectedRoot?.takeIf { name -> roots.any { it.name == name } }
+                val rootRemoved = current.selectedRoot != null && selected == null
                 var path = current.path
-                if (selected == null || roots.none { it.name == selected }) {
-                    selected = roots.firstOrNull()?.name
+                var keyword = current.keyword
+                if (rootRemoved) {
                     path = ""
-                } else if (selected == modifiedName) {
+                    keyword = ""
+                } else if (selected != null && selected == modifiedName) {
                     path = ""
                 }
+                if (selected == null) {
+                    path = ""
+                }
+                val scope = if (selected == null) "all" else current.scope
                 _browser.update {
                     it.copy(
                         roots = roots,
                         rootOptions = options,
                         selectedRoot = selected,
                         path = path,
+                        keyword = keyword,
+                        scope = scope,
                         entries = if (selected == current.selectedRoot && path == current.path) it.entries else emptyList()
                     )
                 }
@@ -749,7 +888,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         val context = getApplication<Application>()
         val state = _browser.value
         val root = state.selectedRoot ?: run {
-            postMessage("请先选择共享目录")
+            postMessage("请先进入一个共享目录再上传")
             return
         }
         try {
@@ -784,7 +923,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         val context = getApplication<Application>()
         val state = _browser.value
         val root = state.selectedRoot ?: run {
-            postMessage("请先选择共享目录")
+            postMessage("请先进入一个共享目录再上传")
             return
         }
         try {
@@ -925,7 +1064,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     )
                 }
                 cleanupCompletedTransfersIfEnabled()
-                if (_browser.value.selectedRoot == completed.root) {
+                val browserState = _browser.value
+                if (browserState.selectedRoot == completed.root ||
+                    (browserState.selectedRoot == null && browserState.keyword.isNotBlank())
+                ) {
                     withContext(Dispatchers.Main) {
                         reload()
                     }

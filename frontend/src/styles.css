@@ -318,6 +318,29 @@ button {
   white-space: nowrap;
 }
 
+.root-tree {
+  gap: 6px;
+}
+
+.root-home {
+  font-weight: 700;
+}
+
+.root-children {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  margin-left: 15px;
+  padding-left: 10px;
+  border-left: 1px solid var(--line);
+}
+
+.root-child {
+  height: 38px;
+  padding-left: 10px;
+  font-size: 13px;
+}
+
 .sidebar-empty {
   padding: 10px;
   font-size: 13px;
@@ -1984,13 +2007,8 @@ button {
 }
 
 @media (max-width: 900px) {
-  .topbar-root-mobile {
-    display: flex;
-    margin-left: auto;
-  }
-
   .topbar-actions {
-    margin-left: 8px;
+    margin-left: auto;
   }
 
   .sidebar {
