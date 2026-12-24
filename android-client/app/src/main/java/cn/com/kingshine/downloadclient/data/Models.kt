@@ -101,6 +101,10 @@ data class ApiErrorBody(
     val message: String? = null
 )
 
+enum class BrowserViewMode {
+    LIST, GRID
+}
+
 enum class UploadStatus {
     PENDING, UPLOADING, PAUSED, CONFLICT, COMPLETED, FAILED
 }

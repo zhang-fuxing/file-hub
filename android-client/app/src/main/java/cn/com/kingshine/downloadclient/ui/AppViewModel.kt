@@ -18,6 +18,7 @@ import cn.com.kingshine.downloadclient.data.ApiException
 import cn.com.kingshine.downloadclient.data.AppearanceSettings
 import cn.com.kingshine.downloadclient.data.BackgroundMode
 import cn.com.kingshine.downloadclient.data.BrowseResponse
+import cn.com.kingshine.downloadclient.data.BrowserViewMode
 import cn.com.kingshine.downloadclient.data.CreateDirectoryRequest
 import cn.com.kingshine.downloadclient.data.CreateRootRequest
 import cn.com.kingshine.downloadclient.data.DownloadStatus
@@ -104,6 +105,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _autoClearCompletedTransfers = MutableStateFlow(graph.settingsStore.autoClearCompletedTransfers)
     val autoClearCompletedTransfers: StateFlow<Boolean> = _autoClearCompletedTransfers.asStateFlow()
+
+    private val _browserViewMode = MutableStateFlow(graph.settingsStore.browserViewMode)
+    val browserViewMode: StateFlow<BrowserViewMode> = _browserViewMode.asStateFlow()
 
     private val _browser = MutableStateFlow(BrowserState())
     val browser: StateFlow<BrowserState> = _browser.asStateFlow()
@@ -241,6 +245,12 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     // ---------- 目录浏览 ----------
+
+    fun setBrowserViewMode(mode: BrowserViewMode) {
+        if (_browserViewMode.value == mode) return
+        _browserViewMode.value = mode
+        graph.settingsStore.browserViewMode = mode
+    }
 
     fun refreshRootsAndBrowse(showRefreshIndicator: Boolean = false) {
         loadJob?.cancel()

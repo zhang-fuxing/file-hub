@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -23,9 +24,15 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items as gridItems
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -42,6 +49,8 @@ import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.automirrored.filled.InsertDriveFile
+import androidx.compose.material.icons.automirrored.filled.ViewList
+import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.Palette
@@ -82,10 +91,13 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
@@ -93,8 +105,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import coil.compose.SubcomposeAsyncImage
+import cn.com.kingshine.downloadclient.data.BrowserViewMode
 import cn.com.kingshine.downloadclient.data.DownloadStatus
 import cn.com.kingshine.downloadclient.data.FileEntry
 import cn.com.kingshine.downloadclient.data.RootInfo
@@ -122,6 +136,15 @@ fun BrowserScreen(
     val uploads by viewModel.uploadTasks.collectAsState()
     val downloads by viewModel.downloadTasks.collectAsState()
     val showTransferDialog by viewModel.showTransferDialog.collectAsState()
+    val viewMode by viewModel.browserViewMode.collectAsState()
+
+    var pendingScrollIndex by remember { mutableStateOf<Int?>(null) }
+    var currentFirstVisibleIndex by remember { mutableStateOf(0) }
+
+    LaunchedEffect(state.selectedRoot, state.path, state.keyword, state.scope, state.sort, state.order) {
+        currentFirstVisibleIndex = 0
+        pendingScrollIndex = null
+    }
 
     var rootMenuExpanded by remember { mutableStateOf(false) }
     var scopeMenuExpanded by remember { mutableStateOf(false) }
@@ -369,6 +392,25 @@ fun BrowserScreen(
                         modifier = Modifier.size(20.dp)
                     )
                 }
+                IconButton(
+                    onClick = {
+                        val nextMode = if (viewMode == BrowserViewMode.LIST) {
+                            BrowserViewMode.GRID
+                        } else {
+                            BrowserViewMode.LIST
+                        }
+                        pendingScrollIndex = currentFirstVisibleIndex.coerceAtLeast(0)
+                        currentFirstVisibleIndex = 0
+                        viewModel.setBrowserViewMode(nextMode)
+                    },
+                    modifier = Modifier.size(40.dp)
+                ) {
+                    Icon(
+                        if (viewMode == BrowserViewMode.LIST) Icons.Default.GridView else Icons.AutoMirrored.Filled.ViewList,
+                        contentDescription = if (viewMode == BrowserViewMode.LIST) "切换为卡片视图" else "切换为列表视图",
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
             }
             }
 
@@ -471,95 +513,170 @@ fun BrowserScreen(
                     }
                 }
                 else -> {
-                    val listState = rememberLazyListState()
                     val entriesSize = state.entries.size
-                    val shouldLoadMore by remember(entriesSize) {
-                        derivedStateOf {
-                            val lastVisible = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1
-                            entriesSize > 0 && lastVisible >= entriesSize - 4
+                    val showFooter = state.loadingMore || state.hasMore || entriesSize > 20
+                    val openEntry: (FileEntry) -> Unit = { entry ->
+                        when {
+                            entry.isDirectory() -> viewModel.navigateToEntry(entry)
+                            entry.isImage() -> viewModel.openImage(entry)
+                            entry.isVideo() -> viewModel.openVideo(entry)
+                            else -> viewModel.downloadFile(entry)
                         }
                     }
-                    LaunchedEffect(
-                        shouldLoadMore,
-                        state.hasMore,
-                        state.loading,
-                        state.loadingMore,
-                        state.entries.size
-                    ) {
-                        if (shouldLoadMore && state.hasMore && !state.loading && !state.loadingMore) {
-                            viewModel.loadMore()
-                        }
-                    }
-                    LazyColumn(
-                        state = listState,
-                        modifier = Modifier.fillMaxSize(),
-                        contentPadding = PaddingValues(
-                            start = 10.dp,
-                            end = 10.dp,
-                            top = 6.dp,
-                            bottom = 16.dp
-                        ),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        items(
-                            items = state.entries,
-                            key = { "${it.root}|${it.path}|${it.type}" }
-                        ) { entry ->
-                            Card(
-                                modifier = Modifier.fillMaxWidth(),
-                                shape = RoundedCornerShape(16.dp),
-                                colors = CardDefaults.cardColors(
-                                    containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.88f)
-                                ),
-                                elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
-                            ) {
-                                FileRow(
-                                    entry = entry,
-                                    thumbnailUrl = { viewModel.thumbnailUrl(entry) },
-                                    isCrossRoot = state.scope == "all" && entry.root != state.selectedRoot,
-                                    onClick = {
-                                        when {
-                                            entry.isDirectory() -> viewModel.navigateToEntry(entry)
-                                            entry.isImage() -> viewModel.openImage(entry)
-                                            entry.isVideo() -> viewModel.openVideo(entry)
-                                            else -> viewModel.downloadFile(entry)
-                                        }
-                                    },
-                                    onViewImage = { viewModel.openImage(entry) },
-                                    onPlayVideo = { viewModel.openVideo(entry) },
-                                    onDownload = { viewModel.downloadFile(entry) },
-                                    onDelete = { deleteTarget = entry }
-                                )
-                            }
-                        }
-                        if (state.loadingMore) {
-                            item {
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(16.dp),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    CircularProgressIndicator(modifier = Modifier.size(24.dp), strokeWidth = 2.dp)
+                    when (viewMode) {
+                        BrowserViewMode.LIST -> {
+                            val listState = rememberLazyListState()
+                            val shouldLoadMore by remember(entriesSize) {
+                                derivedStateOf {
+                                    val lastVisible = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1
+                                    entriesSize > 0 && lastVisible >= entriesSize - 4
                                 }
                             }
-                        } else if (state.hasMore) {
-                            item {
-                                TextButton(
-                                    onClick = { viewModel.loadMore() },
-                                    modifier = Modifier.fillMaxWidth()
-                                ) { Text("加载更多") }
+                            LaunchedEffect(
+                                shouldLoadMore,
+                                state.hasMore,
+                                state.loading,
+                                state.loadingMore,
+                                entriesSize
+                            ) {
+                                if (shouldLoadMore && state.hasMore && !state.loading && !state.loadingMore) {
+                                    viewModel.loadMore()
+                                }
                             }
-                        } else if (state.entries.size > 20) {
-                            item {
-                                Text(
-                                    "已加载全部 ${state.total} 项",
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(16.dp),
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
+                            LaunchedEffect(listState) {
+                                snapshotFlow { listState.firstVisibleItemIndex }.collect {
+                                    currentFirstVisibleIndex = it
+                                }
+                            }
+                            LaunchedEffect(pendingScrollIndex, entriesSize) {
+                                val target = pendingScrollIndex
+                                if (target != null && entriesSize > 0) {
+                                    listState.scrollToItem(target.coerceIn(0, entriesSize - 1))
+                                    pendingScrollIndex = null
+                                }
+                            }
+                            LazyColumn(
+                                state = listState,
+                                modifier = Modifier.fillMaxSize(),
+                                contentPadding = PaddingValues(
+                                    start = 10.dp,
+                                    end = 10.dp,
+                                    top = 6.dp,
+                                    bottom = 16.dp
+                                ),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                items(
+                                    items = state.entries,
+                                    key = { "${it.root}|${it.path}|${it.type}" }
+                                ) { entry ->
+                                    Card(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        shape = RoundedCornerShape(16.dp),
+                                        colors = CardDefaults.cardColors(
+                                            containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.88f)
+                                        ),
+                                        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
+                                    ) {
+                                        FileRow(
+                                            entry = entry,
+                                            thumbnailUrl = { viewModel.thumbnailUrl(entry) },
+                                            isCrossRoot = state.scope == "all" && entry.root != state.selectedRoot,
+                                            onClick = { openEntry(entry) },
+                                            onViewImage = { viewModel.openImage(entry) },
+                                            onPlayVideo = { viewModel.openVideo(entry) },
+                                            onDownload = { viewModel.downloadFile(entry) },
+                                            onDelete = { deleteTarget = entry }
+                                        )
+                                    }
+                                }
+                                if (showFooter) {
+                                    item(key = "list-footer") {
+                                        FileListFooter(
+                                            loadingMore = state.loadingMore,
+                                            hasMore = state.hasMore,
+                                            total = state.total,
+                                            entryCount = entriesSize,
+                                            onLoadMore = viewModel::loadMore
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        BrowserViewMode.GRID -> {
+                            val gridState = rememberLazyGridState()
+                            val shouldLoadMore by remember(entriesSize) {
+                                derivedStateOf {
+                                    val lastVisible = gridState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1
+                                    entriesSize > 0 && lastVisible >= entriesSize - 4
+                                }
+                            }
+                            LaunchedEffect(
+                                shouldLoadMore,
+                                state.hasMore,
+                                state.loading,
+                                state.loadingMore,
+                                entriesSize
+                            ) {
+                                if (shouldLoadMore && state.hasMore && !state.loading && !state.loadingMore) {
+                                    viewModel.loadMore()
+                                }
+                            }
+                            LaunchedEffect(gridState) {
+                                snapshotFlow { gridState.firstVisibleItemIndex }.collect {
+                                    currentFirstVisibleIndex = it
+                                }
+                            }
+                            LaunchedEffect(pendingScrollIndex, entriesSize) {
+                                val target = pendingScrollIndex
+                                if (target != null && entriesSize > 0) {
+                                    gridState.scrollToItem(target.coerceIn(0, entriesSize - 1))
+                                    pendingScrollIndex = null
+                                }
+                            }
+                            LazyVerticalGrid(
+                                columns = GridCells.Adaptive(minSize = 132.dp),
+                                state = gridState,
+                                modifier = Modifier.fillMaxSize(),
+                                contentPadding = PaddingValues(
+                                    start = 10.dp,
+                                    end = 10.dp,
+                                    top = 6.dp,
+                                    bottom = 16.dp
+                                ),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                gridItems(
+                                    items = state.entries,
+                                    key = { "${it.root}|${it.path}|${it.type}" }
+                                ) { entry ->
+                                    FileCard(
+                                        entry = entry,
+                                        thumbnailUrl = { viewModel.thumbnailUrl(entry) },
+                                        isCrossRoot = state.scope == "all" && entry.root != state.selectedRoot,
+                                        onClick = { openEntry(entry) },
+                                        onViewImage = { viewModel.openImage(entry) },
+                                        onPlayVideo = { viewModel.openVideo(entry) },
+                                        onDownload = { viewModel.downloadFile(entry) },
+                                        onDelete = { deleteTarget = entry }
+                                    )
+                                }
+                                if (showFooter) {
+                                    item(
+                                        key = "grid-footer",
+                                        span = { GridItemSpan(maxLineSpan) }
+                                    ) {
+                                        FileListFooter(
+                                            loadingMore = state.loadingMore,
+                                            hasMore = state.hasMore,
+                                            total = state.total,
+                                            entryCount = entriesSize,
+                                            onLoadMore = viewModel::loadMore
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
@@ -915,50 +1032,303 @@ private fun FileRow(
             IconButton(onClick = { menuExpanded = true }) {
                 Icon(Icons.Default.MoreVert, contentDescription = "更多操作")
             }
-            DropdownMenu(
+            EntryActionMenu(
+                entry = entry,
                 expanded = menuExpanded,
-                onDismissRequest = { menuExpanded = false }
+                onDismiss = { menuExpanded = false },
+                onViewImage = onViewImage,
+                onPlayVideo = onPlayVideo,
+                onDownload = onDownload,
+                onDelete = onDelete
+            )
+        }
+    }
+}
+
+@Composable
+private fun FileListFooter(
+    loadingMore: Boolean,
+    hasMore: Boolean,
+    total: Long,
+    entryCount: Int,
+    onLoadMore: () -> Unit
+) {
+    when {
+        loadingMore -> Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            CircularProgressIndicator(modifier = Modifier.size(24.dp), strokeWidth = 2.dp)
+        }
+        hasMore -> TextButton(
+            onClick = onLoadMore,
+            modifier = Modifier.fillMaxWidth()
+        ) { Text("加载更多") }
+        entryCount > 20 -> Text(
+            "已加载全部 $total 项",
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+    }
+}
+
+@Composable
+private fun FileCard(
+    entry: FileEntry,
+    thumbnailUrl: () -> String,
+    isCrossRoot: Boolean,
+    onClick: () -> Unit,
+    onViewImage: () -> Unit,
+    onPlayVideo: () -> Unit,
+    onDownload: () -> Unit,
+    onDelete: () -> Unit
+) {
+    var menuExpanded by remember { mutableStateOf(false) }
+    val metaText = buildString {
+        if (!entry.isDirectory()) {
+            append(formatSize(entry.size))
+            append(" · ")
+        }
+        append(formatModifiedTime(entry.lastModified))
+    }
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(16.dp),
+        colors = CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.88f)
+        ),
+        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable(onClick = onClick)
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .aspectRatio(1.35f)
+                    .background(
+                        if (entry.isDirectory()) {
+                            Brush.linearGradient(
+                                listOf(Color(0xFFEFF6FF), Color(0xFFDBEAFE))
+                            )
+                        } else {
+                            Brush.linearGradient(
+                                listOf(
+                                    MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.72f),
+                                    MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.58f)
+                                )
+                            )
+                        }
+                    ),
+                contentAlignment = Alignment.Center
             ) {
-                if (!entry.isDirectory()) {
-                    if (entry.isImage()) {
-                        DropdownMenuItem(
-                            text = { Text("查看图片") },
-                            leadingIcon = { Icon(Icons.Default.Photo, contentDescription = null) },
-                            onClick = {
-                                menuExpanded = false
-                                onViewImage()
-                            }
-                        )
-                    }
-                    if (entry.isVideo()) {
-                        DropdownMenuItem(
-                            text = { Text("播放视频") },
-                            leadingIcon = { Icon(Icons.Default.PlayArrow, contentDescription = null) },
-                            onClick = {
-                                menuExpanded = false
-                                onPlayVideo()
-                            }
-                        )
-                    }
-                    DropdownMenuItem(
-                        text = { Text("下载到本地") },
-                        leadingIcon = { Icon(Icons.Default.Download, contentDescription = null) },
-                        onClick = {
-                            menuExpanded = false
-                            onDownload()
+                when {
+                    entry.isDirectory() -> Icon(
+                        Icons.Default.Folder,
+                        contentDescription = null,
+                        tint = Color(0xFFF9A825),
+                        modifier = Modifier.size(48.dp)
+                    )
+                    entry.isImage() -> SubcomposeAsyncImage(
+                        model = thumbnailUrl(),
+                        contentDescription = entry.name,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize(),
+                        loading = {
+                            ThumbnailPlaceholder(
+                                Icons.Default.Photo,
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        },
+                        error = {
+                            ThumbnailPlaceholder(
+                                Icons.Default.Photo,
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            )
                         }
                     )
+                    entry.isVideo() -> SubcomposeAsyncImage(
+                        model = thumbnailUrl(),
+                        contentDescription = entry.name,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize(),
+                        loading = {
+                            ThumbnailPlaceholder(
+                                Icons.Default.Movie,
+                                MaterialTheme.colorScheme.primary
+                            )
+                        },
+                        error = {
+                            ThumbnailPlaceholder(
+                                Icons.Default.Movie,
+                                MaterialTheme.colorScheme.primary
+                            )
+                        }
+                    )
+                    else -> Icon(
+                        Icons.AutoMirrored.Filled.InsertDriveFile,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(42.dp)
+                    )
                 }
+                if (entry.isVideo()) {
+                    Box(
+                        modifier = Modifier
+                            .size(44.dp)
+                            .clip(CircleShape)
+                            .background(Color.Black.copy(alpha = 0.56f)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            Icons.Default.PlayArrow,
+                            contentDescription = "播放",
+                            tint = Color.White,
+                            modifier = Modifier.size(28.dp)
+                        )
+                    }
+                }
+                Box(modifier = Modifier.align(Alignment.TopEnd)) {
+                    IconButton(onClick = { menuExpanded = true }) {
+                        Surface(
+                            shape = CircleShape,
+                            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.86f),
+                            tonalElevation = 1.dp
+                        ) {
+                            Box(
+                                modifier = Modifier.size(30.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    Icons.Default.MoreVert,
+                                    contentDescription = "更多操作",
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+                        }
+                    }
+                    EntryActionMenu(
+                        entry = entry,
+                        expanded = menuExpanded,
+                        onDismiss = { menuExpanded = false },
+                        onViewImage = onViewImage,
+                        onPlayVideo = onPlayVideo,
+                        onDownload = onDownload,
+                        onDelete = onDelete
+                    )
+                }
+            }
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 10.dp, vertical = 8.dp)
+            ) {
+                Text(
+                    entry.name,
+                    style = MaterialTheme.typography.bodyMedium.copy(lineHeight = 18.sp),
+                    fontWeight = FontWeight.Medium,
+                    minLines = 2,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    metaText,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                if (isCrossRoot) {
+                    Text(
+                        "共享目录：${entry.root}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.primary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ThumbnailPlaceholder(icon: ImageVector, tint: Color) {
+    Box(
+        modifier = Modifier.fillMaxSize(),
+        contentAlignment = Alignment.Center
+    ) {
+        Icon(
+            icon,
+            contentDescription = null,
+            tint = tint,
+            modifier = Modifier.size(38.dp)
+        )
+    }
+}
+
+@Composable
+private fun EntryActionMenu(
+    entry: FileEntry,
+    expanded: Boolean,
+    onDismiss: () -> Unit,
+    onViewImage: () -> Unit,
+    onPlayVideo: () -> Unit,
+    onDownload: () -> Unit,
+    onDelete: () -> Unit
+) {
+    DropdownMenu(
+        expanded = expanded,
+        onDismissRequest = onDismiss
+    ) {
+        if (!entry.isDirectory()) {
+            if (entry.isImage()) {
                 DropdownMenuItem(
-                    text = { Text("删除") },
-                    leadingIcon = { Icon(Icons.Default.Delete, contentDescription = null) },
+                    text = { Text("查看图片") },
+                    leadingIcon = { Icon(Icons.Default.Photo, contentDescription = null) },
                     onClick = {
-                        menuExpanded = false
-                        onDelete()
+                        onDismiss()
+                        onViewImage()
                     }
                 )
             }
+            if (entry.isVideo()) {
+                DropdownMenuItem(
+                    text = { Text("播放视频") },
+                    leadingIcon = { Icon(Icons.Default.PlayArrow, contentDescription = null) },
+                    onClick = {
+                        onDismiss()
+                        onPlayVideo()
+                    }
+                )
+            }
+            DropdownMenuItem(
+                text = { Text("下载到本地") },
+                leadingIcon = { Icon(Icons.Default.Download, contentDescription = null) },
+                onClick = {
+                    onDismiss()
+                    onDownload()
+                }
+            )
         }
+        DropdownMenuItem(
+            text = { Text("删除") },
+            leadingIcon = { Icon(Icons.Default.Delete, contentDescription = null) },
+            onClick = {
+                onDismiss()
+                onDelete()
+            }
+        )
     }
 }
 

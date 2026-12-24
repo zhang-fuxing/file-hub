@@ -15,6 +15,13 @@ class SettingsStore(context: Context) {
         get() = prefs.getBoolean("transfer_auto_clear_completed", false)
         set(value) = prefs.edit().putBoolean("transfer_auto_clear_completed", value).apply()
 
+    var browserViewMode: BrowserViewMode
+        get() {
+            val name = prefs.getString("browser_view_mode", BrowserViewMode.LIST.name) ?: BrowserViewMode.LIST.name
+            return runCatching { BrowserViewMode.valueOf(name) }.getOrDefault(BrowserViewMode.LIST)
+        }
+        set(value) = prefs.edit().putString("browser_view_mode", value.name).apply()
+
     fun loadAppearance(): AppearanceSettings {
         val modeName = prefs.getString("appearance_bg_mode", BackgroundMode.DEFAULT.name)
             ?: BackgroundMode.DEFAULT.name
