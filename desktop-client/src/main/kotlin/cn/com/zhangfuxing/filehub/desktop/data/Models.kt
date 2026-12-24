@@ -1,0 +1,182 @@
+package cn.com.zhangfuxing.filehub.desktop.data
+
+import kotlinx.serialization.Serializable
+
+@Serializable
+data class RootInfo(
+    val name: String = "",
+    val path: String = "",
+    val source: String = "static",
+    val editable: Boolean = false,
+    val missingPolicy: String = "fail"
+)
+
+@Serializable
+data class RootOptions(
+    val dynamicEnabled: Boolean = false,
+    val dynamicRootsFile: String = ""
+)
+
+@Serializable
+data class FileEntry(
+    val root: String = "",
+    val name: String = "",
+    val path: String = "",
+    val type: String = "file",
+    val size: Long = 0L,
+    val lastModified: String? = null
+)
+
+@Serializable
+data class BrowseResponse(
+    val root: String = "",
+    val path: String = "",
+    val entries: List<FileEntry> = emptyList(),
+    val page: Int = 0,
+    val size: Int = 100,
+    val total: Long = 0L,
+    val hasMore: Boolean = false,
+    val keyword: String = "",
+    val scope: String = "directory",
+    val sort: String = "name",
+    val order: String = "asc",
+    val folderThumbnailsEnabled: Boolean = false
+)
+
+@Serializable
+data class ThumbnailInfo(
+    val status: String = "MISSING",
+    val width: Int = 0,
+    val height: Int = 0,
+    val frameTimeSeconds: Double? = null,
+    val customTime: Boolean = false,
+    val generatedAt: Long = 0L
+)
+
+@Serializable
+data class RefreshThumbnailRequest(
+    val root: String,
+    val path: String,
+    val timeSeconds: Double? = null
+)
+
+@Serializable
+data class CreateDirectoryRequest(
+    val root: String,
+    val path: String
+)
+
+@Serializable
+data class CreateRootRequest(
+    val name: String,
+    val path: String,
+    val missingPolicy: String
+)
+
+@Serializable
+data class UpdateRootRequest(
+    val path: String,
+    val missingPolicy: String
+)
+
+@Serializable
+data class RootChangeResult(
+    val name: String = "",
+    val action: String = "",
+    val root: RootInfo? = null,
+    val invalidatedLinks: Int = 0,
+    val removedUploadSessions: Int = 0,
+    val warnings: List<String> = emptyList()
+)
+
+@Serializable
+data class InitUploadRequest(
+    val root: String,
+    val targetPath: String,
+    val fileName: String,
+    val size: Long,
+    val overwrite: Boolean
+)
+
+@Serializable
+data class UploadSessionInfo(
+    val uploadId: String = "",
+    val root: String = "",
+    val targetPath: String = "",
+    val fileName: String = "",
+    val totalSize: Long = 0L,
+    val chunkSize: Int = 0,
+    val totalParts: Int = 0,
+    val uploadedParts: List<Int> = emptyList(),
+    val overwrite: Boolean = false
+)
+
+@Serializable
+data class UploadPartResult(
+    val uploadId: String = "",
+    val partNumber: Int = 0,
+    val uploadedPartsCount: Int = 0,
+    val totalParts: Int = 0
+)
+
+@Serializable
+data class UploadedFileInfo(
+    val root: String = "",
+    val path: String = "",
+    val fileName: String = "",
+    val size: Long = 0L,
+    val lastModified: String? = null
+)
+
+@Serializable
+data class ApiErrorBody(
+    val code: String? = null,
+    val message: String? = null
+)
+
+@Serializable
+enum class BrowserViewMode {
+    LIST, GRID
+}
+
+@Serializable
+enum class UploadStatus {
+    PENDING, UPLOADING, PAUSED, CONFLICT, COMPLETED, FAILED
+}
+
+@Serializable
+data class UploadTask(
+    val id: String,
+    val root: String,
+    val targetPath: String,
+    /** 桌面端上传的是本机文件，这里保存本机绝对路径 */
+    val localPath: String,
+    val fileName: String,
+    val size: Long,
+    val uploadId: String? = null,
+    val chunkSize: Int = 0,
+    val totalParts: Int = 0,
+    val uploadedParts: List<Int> = emptyList(),
+    val status: UploadStatus = UploadStatus.PENDING,
+    val error: String? = null,
+    val overwrite: Boolean = false,
+    val createdAt: Long = System.currentTimeMillis()
+)
+
+@Serializable
+enum class DownloadStatus {
+    DOWNLOADING, COMPLETED, FAILED, CANCELLED
+}
+
+@Serializable
+data class DownloadTask(
+    val id: String,
+    val root: String,
+    val path: String,
+    val fileName: String,
+    val totalSize: Long,
+    val downloaded: Long = 0L,
+    val status: DownloadStatus = DownloadStatus.DOWNLOADING,
+    val error: String? = null,
+    val savedLocation: String? = null
+)

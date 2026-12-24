@@ -1,0 +1,1390 @@
+package cn.com.zhangfuxing.filehub.desktop.app
+
+import cn.com.zhangfuxing.filehub.desktop.data.ApiClient
+import cn.com.zhangfuxing.filehub.desktop.data.ApiException
+import cn.com.zhangfuxing.filehub.desktop.data.AppearanceSettings
+import cn.com.zhangfuxing.filehub.desktop.data.BackgroundMode
+import cn.com.zhangfuxing.filehub.desktop.data.BrowserViewMode
+import cn.com.zhangfuxing.filehub.desktop.data.CreateDirectoryRequest
+import cn.com.zhangfuxing.filehub.desktop.data.CreateRootRequest
+import cn.com.zhangfuxing.filehub.desktop.data.DownloadStatus
+import cn.com.zhangfuxing.filehub.desktop.data.DownloadTask
+import cn.com.zhangfuxing.filehub.desktop.data.FileEntry
+import cn.com.zhangfuxing.filehub.desktop.data.FileHubApi
+import cn.com.zhangfuxing.filehub.desktop.data.InitUploadRequest
+import cn.com.zhangfuxing.filehub.desktop.data.RefreshThumbnailRequest
+import cn.com.zhangfuxing.filehub.desktop.data.RootChangeResult
+import cn.com.zhangfuxing.filehub.desktop.data.RootInfo
+import cn.com.zhangfuxing.filehub.desktop.data.RootOptions
+import cn.com.zhangfuxing.filehub.desktop.data.SettingsStore
+import cn.com.zhangfuxing.filehub.desktop.data.ThumbnailInfo
+import cn.com.zhangfuxing.filehub.desktop.data.UpdateRootRequest
+import cn.com.zhangfuxing.filehub.desktop.data.UploadSessionInfo
+import cn.com.zhangfuxing.filehub.desktop.data.UploadStatus
+import cn.com.zhangfuxing.filehub.desktop.data.UploadTask
+import cn.com.zhangfuxing.filehub.desktop.util.NaturalOrder
+import cn.com.zhangfuxing.filehub.desktop.util.ServerHistory
+import cn.com.zhangfuxing.filehub.desktop.util.ServerUrls
+import cn.com.zhangfuxing.filehub.desktop.util.isDirectory
+import cn.com.zhangfuxing.filehub.desktop.util.isImage
+import cn.com.zhangfuxing.filehub.desktop.util.isVideo
+import cn.com.zhangfuxing.filehub.desktop.util.joinPath
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.receiveAsFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.Request
+import okhttp3.RequestBody
+import okio.BufferedSink
+import retrofit2.HttpException
+import java.io.File
+import java.io.FileOutputStream
+import java.io.IOException
+import java.io.RandomAccessFile
+import java.math.BigDecimal
+import java.nio.file.Files
+import java.nio.file.Path
+import java.nio.file.StandardCopyOption
+import java.security.MessageDigest
+import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
+
+data class BrowserState(
+    val roots: List<RootInfo> = emptyList(),
+    val rootOptions: RootOptions = RootOptions(),
+    val selectedRoot: String? = null,
+    val path: String = "",
+    val entries: List<FileEntry> = emptyList(),
+    val keyword: String = "",
+    val scope: String = "directory",
+    val sort: String = "name",
+    val order: String = "asc",
+    val page: Int = 0,
+    val total: Long = 0L,
+    val hasMore: Boolean = false,
+    val loading: Boolean = false,
+    val loadingMore: Boolean = false,
+    val refreshing: Boolean = false,
+    val error: String? = null,
+    val initialized: Boolean = false,
+    val folderThumbnailsEnabled: Boolean = false,
+    val thumbnailRevisions: Map<String, Int> = emptyMap()
+)
+
+sealed interface MediaTarget {
+    data class ImageViewer(val images: List<FileEntry>, val initialIndex: Int) : MediaTarget
+    data class VideoPlayer(
+        val entry: FileEntry,
+        val videos: List<FileEntry> = listOf(entry),
+        val index: Int = 0
+    ) : MediaTarget
+}
+
+/**
+ * 桌面客户端全局状态与业务逻辑（对应安卓端 AppViewModel，用 StateFlow + 协程作用域实现）。
+ * 网络/上传/下载均在后台协程执行，Compose 界面只读取 StateFlow 并调用这里的方法。
+ */
+class AppState(
+    val settingsStore: SettingsStore = SettingsStore(),
+    val apiClient: ApiClient = ApiClient()
+) {
+    val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+
+    val configDir: Path get() = settingsStore.configDir
+
+    val baseUrl = MutableStateFlow(settingsStore.baseUrl)
+
+    private val _serverHistory = MutableStateFlow(settingsStore.loadServerHistory())
+    val serverHistory: StateFlow<List<String>> = _serverHistory.asStateFlow()
+
+    private val _appearance = MutableStateFlow(settingsStore.loadAppearance())
+    val appearance: StateFlow<AppearanceSettings> = _appearance.asStateFlow()
+
+    private val _autoClearCompletedTransfers = MutableStateFlow(settingsStore.autoClearCompletedTransfers)
+    val autoClearCompletedTransfers: StateFlow<Boolean> = _autoClearCompletedTransfers.asStateFlow()
+
+    private val _browserViewMode = MutableStateFlow(settingsStore.browserViewMode)
+    val browserViewMode: StateFlow<BrowserViewMode> = _browserViewMode.asStateFlow()
+
+    private val _browser = MutableStateFlow(BrowserState())
+    val browser: StateFlow<BrowserState> = _browser.asStateFlow()
+
+    private val _uploadTasks = MutableStateFlow(settingsStore.loadUploadTasks())
+    val uploadTasks: StateFlow<List<UploadTask>> = _uploadTasks.asStateFlow()
+
+    private val _downloadTasks = MutableStateFlow<List<DownloadTask>>(emptyList())
+    val downloadTasks: StateFlow<List<DownloadTask>> = _downloadTasks.asStateFlow()
+
+    private val _mediaTarget = MutableStateFlow<MediaTarget?>(null)
+    val mediaTarget: StateFlow<MediaTarget?> = _mediaTarget.asStateFlow()
+
+    private val _showTransferDialog = MutableStateFlow(false)
+    val showTransferDialog: StateFlow<Boolean> = _showTransferDialog.asStateFlow()
+
+    private val messageChannel = Channel<String>(Channel.BUFFERED)
+    val messages = messageChannel.receiveAsFlow()
+
+    private var loadJob: Job? = null
+    private val uploadJobs = ConcurrentHashMap<String, Job>()
+    private val downloadJobs = ConcurrentHashMap<String, Job>()
+    private val uploadSemaphore = Semaphore(2)
+
+    init {
+        cleanupCompletedTransfersIfEnabled()
+        if (baseUrl.value.isNotBlank()) {
+            rememberServer(baseUrl.value)
+            refreshRootsAndBrowse()
+        }
+    }
+
+    fun shutdown() {
+        scope.cancel()
+    }
+
+    private fun postMessage(message: String) {
+        messageChannel.trySend(message)
+    }
+
+    private fun api(): FileHubApi = apiClient.api(baseUrl.value)
+
+    private suspend fun <T> apiCall(block: suspend FileHubApi.() -> T): T {
+        return try {
+            api().block()
+        } catch (e: HttpException) {
+            throw apiClient.parseError(e)
+        }
+    }
+
+    private fun errorMessage(error: Throwable): String {
+        return when (error) {
+            is ApiException -> error.message
+            is IllegalArgumentException -> error.message ?: "参数错误"
+            else -> error.message?.takeIf { it.isNotBlank() } ?: "网络请求失败"
+        }
+    }
+
+    private fun mapFailure(error: Throwable): Throwable {
+        if (error is HttpException) return apiClient.parseError(error)
+        return error
+    }
+
+    // ---------- 服务器配置 ----------
+
+    suspend fun testServer(input: String): Result<String> {
+        if (!ServerUrls.isValid(input)) {
+            return Result.failure(IllegalArgumentException("服务器地址格式不正确"))
+        }
+        val normalized = ServerUrls.normalize(input)
+        return runCatching {
+            val api = apiClient.api(normalized)
+            val roots = api.roots()
+            val options = try {
+                api.rootOptions()
+            } catch (_: Exception) {
+                null
+            }
+            buildString {
+                append("连接成功，发现 ${roots.size} 个共享目录")
+                if (options != null) {
+                    append(if (options.dynamicEnabled) "，动态目录管理已开启" else "，动态目录管理已关闭")
+                }
+            }
+        }.fold(
+            onSuccess = {
+                rememberServer(normalized)
+                Result.success(it)
+            },
+            onFailure = { Result.failure(mapFailure(it)) }
+        )
+    }
+
+    fun saveServerBaseUrl(input: String): Boolean {
+        if (!ServerUrls.isValid(input)) {
+            postMessage("服务器地址格式不正确")
+            return false
+        }
+        val normalized = ServerUrls.normalize(input)
+        rememberServer(normalized)
+        settingsStore.baseUrl = normalized
+        baseUrl.value = normalized
+        _browser.value = BrowserState()
+        refreshRootsAndBrowse()
+        return true
+    }
+
+    private fun rememberServer(input: String) {
+        val normalized = ServerUrls.normalize(input)
+        if (normalized.isBlank()) return
+        val stored = settingsStore.loadServerHistory()
+        val updated = ServerHistory.add(stored, normalized)
+        if (updated != stored) {
+            settingsStore.saveServerHistory(updated)
+        }
+        _serverHistory.value = updated
+    }
+
+    fun removeServerFromHistory(url: String) {
+        val updated = ServerHistory.remove(settingsStore.loadServerHistory(), url)
+        settingsStore.saveServerHistory(updated)
+        _serverHistory.value = updated
+    }
+
+    // ---------- 外观设置 ----------
+
+    private fun updateAppearance(transform: (AppearanceSettings) -> AppearanceSettings) {
+        val updated = transform(_appearance.value)
+        _appearance.value = updated
+        settingsStore.saveAppearance(updated)
+    }
+
+    fun setBackgroundMode(mode: BackgroundMode) {
+        updateAppearance { it.copy(backgroundMode = mode) }
+    }
+
+    fun setBackgroundColor(colorArgb: Int) {
+        updateAppearance { it.copy(backgroundColor = colorArgb, backgroundMode = BackgroundMode.COLOR) }
+    }
+
+    fun setBackgroundImagePath(path: String) {
+        updateAppearance {
+            it.copy(
+                backgroundImagePath = path,
+                backgroundMode = if (path.isBlank()) BackgroundMode.DEFAULT else BackgroundMode.IMAGE
+            )
+        }
+    }
+
+    fun setBackgroundImageAlpha(alpha: Float) {
+        updateAppearance { it.copy(backgroundImageAlpha = alpha.coerceIn(0f, 1f)) }
+    }
+
+    fun resetAppearance() {
+        updateAppearance { AppearanceSettings() }
+    }
+
+    // ---------- 目录浏览 ----------
+
+    fun setBrowserViewMode(mode: BrowserViewMode) {
+        if (_browserViewMode.value == mode) return
+        _browserViewMode.value = mode
+        settingsStore.browserViewMode = mode
+    }
+
+    fun refreshRootsAndBrowse(showRefreshIndicator: Boolean = false) {
+        loadJob?.cancel()
+        if (showRefreshIndicator) {
+            _browser.update { it.copy(refreshing = true) }
+        }
+        loadJob = scope.launch {
+            _browser.update { it.copy(loading = true, error = null) }
+            try {
+                val roots = apiCall { roots() }
+                val options = try {
+                    apiCall { rootOptions() }
+                } catch (_: Exception) {
+                    RootOptions()
+                }
+                val current = _browser.value
+                // selectedRoot == null 表示虚拟根目录 /；不自动跳进第一个共享目录。
+                val selected = current.selectedRoot?.takeIf { name -> roots.any { it.name == name } }
+                val rootRemoved = current.selectedRoot != null && selected == null
+                val path = if (selected != null && selected == current.selectedRoot) current.path else ""
+                _browser.update {
+                    it.copy(
+                        roots = roots,
+                        rootOptions = options,
+                        selectedRoot = selected,
+                        path = path,
+                        keyword = if (rootRemoved) "" else it.keyword,
+                        scope = if (selected == null) "all" else it.scope,
+                        entries = if (rootRemoved) emptyList() else it.entries,
+                        page = if (rootRemoved) 0 else it.page,
+                        total = if (rootRemoved) 0L else it.total,
+                        hasMore = if (rootRemoved) false else it.hasMore,
+                        initialized = true
+                    )
+                }
+                loadFirstPageInternal()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _browser.update {
+                    it.copy(
+                        loading = false,
+                        initialized = true,
+                        error = errorMessage(e),
+                        entries = emptyList(),
+                        hasMore = false
+                    )
+                }
+            } finally {
+                if (showRefreshIndicator) {
+                    _browser.update { it.copy(refreshing = false) }
+                }
+            }
+        }
+    }
+
+    fun selectRoot(name: String) {
+        if (_browser.value.selectedRoot == name) return
+        _browser.update {
+            it.copy(
+                selectedRoot = name,
+                path = "",
+                keyword = "",
+                scope = "directory",
+                entries = emptyList(),
+                page = 0,
+                total = 0,
+                hasMore = false,
+                error = null
+            )
+        }
+        reload()
+    }
+
+    fun navigateToVirtualRoot() {
+        val current = _browser.value
+        if (current.selectedRoot == null && current.path.isEmpty() && current.keyword.isEmpty() && current.scope == "all") {
+            return
+        }
+        _browser.update {
+            it.copy(
+                selectedRoot = null,
+                path = "",
+                keyword = "",
+                scope = "all",
+                entries = emptyList(),
+                page = 0,
+                total = 0,
+                hasMore = false,
+                error = null
+            )
+        }
+        reload()
+    }
+
+    fun navigateTo(path: String) {
+        if (_browser.value.selectedRoot == null) return
+        val normalized = path.trim('/')
+        _browser.update {
+            it.copy(
+                path = normalized,
+                keyword = "",
+                scope = "directory",
+                entries = emptyList(),
+                page = 0,
+                total = 0,
+                hasMore = false,
+                error = null
+            )
+        }
+        reload()
+    }
+
+    /** 打开指定共享目录下的目录条目（虚拟根目录条目或跨目录搜索结果均适用）。 */
+    fun openDirectory(entry: FileEntry) {
+        _browser.update {
+            it.copy(
+                selectedRoot = entry.root,
+                path = if (entry.isDirectory()) entry.path else "",
+                keyword = "",
+                scope = "directory",
+                entries = emptyList(),
+                page = 0,
+                total = 0,
+                hasMore = false,
+                error = null
+            )
+        }
+        reload()
+    }
+
+    fun updateKeyword(value: String) {
+        _browser.update { it.copy(keyword = value) }
+    }
+
+    fun updateSearchScope(scope: String) {
+        val normalized = if (_browser.value.selectedRoot == null) "all" else scope
+        _browser.update { it.copy(scope = normalized) }
+        reload()
+    }
+
+    fun updateSort(sort: String) {
+        _browser.update { it.copy(sort = sort) }
+        reload()
+    }
+
+    fun toggleOrder() {
+        _browser.update { it.copy(order = if (it.order == "asc") "desc" else "asc") }
+        reload()
+    }
+
+    fun submitSearch() {
+        if (_browser.value.selectedRoot == null) {
+            _browser.update { it.copy(scope = "all") }
+        }
+        reload()
+    }
+
+    fun clearSearch() {
+        _browser.update {
+            it.copy(
+                keyword = "",
+                scope = if (it.selectedRoot == null) "all" else "directory"
+            )
+        }
+        reload()
+    }
+
+    fun reload() {
+        loadJob?.cancel()
+        loadJob = scope.launch {
+            loadFirstPageInternal()
+        }
+    }
+
+    private fun buildVirtualRootEntries(roots: List<RootInfo>, order: String): List<FileEntry> {
+        val sorted = roots.sortedWith(Comparator { left, right -> NaturalOrder.compare(left.name, right.name) })
+        val ordered = if (order == "desc") sorted.reversed() else sorted
+        return ordered.map { root ->
+            FileEntry(
+                root = root.name,
+                name = root.name,
+                path = "",
+                type = "directory",
+                size = 0L,
+                lastModified = null
+            )
+        }
+    }
+
+    private suspend fun loadFirstPageInternal() {
+        val state = _browser.value
+        val root = state.selectedRoot
+        if (root == null) {
+            val keyword = state.keyword.trim()
+            if (keyword.isEmpty()) {
+                val entries = buildVirtualRootEntries(state.roots, state.order)
+                _browser.update {
+                    it.copy(
+                        entries = entries,
+                        page = 0,
+                        total = entries.size.toLong(),
+                        hasMore = false,
+                        loading = false,
+                        loadingMore = false,
+                        error = null,
+                        scope = "all"
+                    )
+                }
+                return
+            }
+            _browser.update { it.copy(loading = true, loadingMore = false, error = null, scope = "all") }
+            try {
+                val response = apiCall {
+                    browse(
+                        root = "",
+                        path = "",
+                        keyword = keyword,
+                        scope = "all",
+                        sort = state.sort,
+                        order = state.order,
+                        page = 0,
+                        size = PAGE_SIZE
+                    )
+                }
+                _browser.update {
+                    it.copy(
+                        entries = response.entries,
+                        page = response.page,
+                        total = response.total,
+                        hasMore = response.hasMore,
+                        folderThumbnailsEnabled = response.folderThumbnailsEnabled,
+                        loading = false,
+                        error = null
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _browser.update {
+                    it.copy(
+                        loading = false,
+                        error = errorMessage(e),
+                        entries = emptyList(),
+                        page = 0,
+                        total = 0,
+                        hasMore = false
+                    )
+                }
+            }
+            return
+        }
+        _browser.update { it.copy(loading = true, loadingMore = false, error = null) }
+        try {
+            val response = apiCall {
+                browse(
+                    root = root,
+                    path = state.path,
+                    keyword = state.keyword.trim(),
+                    scope = state.scope,
+                    sort = state.sort,
+                    order = state.order,
+                    page = 0,
+                    size = PAGE_SIZE
+                )
+            }
+            _browser.update {
+                it.copy(
+                    entries = response.entries,
+                    page = response.page,
+                    total = response.total,
+                    hasMore = response.hasMore,
+                    folderThumbnailsEnabled = response.folderThumbnailsEnabled,
+                    loading = false,
+                    error = null
+                )
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            _browser.update {
+                it.copy(
+                    loading = false,
+                    error = errorMessage(e),
+                    entries = emptyList(),
+                    page = 0,
+                    total = 0,
+                    hasMore = false
+                )
+            }
+        }
+    }
+
+    fun loadMore() {
+        val state = _browser.value
+        val root = state.selectedRoot
+        val keyword = state.keyword.trim()
+        if (root == null && keyword.isEmpty()) return
+        if (state.loading || state.loadingMore || !state.hasMore) return
+        val effectiveRoot = root ?: ""
+        val effectivePath = if (root == null) "" else state.path
+        val effectiveScope = if (root == null) "all" else state.scope
+        scope.launch {
+            _browser.update { it.copy(loadingMore = true) }
+            try {
+                val response = apiCall {
+                    browse(
+                        root = effectiveRoot,
+                        path = effectivePath,
+                        keyword = keyword,
+                        scope = effectiveScope,
+                        sort = state.sort,
+                        order = state.order,
+                        page = state.page + 1,
+                        size = PAGE_SIZE
+                    )
+                }
+                _browser.update {
+                    it.copy(
+                        entries = it.entries + response.entries,
+                        page = response.page,
+                        total = response.total,
+                        hasMore = response.hasMore,
+                        folderThumbnailsEnabled = response.folderThumbnailsEnabled,
+                        loadingMore = false
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _browser.update { it.copy(loadingMore = false) }
+                postMessage("加载更多失败：${errorMessage(e)}")
+            }
+        }
+    }
+
+    suspend fun createDirectory(name: String): Result<Unit> {
+        val trimmed = name.trim()
+        if (trimmed.isEmpty() || trimmed.contains('/') || trimmed.contains('\\')) {
+            return Result.failure(IllegalArgumentException("文件夹名称不能为空，且不能包含斜杠"))
+        }
+        val state = _browser.value
+        val root = state.selectedRoot ?: return Result.failure(IllegalStateException("请先进入一个共享目录"))
+        val result = runCatching {
+            apiCall {
+                createDirectory(CreateDirectoryRequest(root, joinPath(state.path, trimmed)))
+            }
+            Unit
+        }.fold(
+            onSuccess = { Result.success(it) },
+            onFailure = { Result.failure(mapFailure(it)) }
+        )
+        if (result.isSuccess) {
+            postMessage("已创建文件夹：$trimmed")
+            reload()
+        }
+        return result
+    }
+
+    suspend fun deleteFile(entry: FileEntry): Result<Unit> {
+        val result = runCatching {
+            val response = api().deleteFile(entry.root, entry.path)
+            if (!response.isSuccessful) {
+                throw apiClient.parseError(HttpException(response))
+            }
+            Unit
+        }.fold(
+            onSuccess = { Result.success(it) },
+            onFailure = { Result.failure(mapFailure(it)) }
+        )
+        if (result.isSuccess) {
+            postMessage("已删除：${entry.name}")
+            reload()
+        }
+        return result
+    }
+
+    // ---------- 动态共享目录管理 ----------
+
+    fun refreshRootsOnly() {
+        scope.launch {
+            try {
+                val roots = apiCall { roots() }
+                val options = try {
+                    apiCall { rootOptions() }
+                } catch (_: Exception) {
+                    _browser.value.rootOptions
+                }
+                val current = _browser.value
+                val selected = current.selectedRoot?.takeIf { name -> roots.any { it.name == name } }
+                val rootRemoved = current.selectedRoot != null && selected == null
+                val atVirtualRootList = selected == null && current.keyword.isBlank()
+                _browser.update {
+                    val entries = when {
+                        rootRemoved -> emptyList()
+                        atVirtualRootList -> buildVirtualRootEntries(roots, it.order)
+                        else -> it.entries
+                    }
+                    it.copy(
+                        roots = roots,
+                        rootOptions = options,
+                        selectedRoot = selected,
+                        path = if (selected == null) "" else it.path,
+                        keyword = if (rootRemoved) "" else it.keyword,
+                        scope = if (selected == null) "all" else it.scope,
+                        entries = entries,
+                        total = when {
+                            rootRemoved -> 0L
+                            atVirtualRootList -> entries.size.toLong()
+                            else -> it.total
+                        },
+                        hasMore = if (rootRemoved) false else it.hasMore
+                    )
+                }
+            } catch (e: Exception) {
+                postMessage("刷新共享目录失败：${errorMessage(e)}")
+            }
+        }
+    }
+
+    private suspend fun refreshAfterRootChanged(modifiedName: String? = null) {
+        try {
+            val roots = apiCall { roots() }
+            val options = try {
+                apiCall { rootOptions() }
+            } catch (_: Exception) {
+                _browser.value.rootOptions
+            }
+            val current = _browser.value
+            val selected = current.selectedRoot?.takeIf { name -> roots.any { it.name == name } }
+            val rootRemoved = current.selectedRoot != null && selected == null
+            var path = current.path
+            var keyword = current.keyword
+            if (rootRemoved) {
+                path = ""
+                keyword = ""
+            } else if (selected != null && selected == modifiedName) {
+                path = ""
+            }
+            if (selected == null) {
+                path = ""
+            }
+            val scope = if (selected == null) "all" else current.scope
+            _browser.update {
+                it.copy(
+                    roots = roots,
+                    rootOptions = options,
+                    selectedRoot = selected,
+                    path = path,
+                    keyword = keyword,
+                    scope = scope,
+                    entries = if (selected == current.selectedRoot && path == current.path) it.entries else emptyList()
+                )
+            }
+            loadFirstPageInternal()
+        } catch (e: Exception) {
+            postMessage("刷新共享目录失败：${errorMessage(e)}")
+        }
+    }
+
+    suspend fun addRoot(name: String, path: String, missingPolicy: String): Result<RootChangeResult> {
+        val result = runCatching {
+            apiCall { addRoot(CreateRootRequest(name.trim(), path.trim(), missingPolicy)) }
+        }.fold(
+            onSuccess = { Result.success(it) },
+            onFailure = { Result.failure(mapFailure(it)) }
+        )
+        result.onSuccess {
+            postMessage("已新增共享目录：${it.name}")
+            refreshAfterRootChanged()
+        }
+        return result
+    }
+
+    suspend fun updateRoot(name: String, path: String, missingPolicy: String): Result<RootChangeResult> {
+        val result = runCatching {
+            apiCall { updateRoot(name, UpdateRootRequest(path.trim(), missingPolicy)) }
+        }.fold(
+            onSuccess = { Result.success(it) },
+            onFailure = { Result.failure(mapFailure(it)) }
+        )
+        result.onSuccess {
+            postMessage(buildString {
+                append("已修改共享目录：${it.name}")
+                if (it.invalidatedLinks > 0) append("，失效链接 ${it.invalidatedLinks} 个")
+                if (it.removedUploadSessions > 0) append("，清理上传任务 ${it.removedUploadSessions} 个")
+            })
+            refreshAfterRootChanged(modifiedName = name)
+        }
+        return result
+    }
+
+    suspend fun deleteRoot(name: String): Result<RootChangeResult> {
+        val result = runCatching {
+            apiCall { deleteRoot(name) }
+        }.fold(
+            onSuccess = { Result.success(it) },
+            onFailure = { Result.failure(mapFailure(it)) }
+        )
+        result.onSuccess {
+            postMessage(buildString {
+                append("已删除共享目录：${it.name}")
+                append("，失效链接 ${it.invalidatedLinks} 个")
+                append("，清理上传任务 ${it.removedUploadSessions} 个")
+                if (it.warnings.isNotEmpty()) append("，警告 ${it.warnings.size} 条")
+            })
+            refreshAfterRootChanged()
+        }
+        return result
+    }
+
+    // ---------- 媒体查看 ----------
+
+    fun openImage(entry: FileEntry) {
+        val images = _browser.value.entries.filter { it.isImage() }
+        if (images.isEmpty()) return
+        val index = images.indexOfFirst { it.root == entry.root && it.path == entry.path }.coerceAtLeast(0)
+        _mediaTarget.value = MediaTarget.ImageViewer(images, index)
+    }
+
+    fun openVideo(entry: FileEntry) {
+        val videos = _browser.value.entries.filter { it.isVideo() }
+        val index = videos.indexOfFirst { it.root == entry.root && it.path == entry.path }
+        _mediaTarget.value = if (index >= 0) {
+            MediaTarget.VideoPlayer(entry, videos, index)
+        } else {
+            MediaTarget.VideoPlayer(entry)
+        }
+    }
+
+    fun playVideoAt(index: Int) {
+        val target = _mediaTarget.value as? MediaTarget.VideoPlayer ?: return
+        if (target.videos.isEmpty()) return
+        val next = Math.floorMod(index, target.videos.size)
+        _mediaTarget.value = MediaTarget.VideoPlayer(target.videos[next], target.videos, next)
+    }
+
+    fun closeMedia() {
+        _mediaTarget.value = null
+    }
+
+    fun mediaUrl(entry: FileEntry): String =
+        apiClient.mediaUrl(baseUrl.value, entry.root, entry.path)
+
+    fun thumbnailUrl(entry: FileEntry, size: Int = 320): String {
+        val version = _browser.value.thumbnailRevisions[thumbnailKey(entry)] ?: 0
+        return apiClient.thumbnailUrl(baseUrl.value, entry.root, entry.path, size = size, version = version)
+    }
+
+    suspend fun loadThumbnailMeta(entry: FileEntry): Result<ThumbnailInfo> {
+        return runCatching {
+            apiCall { thumbnailMeta(entry.root, entry.path) }
+        }.fold(
+            onSuccess = { Result.success(it) },
+            onFailure = { Result.failure(mapFailure(it)) }
+        )
+    }
+
+    suspend fun refreshThumbnail(entry: FileEntry, timeSeconds: Double?): Result<ThumbnailInfo> {
+        val result = runCatching {
+            apiCall { refreshThumbnail(RefreshThumbnailRequest(entry.root, entry.path, timeSeconds)) }
+        }.fold(
+            onSuccess = { Result.success(it) },
+            onFailure = { Result.failure(mapFailure(it)) }
+        )
+        result.onSuccess { info ->
+            val key = thumbnailKey(entry)
+            _browser.update { state ->
+                val next = (state.thumbnailRevisions[key] ?: 0) + 1
+                state.copy(thumbnailRevisions = state.thumbnailRevisions + (key to next))
+            }
+            val message = if (timeSeconds == null) {
+                "已恢复自动抽帧并更新封面"
+            } else {
+                "已在 ${formatFrameSeconds(info.frameTimeSeconds ?: timeSeconds)} 秒处更新封面"
+            }
+            postMessage(message)
+        }
+        return result
+    }
+
+    private fun thumbnailKey(entry: FileEntry): String = "${entry.root}\u0000${entry.path}"
+
+    private fun formatFrameSeconds(seconds: Double): String =
+        BigDecimal.valueOf(seconds).stripTrailingZeros().toPlainString()
+
+    // ---------- 传输面板 ----------
+
+    fun setShowTransferDialog(show: Boolean) {
+        _showTransferDialog.value = show
+    }
+
+    // ---------- 上传任务 ----------
+
+    @Synchronized
+    private fun updateUploadTasks(transform: (List<UploadTask>) -> List<UploadTask>) {
+        val updated = transform(_uploadTasks.value)
+        _uploadTasks.value = updated
+        settingsStore.saveUploadTasks(updated)
+    }
+
+    private fun updateUploadTask(id: String, transform: (UploadTask) -> UploadTask) {
+        updateUploadTasks { list ->
+            list.map { if (it.id == id) transform(it) else it }
+        }
+    }
+
+    private fun findUploadTask(id: String): UploadTask? = _uploadTasks.value.firstOrNull { it.id == id }
+
+    fun enqueueLocalFiles(files: List<File>) {
+        val state = _browser.value
+        val root = state.selectedRoot ?: run {
+            postMessage("请先进入一个共享目录再上传")
+            return
+        }
+        val valid = files.filter { it.isFile }
+        if (valid.isEmpty()) {
+            postMessage("没有可上传的文件")
+            return
+        }
+        val tasks = mutableListOf<UploadTask>()
+        for (file in valid) {
+            val size = file.length()
+            if (size < 0) {
+                postMessage("无法读取文件大小：${file.name}")
+                continue
+            }
+            tasks.add(
+                UploadTask(
+                    id = UUID.randomUUID().toString(),
+                    root = root,
+                    targetPath = state.path,
+                    localPath = file.absolutePath,
+                    fileName = file.name,
+                    size = size
+                )
+            )
+        }
+        if (tasks.isEmpty()) return
+        updateUploadTasks { it + tasks }
+        setShowTransferDialog(true)
+        tasks.forEach { startUpload(it.id) }
+    }
+
+    fun enqueueLocalFolder(dir: File) {
+        val state = _browser.value
+        val root = state.selectedRoot ?: run {
+            postMessage("请先进入一个共享目录再上传")
+            return
+        }
+        if (!dir.isDirectory) {
+            postMessage("无法读取所选文件夹")
+            return
+        }
+        scope.launch(Dispatchers.IO) {
+            val folderName = dir.name.ifBlank { "folder" }
+            val collected = mutableListOf<UploadTask>()
+            dir.walkTopDown().forEach { file ->
+                if (file.isFile) {
+                    val relative = file.relativeTo(dir).path.replace(File.separatorChar, '/')
+                    val relativeDir = relative.substringBeforeLast('/', "")
+                    val targetPath = if (relativeDir.isEmpty()) {
+                        joinPath(state.path, folderName)
+                    } else {
+                        joinPath(joinPath(state.path, folderName), relativeDir)
+                    }
+                    val size = file.length()
+                    if (size >= 0) {
+                        collected.add(
+                            UploadTask(
+                                id = UUID.randomUUID().toString(),
+                                root = root,
+                                targetPath = targetPath,
+                                localPath = file.absolutePath,
+                                fileName = file.name,
+                                size = size
+                            )
+                        )
+                    }
+                }
+            }
+            if (collected.isEmpty()) {
+                postMessage("所选文件夹中没有文件")
+                return@launch
+            }
+            updateUploadTasks { it + collected }
+            setShowTransferDialog(true)
+            collected.forEach { startUpload(it.id) }
+        }
+    }
+
+    private fun startUpload(id: String) {
+        if (uploadJobs[id]?.isActive == true) return
+        var jobRef: Job? = null
+        val job = scope.launch(Dispatchers.IO, start = CoroutineStart.LAZY) {
+            var acquired = false
+            try {
+                uploadSemaphore.acquire()
+                acquired = true
+                var task = findUploadTask(id) ?: return@launch
+                val source = File(task.localPath)
+                if (!source.isFile) {
+                    throw IOException("本地文件不存在：${task.localPath}")
+                }
+                updateUploadTask(id) { it.copy(status = UploadStatus.UPLOADING, error = null) }
+                task = findUploadTask(id) ?: return@launch
+
+                var uploadId = task.uploadId
+                if (uploadId != null) {
+                    val existingUploadId = uploadId
+                    try {
+                        val session = apiCall { getUpload(existingUploadId) }
+                        updateUploadTask(id) {
+                            it.copy(
+                                chunkSize = session.chunkSize,
+                                totalParts = session.totalParts,
+                                uploadedParts = session.uploadedParts
+                            )
+                        }
+                    } catch (e: ApiException) {
+                        if (e.statusCode == 404) {
+                            uploadId = null
+                            updateUploadTask(id) {
+                                it.copy(uploadId = null, uploadedParts = emptyList(), status = UploadStatus.UPLOADING)
+                            }
+                        } else {
+                            throw e
+                        }
+                    }
+                }
+
+                task = findUploadTask(id) ?: return@launch
+                if (uploadId == null) {
+                    val session: UploadSessionInfo = try {
+                        apiCall {
+                            initUpload(
+                                InitUploadRequest(
+                                    root = task.root,
+                                    targetPath = task.targetPath,
+                                    fileName = task.fileName,
+                                    size = task.size,
+                                    overwrite = task.overwrite
+                                )
+                            )
+                        }
+                    } catch (e: ApiException) {
+                        if (e.statusCode == 409) {
+                            updateUploadTask(id) {
+                                it.copy(status = UploadStatus.CONFLICT, error = e.message)
+                            }
+                            return@launch
+                        }
+                        throw e
+                    }
+                    uploadId = session.uploadId
+                    updateUploadTask(id) {
+                        it.copy(
+                            uploadId = session.uploadId,
+                            chunkSize = session.chunkSize,
+                            totalParts = session.totalParts,
+                            uploadedParts = session.uploadedParts
+                        )
+                    }
+                }
+
+                task = findUploadTask(id) ?: return@launch
+                val uploaded = task.uploadedParts.toMutableSet()
+                val activeUploadId = uploadId!!
+                for (part in 0 until task.totalParts) {
+                    if (part in uploaded) continue
+                    val offset = part.toLong() * task.chunkSize
+                    val length = minOf(task.chunkSize.toLong(), task.size - offset)
+                    if (length <= 0) continue
+                    val body = FilePartRequestBody(source, offset, length)
+                    apiCall { uploadPart(activeUploadId, part, body) }
+                    uploaded.add(part)
+                    updateUploadTask(id) { it.copy(uploadedParts = uploaded.toList()) }
+                }
+
+                val completed = apiCall { completeUpload(activeUploadId) }
+                updateUploadTask(id) {
+                    it.copy(
+                        status = UploadStatus.COMPLETED,
+                        uploadedParts = (0 until it.totalParts).toList(),
+                        error = null
+                    )
+                }
+                cleanupCompletedTransfersIfEnabled()
+                val browserState = _browser.value
+                if (browserState.selectedRoot == completed.root ||
+                    (browserState.selectedRoot == null && browserState.keyword.isNotBlank())
+                ) {
+                    reload()
+                }
+            } catch (e: CancellationException) {
+                val current = findUploadTask(id)
+                if (current != null && current.status == UploadStatus.UPLOADING) {
+                    updateUploadTask(id) { it.copy(status = UploadStatus.PAUSED) }
+                }
+                throw e
+            } catch (e: Exception) {
+                updateUploadTask(id) {
+                    it.copy(status = UploadStatus.FAILED, error = errorMessage(e))
+                }
+            } finally {
+                if (acquired) {
+                    uploadSemaphore.release()
+                }
+                if (jobRef != null) {
+                    uploadJobs.remove(id, jobRef)
+                }
+            }
+        }
+        jobRef = job
+        uploadJobs[id] = job
+        job.start()
+    }
+
+    fun pauseUpload(id: String) {
+        uploadJobs.remove(id)?.cancel()
+        updateUploadTask(id) {
+            if (it.status == UploadStatus.UPLOADING || it.status == UploadStatus.PENDING) {
+                it.copy(status = UploadStatus.PAUSED)
+            } else {
+                it
+            }
+        }
+    }
+
+    fun resumeUpload(id: String) {
+        val task = findUploadTask(id) ?: return
+        if (task.status != UploadStatus.PAUSED && task.status != UploadStatus.FAILED) return
+        updateUploadTask(id) { it.copy(status = UploadStatus.PENDING, error = null) }
+        startUpload(id)
+    }
+
+    fun overwriteUpload(id: String) {
+        val task = findUploadTask(id) ?: return
+        if (task.status != UploadStatus.CONFLICT) return
+        val oldUploadId = task.uploadId
+        updateUploadTask(id) {
+            it.copy(
+                status = UploadStatus.PENDING,
+                overwrite = true,
+                uploadId = null,
+                uploadedParts = emptyList(),
+                error = null
+            )
+        }
+        if (oldUploadId != null) {
+            scope.launch(Dispatchers.IO) {
+                runCatching { api().cancelUpload(oldUploadId) }
+            }
+        }
+        startUpload(id)
+    }
+
+    fun cancelUpload(id: String) {
+        uploadJobs.remove(id)?.cancel()
+        val task = findUploadTask(id)
+        if (task?.uploadId != null) {
+            scope.launch(Dispatchers.IO) {
+                runCatching { api().cancelUpload(task.uploadId) }
+            }
+        }
+        updateUploadTasks { list -> list.filterNot { it.id == id } }
+    }
+
+    fun dismissUpload(id: String) {
+        val task = findUploadTask(id)
+        if (task != null && (task.status == UploadStatus.UPLOADING || task.status == UploadStatus.PENDING)) {
+            return
+        }
+        updateUploadTasks { list -> list.filterNot { it.id == id } }
+    }
+
+    fun clearFinishedTransfers() {
+        updateUploadTasks { list ->
+            list.filterNot { it.status == UploadStatus.COMPLETED || it.status == UploadStatus.FAILED }
+        }
+        updateDownloadTasks { list ->
+            list.filterNot {
+                it.status == DownloadStatus.COMPLETED ||
+                    it.status == DownloadStatus.FAILED ||
+                    it.status == DownloadStatus.CANCELLED
+            }
+        }
+    }
+
+    fun setAutoClearCompletedTransfers(enabled: Boolean) {
+        _autoClearCompletedTransfers.value = enabled
+        settingsStore.autoClearCompletedTransfers = enabled
+        if (enabled) {
+            cleanupCompletedTransfersIfEnabled()
+        }
+    }
+
+    private fun cleanupCompletedTransfersIfEnabled() {
+        if (!_autoClearCompletedTransfers.value) return
+        if (_uploadTasks.value.any { it.status == UploadStatus.COMPLETED }) {
+            updateUploadTasks { list -> list.filterNot { it.status == UploadStatus.COMPLETED } }
+        }
+        if (_downloadTasks.value.any { it.status == DownloadStatus.COMPLETED }) {
+            updateDownloadTasks { list -> list.filterNot { it.status == DownloadStatus.COMPLETED } }
+        }
+    }
+
+    // ---------- 下载任务 ----------
+
+    @Synchronized
+    private fun updateDownloadTasks(transform: (List<DownloadTask>) -> List<DownloadTask>) {
+        _downloadTasks.value = transform(_downloadTasks.value)
+    }
+
+    private fun updateDownloadTask(id: String, transform: (DownloadTask) -> DownloadTask) {
+        updateDownloadTasks { list -> list.map { if (it.id == id) transform(it) else it } }
+    }
+
+    private fun findDownloadTask(id: String): DownloadTask? = _downloadTasks.value.firstOrNull { it.id == id }
+
+    private fun downloadPartFile(root: String, path: String): File {
+        val dir = settingsStore.downloadPartsDirectory().toFile().apply { mkdirs() }
+        val digest = MessageDigest.getInstance("SHA-256")
+            .digest("$root|$path".toByteArray())
+            .joinToString("") { "%02x".format(it.toInt() and 0xff) }
+        return File(dir, "$digest.part")
+    }
+
+    fun downloadFile(entry: FileEntry) {
+        if (entry.isDirectory()) return
+        val existing = _downloadTasks.value.firstOrNull {
+            it.root == entry.root && it.path == entry.path &&
+                (it.status == DownloadStatus.DOWNLOADING || it.status == DownloadStatus.COMPLETED || it.status == DownloadStatus.FAILED)
+        }
+        if (existing != null) {
+            setShowTransferDialog(true)
+            return
+        }
+        val task = DownloadTask(
+            id = UUID.randomUUID().toString(),
+            root = entry.root,
+            path = entry.path,
+            fileName = entry.name,
+            totalSize = entry.size
+        )
+        updateDownloadTasks { it + task }
+        setShowTransferDialog(true)
+        startDownload(task.id)
+    }
+
+    private fun startDownload(id: String) {
+        if (downloadJobs[id]?.isActive == true) return
+        var jobRef: Job? = null
+        val job = scope.launch(Dispatchers.IO, start = CoroutineStart.LAZY) {
+            try {
+                val task = findDownloadTask(id) ?: return@launch
+                val url = apiClient.mediaUrl(baseUrl.value, task.root, task.path)
+                val partFile = downloadPartFile(task.root, task.path)
+                var existing = if (partFile.exists()) partFile.length() else 0L
+                if (task.totalSize > 0 && existing > task.totalSize) {
+                    partFile.delete()
+                    existing = 0L
+                }
+                if (task.totalSize <= 0 || existing < task.totalSize) {
+                    val requestBuilder = Request.Builder().url(url)
+                    if (existing > 0) requestBuilder.header("Range", "bytes=$existing-")
+                    apiClient.transferHttpClient.newCall(requestBuilder.build()).execute().use { response ->
+                        if (response.code == 416) {
+                            // 可能已完整下载，交由后续移动处理
+                        } else if (!response.isSuccessful) {
+                            throw IOException("下载失败：HTTP ${response.code}")
+                        } else {
+                            val append = existing > 0 && response.code == 206
+                            if (existing > 0 && response.code == 200) {
+                                existing = 0L
+                            }
+                            val body = response.body ?: throw IOException("响应内容为空")
+                            val total = if (body.contentLength() >= 0) existing + body.contentLength() else task.totalSize
+                            updateDownloadTask(id) {
+                                it.copy(downloaded = existing, totalSize = if (total > 0) total else it.totalSize)
+                            }
+                            body.byteStream().use { input ->
+                                FileOutputStream(partFile, append).use { output ->
+                                    val buffer = ByteArray(64 * 1024)
+                                    var downloaded = existing
+                                    var lastReported = 0L
+                                    while (true) {
+                                        val read = input.read(buffer)
+                                        if (read < 0) break
+                                        output.write(buffer, 0, read)
+                                        downloaded += read
+                                        if (downloaded - lastReported >= 256 * 1024) {
+                                            lastReported = downloaded
+                                            updateDownloadTask(id) { it.copy(downloaded = downloaded) }
+                                        }
+                                    }
+                                    updateDownloadTask(id) { it.copy(downloaded = downloaded) }
+                                }
+                            }
+                        }
+                    }
+                }
+                val finalSize = partFile.length()
+                val savedFile = moveToDownloadDirectory(partFile, task.fileName)
+                updateDownloadTask(id) {
+                    it.copy(
+                        status = DownloadStatus.COMPLETED,
+                        downloaded = finalSize,
+                        totalSize = if (it.totalSize > 0) it.totalSize else finalSize,
+                        savedLocation = savedFile.absolutePath,
+                        error = null
+                    )
+                }
+                cleanupCompletedTransfersIfEnabled()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                updateDownloadTask(id) {
+                    it.copy(status = DownloadStatus.FAILED, error = errorMessage(e))
+                }
+            } finally {
+                if (jobRef != null) {
+                    downloadJobs.remove(id, jobRef)
+                }
+            }
+        }
+        jobRef = job
+        downloadJobs[id] = job
+        job.start()
+    }
+
+    private fun moveToDownloadDirectory(partFile: File, originalName: String): File {
+        val dir = settingsStore.resolveDownloadDirectory()
+        Files.createDirectories(dir)
+        val safeName = originalName.substringAfterLast('/').substringAfterLast('\\').ifBlank { "download.bin" }
+        var target = dir.resolve(safeName)
+        val dot = safeName.lastIndexOf('.')
+        val base = if (dot > 0) safeName.substring(0, dot) else safeName
+        val ext = if (dot > 0) safeName.substring(dot) else ""
+        var index = 1
+        while (Files.exists(target)) {
+            target = dir.resolve("$base ($index)$ext")
+            index++
+        }
+        return try {
+            Files.move(partFile.toPath(), target, StandardCopyOption.REPLACE_EXISTING)
+            target.toFile()
+        } catch (_: Exception) {
+            Files.copy(partFile.toPath(), target, StandardCopyOption.REPLACE_EXISTING)
+            partFile.delete()
+            target.toFile()
+        }
+    }
+
+    fun retryDownload(id: String) {
+        val task = findDownloadTask(id) ?: return
+        if (task.status != DownloadStatus.FAILED) return
+        updateDownloadTask(id) { it.copy(status = DownloadStatus.DOWNLOADING, error = null) }
+        startDownload(id)
+    }
+
+    fun cancelDownload(id: String) {
+        val task = findDownloadTask(id)
+        downloadJobs.remove(id)?.cancel()
+        if (task != null) {
+            downloadPartFile(task.root, task.path).delete()
+        }
+        updateDownloadTasks { list -> list.filterNot { it.id == id } }
+    }
+
+    fun dismissDownload(id: String) {
+        val task = findDownloadTask(id) ?: return
+        if (task.status == DownloadStatus.DOWNLOADING) return
+        updateDownloadTasks { list -> list.filterNot { it.id == id } }
+    }
+
+    companion object {
+        private const val PAGE_SIZE = 100
+    }
+}
+
+/** 按偏移与长度读取本机文件分片作为上传请求体。 */
+class FilePartRequestBody(
+    private val file: File,
+    private val offset: Long,
+    private val length: Long
+) : RequestBody() {
+
+    override fun contentType() = "application/octet-stream".toMediaType()
+
+    override fun contentLength(): Long = length
+
+    override fun writeTo(sink: BufferedSink) {
+        RandomAccessFile(file, "r").use { raf ->
+            raf.seek(offset)
+            val buffer = ByteArray(64 * 1024)
+            var remaining = length
+            while (remaining > 0) {
+                val wanted = minOf(buffer.size.toLong(), remaining).toInt()
+                val read = raf.read(buffer, 0, wanted)
+                if (read <= 0) throw IOException("读取本地文件被提前结束")
+                sink.write(buffer, 0, read)
+                remaining -= read
+            }
+        }
+    }
+}

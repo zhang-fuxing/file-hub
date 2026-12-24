@@ -663,6 +663,23 @@ npm run build
 
 构建成功后会生成 `src/main/resources/static/admin/index.html` 与 `assets/`，随后执行 `mvn package` 即可打包进可执行 jar。
 
+## 桌面客户端（Windows / Linux）
+
+工程位于 `desktop-client/`（Kotlin + Compose Multiplatform Desktop + VLCJ，复用现有 `/api/admin/**` 接口，不修改后端与安卓端代码）。功能与安卓客户端对齐：虚拟根目录与共享目录浏览/搜索/排序/列表与网格视图、分片断点上传（暂停/继续/取消/冲突覆盖/任务持久化）、Range 断点续传下载、图片查看器（缩放/拖动/循环切换/自动轮播）、VLC 视频播放（进度/倍速/音量/拖动快进/全屏/设为封面/上下一个循环）、动态共享目录管理、外观与背景、服务器历史等。
+
+```powershell
+cd desktop-client
+$env:JAVA_HOME = "D:\env\java\21"
+$env:FILE_HUB_VLC_HOME = "D:\env\vlc\vlc-3.0.21\vlc-3.0.21"  # 可选：指定 libVLC 所在目录；已安装 VLC 时可省略
+.\gradlew.bat run        # 运行桌面客户端
+.\gradlew.bat test       # 运行单元测试
+```
+
+- 运行环境：JDK 17+（已用 JDK 21 验证）；播放视频需本机安装 VLC 3.x（提供 libVLC），未找到时视频页会提示安装/配置 `FILE_HUB_VLC_HOME` 或 `-Dfilehub.vlc.home`，其他功能不受影响；
+- Linux 构建/运行：`cd desktop-client && ./gradlew run`（打包 `packageDeb` / `packageAppImage` 需在 Linux 上执行，且需 `dpkg-deb`、`fakeroot` 等工具；Windows 的 `packageMsi` 需 WiX）；
+- 配置保存在用户配置目录（Windows `%APPDATA%\file-hub-client\`，Linux `~/.config/file-hub-client/`，可用环境变量 `FILE_HUB_CLIENT_HOME` 或 `-Dfilehub.config.dir` 覆盖）；
+- 详细功能、快捷键、VLC 查找顺序与测试说明见 [desktop-client/README.md](desktop-client/README.md)。
+
 ## Android 客户端
 
 项目新增独立安卓客户端目录 `android-client/`，采用 Kotlin + Jetpack Compose + Material 3，最低支持 Android 10（API 29），targetSdk / compileSdk 35。
