@@ -1,0 +1,99 @@
+server:
+  # 默认只监听回环地址，由同机 Nginx 的唯一对外端口代理；
+  # 如果 Nginx 在其他机器上，设置 SERVER_ADDRESS=0.0.0.0 并用防火墙限制来源
+  address: ${SERVER_ADDRESS:0.0.0.0}
+  port: 22222
+  # 解析 X-Forwarded-For / Proto / Host / Prefix，代理后 RemoteAddr、生成的 URL 才正确
+  request:
+    header:
+      forwarded:
+        strategy: framework
+        # 启用 X-Forwarded-Prefix（否则 contextPath 不会带上 /download，自动生成的短链会缺前缀）
+        use-prefix: true
+  tomcat:
+    connection-timeout: 30s
+
+spring:
+  application:
+    name: download-service
+  servlet:
+    multipart:
+      # 大文件上传使用原始请求体分片上传，不走 multipart，避免容器落盘临时文件
+      enabled: false
+  threads:
+    virtual:
+      # 下载接口同步写出，阻塞在 socket 写时虚拟线程自动让出载体线程；
+      # 不走 Spring MVC 异步请求，因此没有 spring.mvc.async.request-timeout 总时长限制
+      enabled: true
+  data:
+    redis:
+      host: ${REDIS_HOST:localhost}
+      port: ${REDIS_PORT:6379}
+
+download:
+  # 对外访问的完整前缀（含 Nginx 的路径前缀），如 https://files.example.com:8443/download
+  # 为空时按当前请求与 X-Forwarded-Proto/Host/Prefix 自动生成
+  base-url: ${DOWNLOAD_BASE_URL:}
+  # 注册接口鉴权，请求头 X-API-Key
+  api-token: ${DOWNLOAD_API_TOKEN:change-me}
+
+  store:
+    # redis | sqlite | h2
+    type: ${DOWNLOAD_STORE_TYPE:redis}
+    redis:
+      key-prefix: ${DOWNLOAD_REDIS_KEY_PREFIX:download:link:}
+    sqlite:
+      path: ${DOWNLOAD_SQLITE_PATH:./data/download.db}
+    h2:
+      path: ${DOWNLOAD_H2_PATH:./data/download}
+
+  # 共享目录，可配置多个；name 唯一，path 为绝对/相对目录路径
+  # 每个目录可单独配置 missing-policy 覆盖全局 roots-missing-policy；不配置则继承全局
+  roots:
+    - name: local
+      path: ${DOWNLOAD_ROOT_PATH:./data/files}
+    #  missing-policy: create
+  # 共享目录不存在时的默认处理策略（未单独配置 missing-policy 的目录使用该值）：
+  # fail（默认，阻止启动）| create（启动时自动创建目录）| ignore（忽略该目录继续启动）
+  roots-missing-policy: ${DOWNLOAD_ROOTS_MISSING_POLICY:fail}
+
+  # 动态共享目录：开启后可在管理页面新增、修改、删除共享目录（application.yml 中的 roots 始终只读）
+  # 关闭时不会读取或写入文件，管理接口拒绝新增/修改/删除
+  dynamic-roots:
+    enabled: ${DOWNLOAD_DYNAMIC_ROOTS_ENABLED:false}
+    # 动态目录配置文件路径；相对路径相对于进程工作目录，默认当前目录下 config/dynamic-roots.yml
+    file: ${DOWNLOAD_DYNAMIC_ROOTS_FILE:./config/dynamic-roots.yml}
+
+  expire:
+    # 注册时未传 ttlSeconds 时的默认有效期
+    default-ttl: 24h
+    # 注册时 ttlSeconds 的上限，超过按上限截断
+    max-ttl: 7d
+
+  code:
+    # 短码长度（Base62 随机字符）
+    length: 10
+
+  stream:
+    buffer-size: 64KB
+    enable-speed-limit: false
+    # 单连接限速字节/秒，0 表示不限速
+    bytes-per-second: 0
+
+  upload:
+    enabled: true
+    # 分片大小，范围 1MB 到 256MB；上行请求体大小按此值配置 Nginx client_max_body_size
+    chunk-size: 32MB
+    # 单文件大小上限，默认 1TB
+    max-file-size: 1024GB
+    # 未完成上传会话的保留时间（从最后一次活动时间起算）
+    session-ttl: 7d
+
+  cleanup:
+    enabled: true
+    cron: "0 */10 * * * *"
+
+logging:
+  file:
+    # 日志输出目录；相对路径相对于进程工作目录，默认当前目录下 logs/
+    path: ${DOWNLOAD_LOG_PATH:./logs}

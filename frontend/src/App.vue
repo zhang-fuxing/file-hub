@@ -1,0 +1,1368 @@
+<script setup>
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
+import { adminApi } from './api.js'
+import AppIcon from './components/AppIcon.vue'
+import {
+  uploadState,
+  initializeUploads,
+  addFiles,
+  pauseTask,
+  resumeTask,
+  retryTask,
+  overwriteTask,
+  cancelTask,
+  attachFileToTask,
+  removeTask,
+  clearCompleted,
+  onFilesChanged
+} from './uploadStore.js'
+
+const PAGE_SIZE = 200
+const ROW_HEIGHT = 64
+const OVERSCAN = 6
+
+const roots = ref([])
+const currentRoot = ref('')
+const currentPath = ref('')
+const entries = ref([])
+const total = ref(0)
+const hasMore = ref(false)
+const loadedPage = ref(0)
+const loadingRoots = ref(true)
+const loadingInitial = ref(false)
+const loadingMore = ref(false)
+const loadMoreError = ref('')
+const errorMessage = ref('')
+const dragging = ref(false)
+const fileInput = ref(null)
+const folderInput = ref(null)
+
+const searchInput = ref('')
+const scopeInput = ref('directory')
+const sortInput = ref('name')
+const orderInput = ref('asc')
+const activeQuery = reactive({
+  keyword: '',
+  scope: 'directory',
+  sort: 'name',
+  order: 'asc'
+})
+
+const scrollContainer = ref(null)
+const listHead = ref(null)
+const scrollTop = ref(0)
+const viewportHeight = ref(600)
+const headerHeight = ref(42)
+
+const newFolderModal = ref(false)
+const newFolderName = ref('')
+const newFolderError = ref('')
+const creatingFolder = ref(false)
+
+const pendingDelete = ref(null)
+const deleting = ref(false)
+
+const rootManageModal = ref(false)
+const managedRoots = ref([])
+const rootOptions = reactive({
+  dynamicEnabled: false,
+  dynamicRootsFile: ''
+})
+const loadingRootManagement = ref(false)
+const rootManagementError = ref('')
+const rootFormVisible = ref(false)
+const editingRootName = ref('')
+const rootForm = reactive({
+  name: '',
+  path: '',
+  missingPolicy: 'fail'
+})
+const savingRoot = ref(false)
+const rootFormError = ref('')
+const rootNameInput = ref(null)
+const rootPathInput = ref(null)
+const pendingRootDelete = ref(null)
+const deletingRoot = ref(false)
+const rootDeleteError = ref('')
+let rootManageToken = 0
+
+const toast = reactive({ visible: false, message: '', type: 'info' })
+let toastTimer = null
+let unsubscribeFiles = null
+let activeController = null
+let browseToken = 0
+let resizeObserver = null
+
+const rootLabel = computed(() => {
+  const found = roots.value.find((root) => root.name === currentRoot.value)
+  return found ? found.name : (currentRoot.value || '共享目录')
+})
+
+const pathSegments = computed(() => (currentPath.value ? currentPath.value.split('/').filter(Boolean) : []))
+
+const breadcrumbs = computed(() => [
+  { label: rootLabel.value, path: '' },
+  ...pathSegments.value.map((segment, index) => ({
+    label: segment,
+    path: pathSegments.value.slice(0, index + 1).join('/')
+  }))
+])
+
+const isSearchMode = computed(() => activeQuery.scope !== 'directory')
+const isFilteredView = computed(() => activeQuery.scope !== 'directory' || Boolean(activeQuery.keyword))
+
+const resultSummaryText = computed(() => {
+  const keywordLabel = activeQuery.keyword ? `“${activeQuery.keyword}”` : '全部条目'
+  if (activeQuery.scope === 'all') {
+    return `所有共享目录及子目录 · ${keywordLabel} · 共 ${total.value} 项`
+  }
+  if (activeQuery.scope === 'subtree') {
+    return `当前目录及子目录 · ${keywordLabel} · 共 ${total.value} 项`
+  }
+  return `当前目录 · ${keywordLabel} · 共 ${total.value} 项`
+})
+
+const activeTaskCount = computed(() => uploadState.tasks.filter((task) => task.status !== 'done').length)
+const doneTaskCount = computed(() => uploadState.tasks.filter((task) => task.status === 'done').length)
+
+const virtualHeight = computed(() => entries.value.length * ROW_HEIGHT)
+
+const visibleRows = computed(() => {
+  const count = entries.value.length
+  if (!count) return []
+  const startIndex = Math.max(
+    0,
+    Math.floor(Math.max(0, scrollTop.value - headerHeight.value) / ROW_HEIGHT) - OVERSCAN
+  )
+  const windowSize = Math.ceil((viewportHeight.value || 600) / ROW_HEIGHT) + OVERSCAN * 2
+  const endIndex = Math.min(count, startIndex + windowSize)
+  const rows = []
+  for (let index = startIndex; index < endIndex; index++) {
+    const entry = entries.value[index]
+    rows.push({
+      entry,
+      index,
+      key: `${entry.root || ''}:${entry.path || entry.name}:${index}`,
+      style: { transform: `translateY(${index * ROW_HEIGHT}px)` }
+    })
+  }
+  return rows
+})
+
+const statusLabels = {
+  waiting: '排队中',
+  uploading: '上传中',
+  paused: '已暂停',
+  'needs-file': '待续传',
+  error: '上传失败',
+  finalizing: '正在完成',
+  done: '已完成'
+}
+
+const missingPolicyLabels = {
+  fail: '阻止启动（fail）',
+  create: '不存在时自动创建（create）',
+  ignore: '忽略缺失目录（ignore）'
+}
+
+function missingPolicyLabel(value) {
+  return missingPolicyLabels[value] || value || '—'
+}
+
+function showToast(message, type = 'info') {
+  toast.message = message
+  toast.type = type
+  toast.visible = true
+  if (toastTimer) clearTimeout(toastTimer)
+  toastTimer = setTimeout(() => {
+    toast.visible = false
+  }, 3200)
+}
+
+function formatBytes(bytes) {
+  if (bytes == null || Number.isNaN(Number(bytes))) return '—'
+  const value = Number(bytes)
+  if (value === 0) return '0 B'
+  const units = ['B', 'KB', 'MB', 'GB', 'TB']
+  const exponent = Math.min(Math.floor(Math.log(value) / Math.log(1024)), units.length - 1)
+  const amount = value / 1024 ** exponent
+  const digits = exponent === 0 ? 0 : amount >= 100 ? 0 : amount >= 10 ? 1 : 2
+  return `${amount.toFixed(digits)} ${units[exponent]}`
+}
+
+function formatTime(iso) {
+  if (!iso) return '—'
+  const date = new Date(iso)
+  if (Number.isNaN(date.getTime())) return '—'
+  return date.toLocaleString('zh-CN', {
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit'
+  })
+}
+
+function joinPath(base, name) {
+  return [base, name].filter(Boolean).join('/')
+}
+
+function entryRoot(entry) {
+  return entry.root || currentRoot.value
+}
+
+function entryLocation(entry) {
+  return `${entryRoot(entry)}:/${entry.path}`
+}
+
+function mobileEntryMeta(entry) {
+  const isDirectory = entry.type === 'directory'
+  if (isSearchMode.value) {
+    const location = entryLocation(entry)
+    return isDirectory ? location : `${location} · ${formatBytes(entry.size)}`
+  }
+  return isDirectory ? `文件夹 · ${formatTime(entry.lastModified)}` : `${formatBytes(entry.size)} · ${formatTime(entry.lastModified)}`
+}
+
+function browseParams(page) {
+  return {
+    root: currentRoot.value,
+    path: currentPath.value,
+    keyword: activeQuery.keyword,
+    scope: activeQuery.scope,
+    sort: activeQuery.sort,
+    order: activeQuery.order,
+    page,
+    size: PAGE_SIZE
+  }
+}
+
+function updateViewport() {
+  const container = scrollContainer.value
+  if (container) {
+    viewportHeight.value = container.clientHeight || window.innerHeight
+    scrollTop.value = container.scrollTop
+  } else {
+    viewportHeight.value = window.innerHeight
+  }
+  const head = listHead.value
+  headerHeight.value = head && head.offsetParent !== null ? head.offsetHeight : 0
+}
+
+function onScroll(event) {
+  const container = event.target
+  scrollTop.value = container.scrollTop
+  viewportHeight.value = container.clientHeight
+  if (hasMore.value && !loadingInitial.value && !loadingMore.value && !loadMoreError.value) {
+    const distanceToBottom = container.scrollHeight - container.scrollTop - container.clientHeight
+    if (distanceToBottom < ROW_HEIGHT * 8) {
+      loadMore()
+    }
+  }
+}
+
+function maybeLoadMore() {
+  if (!hasMore.value || loadingInitial.value || loadingMore.value || loadMoreError.value) return
+  const container = scrollContainer.value
+  if (!container) return
+  if (container.scrollHeight <= container.scrollTop + container.clientHeight + ROW_HEIGHT * 3) {
+    loadMore()
+  }
+}
+
+async function reloadEntries() {
+  if (!currentRoot.value && activeQuery.scope !== 'all') {
+    entries.value = []
+    total.value = 0
+    hasMore.value = false
+    loadingInitial.value = false
+    return
+  }
+  if (activeController) activeController.abort()
+  activeController = new AbortController()
+  const token = ++browseToken
+  loadingInitial.value = true
+  loadingMore.value = false
+  loadMoreError.value = ''
+  errorMessage.value = ''
+  entries.value = []
+  total.value = 0
+  hasMore.value = false
+  loadedPage.value = 0
+  scrollTop.value = 0
+  await nextTick()
+  if (scrollContainer.value) scrollContainer.value.scrollTop = 0
+  updateViewport()
+  try {
+    const data = await adminApi.browse(browseParams(0), { signal: activeController.signal })
+    if (token !== browseToken) return
+    entries.value = Array.isArray(data.entries) ? data.entries : []
+    const parsedTotal = Number(data.total)
+    total.value = Number.isFinite(parsedTotal) ? parsedTotal : entries.value.length
+    hasMore.value = Boolean(data.hasMore)
+    if (activeQuery.scope !== 'all' && typeof data.path === 'string') {
+      currentPath.value = data.path
+    }
+  } catch (error) {
+    if (error?.name === 'AbortError' || token !== browseToken) return
+    errorMessage.value = error.message || '加载失败'
+  } finally {
+    if (token === browseToken) {
+      loadingInitial.value = false
+      await nextTick()
+      updateViewport()
+      maybeLoadMore()
+    }
+  }
+}
+
+async function loadMore() {
+  if (loadingInitial.value || loadingMore.value || !hasMore.value || loadMoreError.value) return
+  const token = browseToken
+  const nextPage = loadedPage.value + 1
+  loadingMore.value = true
+  loadMoreError.value = ''
+  let succeeded = false
+  try {
+    const data = await adminApi.browse(browseParams(nextPage), activeController ? { signal: activeController.signal } : {})
+    if (token !== browseToken) return
+    const incoming = Array.isArray(data.entries) ? data.entries : []
+    entries.value.push(...incoming)
+    const parsedTotal = Number(data.total)
+    if (Number.isFinite(parsedTotal)) total.value = parsedTotal
+    hasMore.value = Boolean(data.hasMore)
+    loadedPage.value = nextPage
+    succeeded = true
+  } catch (error) {
+    if (error?.name === 'AbortError' || token !== browseToken) return
+    loadMoreError.value = error.message || '加载更多失败'
+  } finally {
+    if (token === browseToken) {
+      loadingMore.value = false
+      if (succeeded) {
+        await nextTick()
+        updateViewport()
+        maybeLoadMore()
+      }
+    }
+  }
+}
+
+function retryLoadMore() {
+  loadMoreError.value = ''
+  loadMore()
+}
+
+async function loadRoots() {
+  loadingRoots.value = true
+  try {
+    const data = await adminApi.roots()
+    roots.value = Array.isArray(data) ? data : []
+    if (!roots.value.length) {
+      if (activeController) activeController.abort()
+      browseToken++
+      currentRoot.value = ''
+      currentPath.value = ''
+      localStorage.removeItem('download-service-current-root')
+      entries.value = []
+      total.value = 0
+      hasMore.value = false
+      loadingInitial.value = false
+      loadMoreError.value = ''
+      errorMessage.value = '没有可用的共享目录，可在 application.yml 中配置 download.roots，或在页面“管理目录”中新增动态共享目录'
+      return
+    }
+    const saved = localStorage.getItem('download-service-current-root')
+    if (roots.value.some((root) => root.name === saved)) {
+      currentRoot.value = saved
+    } else if (!roots.value.some((root) => root.name === currentRoot.value)) {
+      currentRoot.value = roots.value[0].name
+    }
+    if (currentRoot.value) {
+      localStorage.setItem('download-service-current-root', currentRoot.value)
+      await reloadEntries()
+    }
+  } catch (error) {
+    errorMessage.value = error.message || '加载共享目录失败'
+    showToast(errorMessage.value, 'error')
+  } finally {
+    loadingRoots.value = false
+    await nextTick()
+    updateViewport()
+  }
+}
+
+function resetRootForm() {
+  rootFormVisible.value = false
+  editingRootName.value = ''
+  rootForm.name = ''
+  rootForm.path = ''
+  rootForm.missingPolicy = 'fail'
+  rootFormError.value = ''
+}
+
+function openRootManage() {
+  rootManageModal.value = true
+  rootManagementError.value = ''
+  pendingRootDelete.value = null
+  rootDeleteError.value = ''
+  rootManageToken++
+  resetRootForm()
+  loadRootManagement()
+}
+
+function closeRootManage() {
+  if (savingRoot.value || deletingRoot.value) return
+  rootManageModal.value = false
+  rootManageToken++
+  loadingRootManagement.value = false
+  rootManagementError.value = ''
+  pendingRootDelete.value = null
+  rootDeleteError.value = ''
+  resetRootForm()
+}
+
+async function loadRootManagement() {
+  const token = ++rootManageToken
+  loadingRootManagement.value = true
+  rootManagementError.value = ''
+  try {
+    const [options, list] = await Promise.all([adminApi.rootOptions(), adminApi.roots()])
+    if (token !== rootManageToken) return
+    rootOptions.dynamicEnabled = Boolean(options?.dynamicEnabled)
+    rootOptions.dynamicRootsFile = options?.dynamicRootsFile || ''
+    managedRoots.value = Array.isArray(list) ? list : []
+  } catch (error) {
+    if (token !== rootManageToken) return
+    rootManagementError.value = error.message || '加载共享目录配置失败'
+  } finally {
+    if (token === rootManageToken) {
+      loadingRootManagement.value = false
+    }
+  }
+}
+
+function startAddRoot() {
+  resetRootForm()
+  pendingRootDelete.value = null
+  rootDeleteError.value = ''
+  rootFormVisible.value = true
+  nextTick(() => rootNameInput.value?.focus())
+}
+
+function startEditRoot(root) {
+  resetRootForm()
+  pendingRootDelete.value = null
+  rootDeleteError.value = ''
+  editingRootName.value = root.name
+  rootForm.name = root.name
+  rootForm.path = root.path || ''
+  rootForm.missingPolicy = root.missingPolicy || 'fail'
+  rootFormVisible.value = true
+  nextTick(() => rootPathInput.value?.focus())
+}
+
+function cancelRootForm() {
+  if (savingRoot.value) return
+  resetRootForm()
+}
+
+function rootChangeMessage(result, prefix) {
+  const parts = [prefix]
+  const invalidated = Number(result?.invalidatedLinks) || 0
+  const removedSessions = Number(result?.removedUploadSessions) || 0
+  const warnings = Array.isArray(result?.warnings) ? result.warnings : []
+  if (invalidated > 0) parts.push(`${invalidated} 个旧下载链接已失效`)
+  if (removedSessions > 0) parts.push(`已清理 ${removedSessions} 个未完成上传任务`)
+  if (warnings.length) parts.push(`有 ${warnings.length} 项临时文件清理失败，请查看服务端日志`)
+  return parts.join('，')
+}
+
+async function refreshAfterRootChange(result, { deleted = false, edited = false } = {}) {
+  const changedName = result?.name || ''
+  if (deleted && currentRoot.value === changedName) {
+    currentRoot.value = ''
+    currentPath.value = ''
+    localStorage.removeItem('download-service-current-root')
+  } else if (edited && currentRoot.value === changedName) {
+    currentPath.value = ''
+  }
+  try {
+    const data = await adminApi.roots()
+    managedRoots.value = Array.isArray(data) ? data : []
+    await loadRoots()
+  } catch (error) {
+    rootManagementError.value = error.message || '目录操作已完成，但刷新共享目录列表失败'
+    showToast(rootManagementError.value, 'error')
+  }
+}
+
+async function saveRoot() {
+  if (savingRoot.value) return
+  const wasEditing = Boolean(editingRootName.value)
+  const editedName = editingRootName.value
+  const name = rootForm.name.trim()
+  const path = rootForm.path.trim()
+  if (!name) {
+    rootFormError.value = '请输入目录名称'
+    return
+  }
+  if (!path) {
+    rootFormError.value = '请输入目录路径'
+    return
+  }
+  savingRoot.value = true
+  rootFormError.value = ''
+  try {
+    const result = wasEditing
+      ? await adminApi.updateRoot(editedName, { path, missingPolicy: rootForm.missingPolicy })
+      : await adminApi.addRoot({ name, path, missingPolicy: rootForm.missingPolicy })
+    const changedName = result?.name || name
+    resetRootForm()
+    pendingRootDelete.value = null
+    const prefix = wasEditing ? `已修改共享目录「${changedName}」` : `已新增共享目录「${changedName}」`
+    const hasWarnings = Array.isArray(result?.warnings) && result.warnings.length > 0
+    showToast(rootChangeMessage(result, prefix), hasWarnings ? 'error' : 'success')
+    await refreshAfterRootChange(result, { edited: wasEditing })
+  } catch (error) {
+    rootFormError.value = error.message || (wasEditing ? '修改共享目录失败' : '新增共享目录失败')
+  } finally {
+    savingRoot.value = false
+  }
+}
+
+function askDeleteRoot(root) {
+  resetRootForm()
+  rootDeleteError.value = ''
+  pendingRootDelete.value = root
+}
+
+function cancelDeleteRoot() {
+  if (deletingRoot.value) return
+  pendingRootDelete.value = null
+  rootDeleteError.value = ''
+}
+
+async function confirmDeleteRoot() {
+  if (deletingRoot.value) return
+  const root = pendingRootDelete.value
+  if (!root) return
+  deletingRoot.value = true
+  rootDeleteError.value = ''
+  try {
+    const result = await adminApi.deleteRoot(root.name)
+    pendingRootDelete.value = null
+    const changedName = result?.name || root.name
+    const hasWarnings = Array.isArray(result?.warnings) && result.warnings.length > 0
+    showToast(rootChangeMessage(result, `已删除共享目录「${changedName}」`), hasWarnings ? 'error' : 'success')
+    await refreshAfterRootChange(result, { deleted: true })
+  } catch (error) {
+    rootDeleteError.value = error.message || '删除共享目录失败'
+  } finally {
+    deletingRoot.value = false
+  }
+}
+
+function retryLoad() {
+  if (!roots.value.length) {
+    loadRoots()
+  } else {
+    reloadEntries()
+  }
+}
+
+async function navigateTo(rootName, path) {
+  if (rootName) {
+    currentRoot.value = rootName
+    localStorage.setItem('download-service-current-root', rootName)
+  }
+  currentPath.value = path || ''
+  searchInput.value = ''
+  scopeInput.value = 'directory'
+  activeQuery.keyword = ''
+  activeQuery.scope = 'directory'
+  activeQuery.sort = sortInput.value
+  activeQuery.order = orderInput.value
+  await reloadEntries()
+}
+
+function selectRoot(name) {
+  if (!name) return
+  navigateTo(name, '')
+}
+
+function handleRootSelect(event) {
+  selectRoot(event.target.value)
+}
+
+function openCrumb(path) {
+  navigateTo(currentRoot.value, path)
+}
+
+function goUp() {
+  if (!currentPath.value) return
+  const segments = pathSegments.value.slice(0, -1)
+  navigateTo(currentRoot.value, segments.join('/'))
+}
+
+function openEntry(entry) {
+  if (entry.type !== 'directory') return
+  navigateTo(entryRoot(entry), entry.path)
+}
+
+function applySearch() {
+  activeQuery.keyword = searchInput.value.trim()
+  activeQuery.scope = scopeInput.value
+  activeQuery.sort = sortInput.value
+  activeQuery.order = orderInput.value
+  reloadEntries()
+}
+
+function clearSearch() {
+  searchInput.value = ''
+  scopeInput.value = 'directory'
+  applySearch()
+}
+
+function toggleOrder() {
+  orderInput.value = orderInput.value === 'asc' ? 'desc' : 'asc'
+  applySearch()
+}
+
+function downloadEntry(entry) {
+  if (entry.type !== 'file') return
+  const link = document.createElement('a')
+  link.href = adminApi.downloadUrl(entryRoot(entry), entry.path)
+  link.download = entry.name
+  document.body.appendChild(link)
+  link.click()
+  link.remove()
+  showToast(`开始下载：${entry.name}`, 'success')
+}
+
+function triggerFileUpload() {
+  fileInput.value?.click()
+}
+
+function triggerFolderUpload() {
+  folderInput.value?.click()
+}
+
+function onFilesPicked(event) {
+  const files = Array.from(event.target.files || [])
+  event.target.value = ''
+  if (!files.length) return
+  if (!currentRoot.value) {
+    showToast('当前没有可用的共享目录', 'error')
+    return
+  }
+  addFiles(currentRoot.value, currentPath.value, files)
+  showToast(`已添加上传任务：${files.length} 个文件`, 'info')
+}
+
+function onFolderPicked(event) {
+  const files = Array.from(event.target.files || [])
+  event.target.value = ''
+  if (!files.length) return
+  if (!currentRoot.value) {
+    showToast('当前没有可用的共享目录', 'error')
+    return
+  }
+  addFiles(currentRoot.value, currentPath.value, files)
+  showToast(`已添加文件夹上传任务：${files.length} 个文件`, 'info')
+}
+
+function handleDrop(event) {
+  dragging.value = false
+  const files = Array.from(event.dataTransfer?.files || [])
+  if (!files.length) return
+  if (!currentRoot.value) {
+    showToast('当前没有可用的共享目录', 'error')
+    return
+  }
+  addFiles(currentRoot.value, currentPath.value, files)
+  showToast(`已添加上传任务：${files.length} 个文件`, 'info')
+}
+
+function openNewFolder() {
+  if (!currentRoot.value) return
+  newFolderName.value = ''
+  newFolderError.value = ''
+  newFolderModal.value = true
+}
+
+function closeNewFolder() {
+  if (creatingFolder.value) return
+  newFolderModal.value = false
+}
+
+async function createFolder() {
+  const name = newFolderName.value.trim()
+  if (!name) {
+    newFolderError.value = '请输入文件夹名称'
+    return
+  }
+  if (name === '.' || name === '..' || name.includes('/') || name.includes('\\')) {
+    newFolderError.value = '文件夹名称不能包含路径分隔符，也不能是 . 或 ..'
+    return
+  }
+  creatingFolder.value = true
+  newFolderError.value = ''
+  try {
+    await adminApi.createDirectory(currentRoot.value, joinPath(currentPath.value, name))
+    newFolderModal.value = false
+    showToast(`已创建文件夹：${name}`, 'success')
+    await reloadEntries()
+  } catch (error) {
+    newFolderError.value = error.message || '创建文件夹失败'
+  } finally {
+    creatingFolder.value = false
+  }
+}
+
+function askDelete(entry) {
+  pendingDelete.value = entry
+}
+
+function closeDelete() {
+  if (deleting.value) return
+  pendingDelete.value = null
+}
+
+async function confirmDelete() {
+  const entry = pendingDelete.value
+  if (!entry) return
+  deleting.value = true
+  try {
+    await adminApi.deleteEntry(entryRoot(entry), entry.path)
+    pendingDelete.value = null
+    showToast(`已删除：${entry.name}`, 'success')
+    await reloadEntries()
+  } catch (error) {
+    showToast(error.message || '删除失败', 'error')
+    if (error.status === 409) {
+      pendingDelete.value = null
+    }
+  } finally {
+    deleting.value = false
+  }
+}
+
+function pickFileForTask(task) {
+  const input = document.createElement('input')
+  input.type = 'file'
+  input.style.display = 'none'
+  input.onchange = () => {
+    const file = input.files?.[0]
+    if (file) {
+      const accepted = attachFileToTask(task, file)
+      if (!accepted) {
+        showToast(task.error || '所选文件与任务不匹配', 'error')
+      } else {
+        showToast(`已选择文件，继续上传：${task.fileName}`, 'info')
+      }
+    }
+    input.remove()
+  }
+  document.body.appendChild(input)
+  input.click()
+}
+
+function taskPercent(task) {
+  if (task.status === 'done') return 100
+  if (!task.size) return task.status === 'done' ? 100 : 0
+  return Math.min(100, Math.max(0, (task.uploadedBytes / task.size) * 100))
+}
+
+function taskStatusLabel(task) {
+  return statusLabels[task.status] || task.status
+}
+
+function taskLocation(task) {
+  return `${task.root}:/${task.targetPath ? task.targetPath + '/' : ''}${task.fileName}`
+}
+
+function closeDrawer() {
+  uploadState.drawerOpen = false
+}
+
+function handleKeydown(event) {
+  if (event.key !== 'Escape') return
+  if (newFolderModal.value) closeNewFolder()
+  else if (pendingDelete.value) closeDelete()
+  else if (rootManageModal.value) closeRootManage()
+  else if (uploadState.drawerOpen) closeDrawer()
+}
+
+onMounted(async () => {
+  unsubscribeFiles = onFilesChanged((event) => {
+    if (activeQuery.scope === 'all' || event.root === currentRoot.value) {
+      reloadEntries()
+    }
+  })
+  initializeUploads()
+  await loadRoots()
+  await nextTick()
+  if (typeof ResizeObserver !== 'undefined' && scrollContainer.value) {
+    resizeObserver = new ResizeObserver(() => updateViewport())
+    resizeObserver.observe(scrollContainer.value)
+  }
+  window.addEventListener('resize', updateViewport)
+  document.addEventListener('keydown', handleKeydown)
+})
+
+onBeforeUnmount(() => {
+  rootManageToken++
+  if (activeController) activeController.abort()
+  if (unsubscribeFiles) unsubscribeFiles()
+  if (resizeObserver) resizeObserver.disconnect()
+  window.removeEventListener('resize', updateViewport)
+  document.removeEventListener('keydown', handleKeydown)
+  if (toastTimer) clearTimeout(toastTimer)
+})
+</script>
+
+<template>
+  <div class="app-shell">
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-mark">
+          <AppIcon name="server" :size="20" />
+        </div>
+        <div class="brand-text">
+          <strong>文件管理</strong>
+          <span>download-service</span>
+        </div>
+      </div>
+
+      <div class="topbar-root-mobile">
+        <select
+          class="root-select"
+          :value="currentRoot"
+          :disabled="!roots.length"
+          aria-label="选择共享目录"
+          @change="handleRootSelect"
+        >
+          <option v-if="!roots.length" value="">无共享目录</option>
+          <option v-for="root in roots" :key="root.name" :value="root.name">{{ root.name }}</option>
+        </select>
+      </div>
+
+      <div class="topbar-actions">
+        <button class="btn ghost icon-only-mobile" title="刷新当前结果" :disabled="loadingInitial || !currentRoot" @click="reloadEntries">
+          <AppIcon name="refresh" :size="18" />
+          <span class="btn-label">刷新</span>
+        </button>
+        <button class="btn primary" :disabled="!currentRoot" @click="triggerFileUpload">
+          <AppIcon name="upload" :size="18" />
+          <span class="btn-label">上传</span>
+        </button>
+        <button class="btn queue-btn" :class="{ active: uploadState.drawerOpen }" title="上传队列" @click="uploadState.drawerOpen = !uploadState.drawerOpen">
+          <AppIcon name="upload" :size="18" />
+          <span class="btn-label">队列</span>
+          <span v-if="activeTaskCount" class="badge">{{ activeTaskCount }}</span>
+        </button>
+      </div>
+    </header>
+
+    <div class="workspace">
+      <aside class="sidebar">
+        <div class="sidebar-title">共享目录</div>
+        <div v-if="loadingRoots" class="sidebar-skeleton">
+          <div class="skeleton-line"></div>
+          <div class="skeleton-line short"></div>
+        </div>
+        <div v-else-if="!roots.length" class="sidebar-empty">暂无可用共享目录</div>
+        <nav v-else class="root-list" aria-label="共享目录">
+          <button
+            v-for="root in roots"
+            :key="root.name"
+            class="root-item"
+            :class="{ active: root.name === currentRoot }"
+            :title="root.path"
+            @click="selectRoot(root.name)"
+          >
+            <AppIcon name="folder" :size="18" />
+            <span class="root-item-name">{{ root.name }}</span>
+          </button>
+        </nav>
+        <div class="sidebar-hint">
+          <strong>提示</strong>
+          <p>大目录已启用分页与虚拟滚动；可使用搜索在子目录或全部共享目录中查找文件。</p>
+        </div>
+      </aside>
+
+      <main class="content">
+        <div class="content-header">
+          <div class="path-row">
+            <button class="btn ghost icon-btn" title="返回上级" :disabled="!currentPath || loadingInitial" @click="goUp">
+              <AppIcon name="chevronLeft" :size="18" />
+            </button>
+            <nav class="breadcrumbs" aria-label="当前路径">
+              <template v-for="(crumb, index) in breadcrumbs" :key="crumb.path || 'root'">
+                <button class="crumb" :class="{ current: index === breadcrumbs.length - 1 }" @click="openCrumb(crumb.path)">
+                  {{ crumb.label }}
+                </button>
+                <span v-if="index < breadcrumbs.length - 1" class="crumb-sep">
+                  <AppIcon name="chevronRight" :size="14" />
+                </span>
+              </template>
+            </nav>
+          </div>
+
+          <div class="toolbar">
+            <button class="btn ghost" :disabled="!currentRoot" @click="openNewFolder">
+              <AppIcon name="folderPlus" :size="17" />
+              <span>新建文件夹</span>
+            </button>
+            <button class="btn ghost" :disabled="!currentRoot" @click="triggerFolderUpload">
+              <AppIcon name="folder" :size="17" />
+              <span>上传文件夹</span>
+            </button>
+            <button class="btn ghost" @click="openRootManage">
+              <AppIcon name="server" :size="17" />
+              <span>管理目录</span>
+            </button>
+          </div>
+        </div>
+
+        <div class="search-bar">
+          <div class="search-input-wrap">
+            <AppIcon name="search" :size="17" />
+            <input
+              v-model="searchInput"
+              class="search-input"
+              type="search"
+              placeholder="输入文件名关键字，回车搜索"
+              aria-label="搜索文件名"
+              @keyup.enter="applySearch"
+            />
+            <button v-if="searchInput" class="search-clear-btn" title="清空关键字" @click="clearSearch">
+              <AppIcon name="close" :size="15" />
+            </button>
+          </div>
+          <select v-model="scopeInput" class="select-control scope-select" aria-label="搜索范围" @change="applySearch">
+            <option value="directory">当前目录</option>
+            <option value="subtree">当前目录及子目录</option>
+            <option value="all">所有共享目录及子目录</option>
+          </select>
+          <button class="btn primary search-submit" :disabled="!currentRoot" @click="applySearch">
+            <AppIcon name="search" :size="16" />
+            <span>搜索</span>
+          </button>
+          <div class="sort-controls">
+            <span class="sort-label">排序</span>
+            <select v-model="sortInput" class="select-control sort-select" aria-label="排序字段" @change="applySearch">
+              <option value="name">名称</option>
+              <option value="size">大小</option>
+              <option value="lastModified">修改时间</option>
+            </select>
+            <button class="btn ghost order-toggle" :title="orderInput === 'asc' ? '当前升序，点击切换为降序' : '当前降序，点击切换为升序'" @click="toggleOrder">
+              <AppIcon :name="orderInput === 'asc' ? 'arrowUp' : 'arrowDown'" :size="15" />
+              <span>{{ orderInput === 'asc' ? '升序' : '降序' }}</span>
+            </button>
+          </div>
+        </div>
+
+        <div v-if="isFilteredView" class="result-summary">
+          <span v-if="loadingInitial">正在搜索/加载…</span>
+          <span v-else>{{ resultSummaryText }}</span>
+          <button v-if="!loadingInitial" class="link-btn" @click="clearSearch">清除搜索</button>
+        </div>
+
+        <div
+          class="file-area"
+          :class="{ dragging }"
+          @dragenter.prevent="dragging = true"
+          @dragover.prevent="dragging = true"
+          @dragleave.prevent="dragging = false"
+          @drop.prevent="handleDrop"
+        >
+          <div v-if="dragging" class="drop-hint">
+            <div class="drop-hint-inner">
+              <AppIcon name="upload" :size="28" />
+              <strong>松开鼠标上传到当前目录</strong>
+            </div>
+          </div>
+
+          <div v-if="errorMessage" class="error-state">
+            <AppIcon name="alert" :size="26" />
+            <div>
+              <strong>加载失败</strong>
+              <p>{{ errorMessage }}</p>
+            </div>
+            <button class="btn ghost" @click="retryLoad">重试</button>
+          </div>
+
+          <div v-else ref="scrollContainer" class="file-scroll" @scroll.passive="onScroll">
+            <div v-if="!loadingInitial && entries.length" ref="listHead" class="file-list-head">
+              <div class="cell-icon"></div>
+              <div class="cell-name">名称</div>
+              <div class="cell-size">大小</div>
+              <div class="cell-time">修改时间</div>
+              <div class="cell-actions"></div>
+            </div>
+
+            <template v-if="loadingInitial">
+              <div v-for="n in 6" :key="n" class="skeleton-row">
+                <div class="skeleton-box icon"></div>
+                <div class="skeleton-line"></div>
+                <div class="skeleton-line short"></div>
+                <div class="skeleton-line short"></div>
+              </div>
+            </template>
+
+            <template v-else-if="entries.length">
+              <div class="virtual-spacer" :style="{ height: virtualHeight + 'px' }">
+                <div
+                  v-for="row in visibleRows"
+                  :key="row.key"
+                  class="file-row virtual-row"
+                  :class="{ 'is-dir': row.entry.type === 'directory', 'is-file': row.entry.type === 'file' }"
+                  :style="row.style"
+                  :tabindex="row.entry.type === 'directory' ? 0 : -1"
+                  @click="openEntry(row.entry)"
+                  @keyup.enter="openEntry(row.entry)"
+                >
+                  <div class="cell-icon" :class="row.entry.type">
+                    <AppIcon :name="row.entry.type === 'directory' ? 'folder' : 'file'" :size="22" />
+                  </div>
+                  <div class="cell-name">
+                    <div class="name-text" :title="row.entry.name">{{ row.entry.name }}</div>
+                    <div v-if="isSearchMode" class="search-path" :title="entryLocation(row.entry)">
+                      {{ entryLocation(row.entry) }}
+                    </div>
+                    <div class="mobile-meta" :class="{ 'search-meta': isSearchMode }" :title="mobileEntryMeta(row.entry)">
+                      {{ mobileEntryMeta(row.entry) }}
+                    </div>
+                  </div>
+                  <div class="cell-size">{{ row.entry.type === 'directory' ? '—' : formatBytes(row.entry.size) }}</div>
+                  <div class="cell-time">{{ formatTime(row.entry.lastModified) }}</div>
+                  <div class="cell-actions" @click.stop>
+                    <button
+                      v-if="row.entry.type === 'file'"
+                      class="icon-action"
+                      title="下载"
+                      @click="downloadEntry(row.entry)"
+                    >
+                      <AppIcon name="download" :size="18" />
+                    </button>
+                    <button class="icon-action danger" title="删除" @click="askDelete(row.entry)">
+                      <AppIcon name="trash" :size="18" />
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              <div class="list-footer">
+                <template v-if="loadingMore">
+                  <span class="load-spinner"></span>
+                  <span>正在加载更多（已加载 {{ entries.length }} / {{ total }}）…</span>
+                </template>
+                <template v-else-if="loadMoreError">
+                  <span class="load-error">{{ loadMoreError }}</span>
+                  <button class="link-btn" @click="retryLoadMore">重试</button>
+                </template>
+                <template v-else-if="hasMore">
+                  <button class="link-btn" @click="loadMore">加载更多（已加载 {{ entries.length }} / {{ total }}）</button>
+                </template>
+                <span v-else>已全部加载 · 共 {{ total }} 项</span>
+              </div>
+            </template>
+
+            <div v-else class="empty-state">
+              <div class="empty-icon">
+                <AppIcon :name="isFilteredView ? 'search' : 'folder'" :size="34" />
+              </div>
+              <strong>{{ isFilteredView ? '没有找到匹配的文件' : '这个文件夹是空的' }}</strong>
+              <p v-if="isFilteredView">可以尝试更换关键字，或把搜索范围扩大为当前目录及子目录 / 所有共享目录及子目录。</p>
+              <p v-else>点击上方“上传”或把文件拖到这里，上传到当前目录。</p>
+              <button v-if="isFilteredView" class="btn ghost" @click="clearSearch">
+                <AppIcon name="close" :size="17" />
+                <span>清除搜索</span>
+              </button>
+              <button v-else class="btn primary" :disabled="!currentRoot" @click="triggerFileUpload">
+                <AppIcon name="upload" :size="17" />
+                <span>上传文件</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      </main>
+    </div>
+
+    <input ref="fileInput" class="visually-hidden" type="file" multiple @change="onFilesPicked" />
+    <input ref="folderInput" class="visually-hidden" type="file" webkitdirectory directory multiple @change="onFolderPicked" />
+
+    <transition name="fade">
+      <div v-if="uploadState.drawerOpen" class="drawer-backdrop" @click="closeDrawer"></div>
+    </transition>
+
+    <aside class="upload-drawer" :class="{ open: uploadState.drawerOpen }" aria-label="上传队列">
+      <div class="drawer-head">
+        <div>
+          <h2>上传队列</h2>
+          <span v-if="uploadState.tasks.length">{{ uploadState.tasks.length }} 个任务</span>
+          <span v-else>暂无任务</span>
+        </div>
+        <button class="icon-btn" title="关闭" @click="closeDrawer">
+          <AppIcon name="close" :size="20" />
+        </button>
+      </div>
+
+      <div class="drawer-body">
+        <div v-if="!uploadState.tasks.length" class="drawer-empty">
+          <div class="empty-icon">
+            <AppIcon name="upload" :size="28" />
+          </div>
+          <strong>还没有上传任务</strong>
+          <p>选择文件或文件夹后，上传进度会显示在这里。支持大文件分片、暂停和断点续传。</p>
+          <button class="btn primary" :disabled="!currentRoot" @click="triggerFileUpload">
+            <AppIcon name="upload" :size="17" />
+            <span>选择文件</span>
+          </button>
+        </div>
+
+        <div v-for="task in uploadState.tasks" :key="task.id" class="task-card" :class="task.status">
+          <div class="task-head">
+            <div class="task-title" :title="task.fileName">
+              <AppIcon :name="task.status === 'done' ? 'check' : 'file'" :size="17" />
+              <span class="task-name">{{ task.fileName }}</span>
+            </div>
+            <span class="status-pill" :class="task.status">{{ taskStatusLabel(task) }}</span>
+          </div>
+          <div class="task-location" :title="taskLocation(task)">{{ taskLocation(task) }}</div>
+          <div class="progress-track">
+            <div class="progress-bar" :class="{ done: task.status === 'done', error: task.status === 'error' }" :style="{ width: taskPercent(task) + '%' }"></div>
+          </div>
+          <div class="task-meta">
+            <span>{{ formatBytes(task.uploadedBytes) }} / {{ formatBytes(task.size) }} · {{ taskPercent(task).toFixed(0) }}%</span>
+            <span v-if="task.status === 'uploading' && task.speed > 0">{{ formatBytes(task.speed) }}/s</span>
+          </div>
+          <div v-if="task.error" class="task-error">{{ task.error }}</div>
+          <div class="task-actions">
+            <button v-if="task.status === 'uploading'" class="btn tiny" @click="pauseTask(task)">
+              <AppIcon name="pause" :size="14" /><span>暂停</span>
+            </button>
+            <button v-if="task.status === 'paused'" class="btn tiny primary" @click="resumeTask(task)">
+              <AppIcon name="play" :size="14" /><span>继续</span>
+            </button>
+            <button v-if="task.status === 'error'" class="btn tiny primary" @click="retryTask(task)">
+              <AppIcon name="refresh" :size="14" /><span>重试</span>
+            </button>
+            <button v-if="task.status === 'error' && task.errorStatus === 409" class="btn tiny warning" @click="overwriteTask(task)">
+              <AppIcon name="upload" :size="14" /><span>覆盖并重试</span>
+            </button>
+            <button v-if="task.status === 'needs-file'" class="btn tiny primary" @click="pickFileForTask(task)">
+              <AppIcon name="file" :size="14" /><span>选择文件续传</span>
+            </button>
+            <button v-if="task.status === 'done'" class="btn tiny" @click="removeTask(task)">移除</button>
+            <button v-if="task.status !== 'done' && task.status !== 'finalizing'" class="btn tiny danger" @click="cancelTask(task)">取消</button>
+          </div>
+        </div>
+      </div>
+
+      <div v-if="doneTaskCount" class="drawer-foot">
+        <button class="btn ghost" @click="clearCompleted">清除已完成 ({{ doneTaskCount }})</button>
+      </div>
+    </aside>
+
+    <div v-if="newFolderModal" class="modal-backdrop" @click.self="closeNewFolder">
+      <div class="modal-card" role="dialog" aria-modal="true" aria-label="新建文件夹">
+        <div class="modal-head">
+          <h3>新建文件夹</h3>
+          <button class="icon-btn" title="关闭" @click="closeNewFolder"><AppIcon name="close" :size="18" /></button>
+        </div>
+        <div class="modal-body">
+          <label for="folder-name-input">文件夹名称</label>
+          <input
+            id="folder-name-input"
+            v-model="newFolderName"
+            class="text-input"
+            type="text"
+            maxlength="120"
+            placeholder="例如：2026-报告"
+            autocomplete="off"
+            autofocus
+            @keyup.enter="createFolder"
+          />
+          <p class="form-hint">创建位置：{{ currentRoot }}:/{{ currentPath }}</p>
+          <p v-if="newFolderError" class="form-error">{{ newFolderError }}</p>
+        </div>
+        <div class="modal-actions">
+          <button class="btn ghost" :disabled="creatingFolder" @click="closeNewFolder">取消</button>
+          <button class="btn primary" :disabled="creatingFolder" @click="createFolder">
+            {{ creatingFolder ? '创建中…' : '创建' }}
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <div v-if="rootManageModal" class="modal-backdrop" @click.self="closeRootManage">
+      <div class="modal-card root-manage-modal" role="dialog" aria-modal="true" aria-labelledby="root-manage-title">
+        <div class="modal-head root-manage-head">
+          <div>
+            <h3 id="root-manage-title">管理共享目录</h3>
+            <p class="root-manage-subtitle">application.yml 中的静态目录只读；动态目录可在此维护。</p>
+          </div>
+          <button class="icon-btn" title="关闭" :disabled="savingRoot || deletingRoot" @click="closeRootManage">
+            <AppIcon name="close" :size="18" />
+          </button>
+        </div>
+        <div class="modal-body root-manage-body">
+          <div v-if="rootManagementError" class="root-manage-error">
+            <div class="error-inline">
+              <AppIcon name="alert" :size="20" />
+              <span>{{ rootManagementError }}</span>
+            </div>
+            <button class="btn ghost tiny" @click="loadRootManagement">重试</button>
+          </div>
+          <div v-else-if="loadingRootManagement" class="root-manage-loading">
+            <span class="load-spinner"></span>
+            <span>正在加载共享目录…</span>
+          </div>
+          <template v-else>
+            <div v-if="!rootOptions.dynamicEnabled" class="root-manage-notice">
+              <strong>动态共享目录未启用</strong>
+              <p>当前仅展示 application.yml 中配置的静态目录。需要页面增删改目录时，请在配置中设置 download.dynamic-roots.enabled=true 后重启服务。</p>
+            </div>
+            <p v-if="rootOptions.dynamicRootsFile" class="form-hint root-file-hint">
+              动态配置文件：<span>{{ rootOptions.dynamicRootsFile }}</span>
+            </p>
+            <div v-if="!managedRoots.length" class="root-manage-empty">暂无共享目录</div>
+            <div v-else class="root-manage-list">
+              <div v-for="root in managedRoots" :key="root.name" class="root-manage-item" :class="{ readonly: !root.editable }">
+                <div class="root-manage-main">
+                  <div class="root-manage-title">
+                    <strong>{{ root.name }}</strong>
+                    <span class="root-source-tag" :class="root.source">{{ root.source === 'dynamic' ? '动态' : '静态' }}</span>
+                    <span v-if="!root.editable" class="root-readonly-tag">只读</span>
+                  </div>
+                  <div class="root-manage-path" :title="root.path">{{ root.path }}</div>
+                  <div class="root-manage-meta">缺失策略：{{ missingPolicyLabel(root.missingPolicy) }}</div>
+                </div>
+                <div v-if="root.editable && rootOptions.dynamicEnabled" class="root-manage-actions">
+                  <button class="btn tiny ghost" :disabled="savingRoot || deletingRoot" @click="startEditRoot(root)">编辑</button>
+                  <button class="btn tiny danger" :disabled="savingRoot || deletingRoot" @click="askDeleteRoot(root)">删除</button>
+                </div>
+              </div>
+            </div>
+
+            <button
+              v-if="rootOptions.dynamicEnabled && !rootFormVisible && !pendingRootDelete"
+              class="btn primary root-add-btn"
+              :disabled="savingRoot || deletingRoot"
+              @click="startAddRoot"
+            >
+              <AppIcon name="plus" :size="16" />
+              <span>新增共享目录</span>
+            </button>
+
+            <div v-if="rootFormVisible" class="root-form-card">
+              <h4>{{ editingRootName ? '编辑共享目录' : '新增共享目录' }}</h4>
+              <label for="root-name-input">目录名称</label>
+              <input
+                id="root-name-input"
+                ref="rootNameInput"
+                v-model="rootForm.name"
+                class="text-input"
+                type="text"
+                maxlength="64"
+                placeholder="例如：media（名称作为映射标识，创建后不可修改）"
+                :disabled="Boolean(editingRootName) || savingRoot"
+                autocomplete="off"
+                @keyup.enter="saveRoot"
+              />
+              <label for="root-path-input">目录路径</label>
+              <input
+                id="root-path-input"
+                ref="rootPathInput"
+                v-model="rootForm.path"
+                class="text-input"
+                type="text"
+                placeholder="服务器上的目录路径，例如 /data/media 或 D:\data\media"
+                :disabled="savingRoot"
+                autocomplete="off"
+                @keyup.enter="saveRoot"
+              />
+              <label for="root-policy-select">目录不存在时</label>
+              <select
+                id="root-policy-select"
+                v-model="rootForm.missingPolicy"
+                class="text-input root-policy-select"
+                :disabled="savingRoot"
+              >
+                <option value="fail">阻止启动 / 拒绝保存（fail）</option>
+                <option value="create">自动创建目录（create）</option>
+                <option value="ignore">忽略缺失目录（ignore）</option>
+              </select>
+              <p v-if="rootForm.missingPolicy === 'ignore'" class="form-hint">
+                新增或修改时目录必须已经存在，否则无法立即生效；服务启动时缺失则跳过该目录。
+              </p>
+              <p v-else-if="rootForm.missingPolicy === 'create'" class="form-hint">目录不存在时会自动创建，新增或修改后立即生效。</p>
+              <p v-else class="form-hint">目录不存在时拒绝新增/修改，服务启动时也会阻止启动。</p>
+              <p v-if="editingRootName" class="root-form-warning">
+                保存后该目录的旧下载短链会立即失效，未完成的上传任务会报错并清理临时文件；目录内的业务文件不受影响。
+              </p>
+              <p v-if="rootFormError" class="form-error">{{ rootFormError }}</p>
+              <div class="root-form-actions">
+                <button class="btn ghost" :disabled="savingRoot" @click="cancelRootForm">取消</button>
+                <button class="btn primary" :disabled="savingRoot" @click="saveRoot">
+                  {{ savingRoot ? '保存中…' : '保存' }}
+                </button>
+              </div>
+            </div>
+
+            <div v-if="pendingRootDelete" class="root-delete-panel">
+              <div class="root-delete-head">
+                <span class="danger-icon small"><AppIcon name="trash" :size="18" /></span>
+                <div>
+                  <strong>确认删除「{{ pendingRootDelete.name }}」？</strong>
+                  <p>旧下载短链会立即失效并删除映射，未完成的上传任务会报错并清理该目录下的上传临时文件；目录内的业务文件不会被删除。</p>
+                </div>
+              </div>
+              <p class="form-hint">目录路径：{{ pendingRootDelete.path }}</p>
+              <p v-if="rootDeleteError" class="form-error">{{ rootDeleteError }}</p>
+              <div class="root-form-actions">
+                <button class="btn ghost" :disabled="deletingRoot" @click="cancelDeleteRoot">取消</button>
+                <button class="btn danger" :disabled="deletingRoot" @click="confirmDeleteRoot">
+                  {{ deletingRoot ? '删除中…' : '确认删除' }}
+                </button>
+              </div>
+            </div>
+          </template>
+        </div>
+      </div>
+    </div>
+
+    <div v-if="pendingDelete" class="modal-backdrop" @click.self="closeDelete">
+      <div class="modal-card danger-modal" role="dialog" aria-modal="true" aria-label="确认删除">
+        <div class="modal-head">
+          <h3>确认删除</h3>
+          <button class="icon-btn" title="关闭" @click="closeDelete"><AppIcon name="close" :size="18" /></button>
+        </div>
+        <div class="modal-body">
+          <div class="danger-icon"><AppIcon name="trash" :size="22" /></div>
+          <p>确定删除「<strong>{{ pendingDelete.name }}</strong>」吗？</p>
+          <p class="form-hint">
+            路径：{{ entryLocation(pendingDelete) }}
+            <template v-if="pendingDelete.type === 'directory'">（只能删除空文件夹，请先删除其中文件）</template>
+          </p>
+        </div>
+        <div class="modal-actions">
+          <button class="btn ghost" :disabled="deleting" @click="closeDelete">取消</button>
+          <button class="btn danger" :disabled="deleting" @click="confirmDelete">
+            {{ deleting ? '删除中…' : '删除' }}
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <transition name="toast">
+      <div v-if="toast.visible" class="toast" :class="toast.type">
+        <AppIcon :name="toast.type === 'error' ? 'alert' : 'check'" :size="17" />
+        <span>{{ toast.message }}</span>
+      </div>
+    </transition>
+  </div>
+</template>
