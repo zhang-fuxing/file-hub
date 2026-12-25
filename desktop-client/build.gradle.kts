@@ -64,6 +64,7 @@ compose.desktop {
             modules("java.desktop", "java.logging", "java.naming", "jdk.unsupported", "jdk.crypto.ec")
 
             windows {
+                iconFile.set(project.file("icons/file-hub.ico"))
                 menuGroup = "FileHub"
                 shortcut = true
                 perUserInstall = true
@@ -71,6 +72,7 @@ compose.desktop {
                 upgradeUuid = "0f0f1f4e-6f0b-4d0e-9a5e-2f3f7c1a9b21"
             }
             linux {
+                iconFile.set(project.file("icons/file-hub.png"))
                 shortcut = true
                 menuGroup = "Utility"
                 appCategory = "Utility"

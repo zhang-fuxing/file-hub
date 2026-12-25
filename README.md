@@ -719,6 +719,16 @@ $env:FILE_HUB_VLC_HOME = "D:\env\vlc\vlc-3.0.21\vlc-3.0.21"  # 可选：指定 l
 - 配置保存在用户配置目录（Windows `%APPDATA%\file-hub-client\`，Linux `~/.config/file-hub-client/`，可用环境变量 `FILE_HUB_CLIENT_HOME` 或 `-Dfilehub.config.dir` 覆盖）；
 - 详细功能、快捷键、VLC 查找顺序与测试说明见 [desktop-client/README.md](desktop-client/README.md)。
 
+## 程序图标与品牌资源
+
+FileHub 已为 Web、桌面端与安卓端统一使用同一套定制图标（深蓝到靛蓝渐变底板 + 白色文件夹/枢纽节点标志）：
+
+- `branding/file-hub-icon-source.png`：1536×1536 原始母版；`branding/file-hub-icon.png`：1024×1024 标准母版。
+- 一键重新生成三端图标（需要 Pillow：`python -m pip install pillow`）：在项目根目录执行 `python branding/generate_icons.py`。脚本会生成：
+  - Web：`frontend/public/favicon.ico`、`favicon-32x32.png`、`apple-touch-icon.png`、`icons/icon-192.png`、`icons/icon-512.png`、`site.webmanifest`，以及页面顶栏/登录页使用的 `frontend/src/assets/file-hub-icon.png`；修改后需在 `frontend/` 执行 `npm run build` 重新生成 `src/main/resources/static/admin`。
+  - 桌面端：`desktop-client/icons/file-hub.ico`（Windows MSI/EXE 与快捷方式图标）、`desktop-client/icons/file-hub.png`（Linux 打包图标）、`desktop-client/src/main/resources/icons/file-hub.png`（窗口/任务栏运行时图标）。
+  - 安卓端：`mipmap-mdpi`~`mipmap-xxxhdpi` 传统圆角/圆形启动图标，`mipmap-anydpi-v26/ic_launcher.xml` 与 `ic_launcher_round.xml` 自适应图标，以及 `mipmap-xxxhdpi/ic_launcher_foreground.png` / `ic_launcher_background.png`（前景标志位于 66dp 安全区内）。
+
 ## Android 客户端
 
 项目新增独立安卓客户端目录 `android-client/`，采用 Kotlin + Jetpack Compose + Material 3，最低支持 Android 10（API 29），targetSdk / compileSdk 35。
@@ -743,6 +753,6 @@ $env:FILE_HUB_VLC_HOME = "D:\env\vlc\vlc-3.0.21\vlc-3.0.21"  # 可选：指定 l
 
 Android 客户端所需 JDK 17 / Android SDK 35 / Gradle Wrapper 环境要求、命令行构建与测试命令、APK 输出路径及真机安装步骤见上文 [构建与运行](#构建与运行) 中的“Android 客户端”小节。
 
-- 发布 APK 输出：`android-client/app/build/outputs/apk/release/file-hub-client-v1.18.0-release.apk`（版本号由 `app/build.gradle.kts` 的 `appVersionName` / `appVersionCode` 控制，文件名自动带版本；使用固定的 release 签名密钥，`keystore.properties` 与 `keystore/file-hub-release.jks` 已纳入 Git，构建前无需额外配置）。
+- 发布 APK 输出：`android-client/app/build/outputs/apk/release/file-hub-client-v1.19.0-release.apk`（版本号由 `app/build.gradle.kts` 的 `appVersionName` / `appVersionCode` 控制，文件名自动带版本；使用固定的 release 签名密钥，`keystore.properties` 与 `keystore/file-hub-release.jks` 已纳入 Git，构建前无需额外配置）。
 - 运行单元测试与静态检查：`cd android-client` 后执行 `.\gradlew.bat :app:testDebugUnitTest :app:lintDebug`（Linux/macOS 使用 `./gradlew`）。
 - 当前验证环境无 Android 模拟器/真机，已完成 Gradle 构建、单元测试、Android Lint 以及后端接口契约联调；安装到真机后可直接在首次启动页填写服务地址使用。正式环境建议在服务端前加 HTTPS 反向代理，客户端默认允许 HTTP 仅用于内网联调。

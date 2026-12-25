@@ -34,6 +34,7 @@ import cn.com.zhangfuxing.filehub.desktop.ui.screens.ServerConfigScreen
 import cn.com.zhangfuxing.filehub.desktop.ui.screens.VideoPlayerScreen
 import cn.com.zhangfuxing.filehub.desktop.ui.theme.AppBackground
 import cn.com.zhangfuxing.filehub.desktop.ui.theme.FileHubDesktopTheme
+import javax.imageio.ImageIO
 
 fun main() = application {
     val appState = remember { AppState() }
@@ -71,6 +72,13 @@ fun main() = application {
         state = windowState,
         title = windowTitle
     ) {
+        LaunchedEffect(Unit) {
+            runCatching {
+                Thread.currentThread().contextClassLoader?.getResourceAsStream("icons/file-hub.png")?.use { stream ->
+                    ImageIO.read(stream)?.let { image -> window.iconImage = image }
+                }
+            }
+        }
         LaunchedEffect(Unit) {
             appState.messages.collect { message ->
                 snackbarHostState.currentSnackbarData?.dismiss()

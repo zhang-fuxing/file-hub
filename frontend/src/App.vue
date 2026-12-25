@@ -3,6 +3,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } 
 import { adminApi, authApi, setUnauthorizedHandler } from './api.js'
 import AppIcon from './components/AppIcon.vue'
 import FileThumbnail from './components/FileThumbnail.vue'
+import appIconUrl from './assets/file-hub-icon.png'
 import {
   uploadState,
   initializeUploads,
@@ -1631,7 +1632,7 @@ onBeforeUnmount(() => {
   <div v-if="authState.loading" class="auth-screen">
     <div class="auth-card auth-loading-card">
       <div class="auth-brand-mark">
-        <AppIcon name="server" :size="26" />
+        <img class="brand-logo" :src="appIconUrl" alt="" />
       </div>
       <h1>FileHub</h1>
       <p class="auth-subtitle">正在检查登录状态…</p>
@@ -1642,7 +1643,7 @@ onBeforeUnmount(() => {
   <div v-else-if="authState.enabled && !authState.authenticated" class="auth-screen">
     <form class="auth-card" @submit.prevent="submitLogin">
       <div class="auth-brand-mark">
-        <AppIcon name="server" :size="26" />
+        <img class="brand-logo" :src="appIconUrl" alt="" />
       </div>
       <h1>登录 FileHub</h1>
       <p class="auth-subtitle">此服务已开启访问认证，请登录后继续</p>
@@ -1678,7 +1679,7 @@ onBeforeUnmount(() => {
     <header class="topbar">
       <div class="brand">
         <div class="brand-mark">
-          <AppIcon name="server" :size="20" />
+          <img class="brand-logo" :src="appIconUrl" alt="" />
         </div>
         <div class="brand-text">
           <strong>文件管理</strong>

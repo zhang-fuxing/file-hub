@@ -2,7 +2,7 @@
 
 > 面向后续接手本仓库的 AI / 开发者。**请先读完本文，再按“按任务找文件”只读相关文件，不要先全仓库扫描。**
 >
-> 本文以 2026-12-25 的代码状态为准：后端 `0.0.1`（Spring Boot `4.2.1` / Java 21），Android 客户端 `1.18.0`（versionCode `22`）。
+> 本文以 2026-12-25 的代码状态为准：后端 `0.0.1`（Spring Boot `4.2.1` / Java 21），Android 客户端 `1.19.0`（versionCode `23`）。
 
 ---
 
@@ -307,6 +307,7 @@ Android 客户端（用户对交互有明确要求）：
 - 允许明文 HTTP（内网自用），`usesCleartextTraffic="true"`，不要随意移除；后端地址支持带路径前缀。
 - 包名/数据隔离：当前包名 `cn.com.zhangfuxing.filehub.client`，SharedPreferences 文件名仍为 `file_hub_client_*`。从旧包 `cn.com.kingshine.filehub.client` 切换过来是全新应用，旧设置/任务不会继承。
 - **启动连接检测固定 5 秒超时**：`ApiClient.probeApi(...)` 使用独立 OkHttp 客户端（connect/read/write/callTimeout 均为 5 秒），`checkAuth()` 启动探测和 `testServer()` 测试连接必须走 `probeApi`，不要改回 `api()`（普通业务请求 15s connect / 60s read 是为大文件与慢网络准备）。`checkAuth()` 遇到 `IOException`（掉线/超时）时直接置 `BrowserState(error=连接错误, initialized=true, loading=false)`，不能再调用 `refreshRootsAndBrowse()` 触发第二轮等待；HTTP 异常（如旧服务的 404）仍按无认证回退浏览。浏览页错误条「重试」调用 `retryConnection()`，未认证/离线回退状态重新走 5 秒 `checkAuth()` 探测。
+- **统一程序图标**：三端共用 `branding/file-hub-icon.png`（1024 标准母版，`file-hub-icon-source.png` 为 1536 原图），由 `branding/generate_icons.py`（依赖 Pillow）统一生成，不要只改单端 PNG。安卓用 `@mipmap/ic_launcher` + `@mipmap/ic_launcher_round`，`mipmap-anydpi-v26/*.xml` 自适应图标引用 `mipmap-xxxhdpi/ic_launcher_foreground.png`（白色标志缩至 108dp 画布 45% 以落在 66dp 安全区）与 `ic_launcher_background.png`；桌面 Windows 用 `desktop-client/icons/file-hub.ico`（`build.gradle.kts` 的 `windows.iconFile`），Linux 用 `icons/file-hub.png`（512×512，`linux.iconFile`），运行时 `Main.kt` 通过 AWT `window.iconImage` 加载 classpath `icons/file-hub.png`（不要用已弃用的 Compose `painterResource`）；Web 用 `frontend/public/` 下 favicon/apple-touch/PWA 图标与 `src/assets/file-hub-icon.png`（顶栏与登录页品牌位），改完必须 `npm run build` 刷新 `src/main/resources/static/admin`。
 
 ### 6.9 日志与 Windows 服务
 
