@@ -139,7 +139,7 @@ mvn clean package # 把新的管理页面打进 jar
 - 在 `android-client/local.properties` 中写入 `sdk.dir=...`（Windows 示例：`sdk.dir=D\:\\env\\android-sdk`）；
 - 用 Android Studio 打开 `android-client/` 目录并同步 SDK。
 
-`android-client/local.properties`、`.gradle/`、`build/`、`app/build/`、`.kotlin/` 均为本机文件，不纳入 Git；`android-client/keystore.properties` 与 `android-client/keystore/` 为 release 签名密钥与口令，同样不纳入 Git，请自行备份（丢失后无法覆盖安装升级）。
+`android-client/local.properties`、`.gradle/`、`build/`、`app/build/`、`.kotlin/` 均为本机文件，不纳入 Git；`android-client/keystore.properties` 与 `android-client/keystore/file-hub-release.jks` 为 release 签名密钥与口令，已纳入 Git 管理以便各机器构建可直接复现同一签名（请勿公开仓库或泄露口令；丢失后无法覆盖安装升级）。
 
 **Windows PowerShell 构建：**
 
@@ -163,7 +163,7 @@ export ANDROID_HOME=/path/to/android-sdk
 - 版本号在 `android-client/app/build.gradle.kts` 的 `appVersionName` / `appVersionCode` 中修改，APK 文件名自动带版本号；
 - 真机安装：开启 USB 调试后执行 `adb install -r android-client\app\build\outputs\apk\release\file-hub-client-v1.12.0-release.apk`；
 - 如需通过共享目录分发 APK：把 APK 复制到 `data/files/`（例如 `Copy-Item ... D:\workspace\kingshine\file-hub\data\files\`），`data/` 不纳入 Git；
-- release 签名：`android-client/app/build.gradle.kts` 会在构建 release 时读取 `android-client/keystore.properties`（`storeFile`/`storePassword`/`keyAlias`/`keyPassword`），使用固定的 4096 位 RSA 密钥（`keystore/file-hub-release.jks`，别名 `file-hub`，有效期 30 年）签名并启用 v1/v2/v3 签名；缺少密钥文件时 release 构建会直接报错；以后发布新版本只需递增 `appVersionCode` 并执行 `:app:assembleRelease`；从早期 debug 签名版本切换过来时需先卸载旧应用（签名不同无法覆盖安装），之后同一密钥签名的版本可直接覆盖升级；
+- release 签名：`android-client/app/build.gradle.kts` 会在构建 release 时读取 `android-client/keystore.properties`（`storeFile`/`storePassword`/`keyAlias`/`keyPassword`），使用固定的 4096 位 RSA 密钥（`keystore/file-hub-release.jks`，别名 `file-hub`，有效期 30 年，已纳入 Git）签名并启用 v1/v2/v3 签名；缺少密钥文件时 release 构建会直接报错；以后发布新版本只需递增 `appVersionCode` 并执行 `:app:assembleRelease`；从早期 debug 签名版本切换过来时需先卸载旧应用（签名不同无法覆盖安装），之后同一密钥签名的版本可直接覆盖升级；
 - 客户端图片/视频播放依赖后端 `/api/admin/files/content`（inline + Range）、`/api/admin/files/thumbnail`，以及视频封面调整使用的 `/api/admin/files/thumbnail/meta` 与 `/api/admin/files/thumbnail/refresh` 接口，当前仓库后端代码已包含。
 
 ### 服务端安装包与 Windows 服务（可选）
@@ -703,6 +703,6 @@ $env:FILE_HUB_VLC_HOME = "D:\env\vlc\vlc-3.0.21\vlc-3.0.21"  # 可选：指定 l
 
 Android 客户端所需 JDK 17 / Android SDK 35 / Gradle Wrapper 环境要求、命令行构建与测试命令、APK 输出路径及真机安装步骤见上文 [构建与运行](#构建与运行) 中的“Android 客户端”小节。
 
-- 发布 APK 输出：`android-client/app/build/outputs/apk/release/file-hub-client-v1.12.0-release.apk`（版本号由 `app/build.gradle.kts` 的 `appVersionName` / `appVersionCode` 控制，文件名自动带版本；使用固定的 release 签名密钥，`keystore.properties` 与 `keystore/` 不纳入 Git，需备份保存）。
+- 发布 APK 输出：`android-client/app/build/outputs/apk/release/file-hub-client-v1.12.0-release.apk`（版本号由 `app/build.gradle.kts` 的 `appVersionName` / `appVersionCode` 控制，文件名自动带版本；使用固定的 release 签名密钥，`keystore.properties` 与 `keystore/file-hub-release.jks` 已纳入 Git，构建前无需额外配置）。
 - 运行单元测试与静态检查：`cd android-client` 后执行 `.\gradlew.bat :app:testDebugUnitTest :app:lintDebug`（Linux/macOS 使用 `./gradlew`）。
 - 当前验证环境无 Android 模拟器/真机，已完成 Gradle 构建、单元测试、Android Lint 以及后端接口契约联调；安装到真机后可直接在首次启动页填写服务地址使用。正式环境建议在服务端前加 HTTPS 反向代理，客户端默认允许 HTTP 仅用于内网联调。

@@ -9,5 +9,3 @@ captures/
 .externalNativeBuild/
 .cxx/
 gradle-verify.log
-keystore.properties
-keystore/
