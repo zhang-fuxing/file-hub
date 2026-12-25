@@ -51,6 +51,8 @@ class AdminMediaApiTest {
     private static final Path THUMBNAILS = WORK.resolve("thumbnails");
     private static final Path COVERS = THUMBNAILS.resolve("covers");
     private static final Path METADATA_DB = THUMBNAILS.resolve("metadata.db");
+    private static final Path IMAGES = THUMBNAILS.resolve("images");
+    private static final Path IMAGE_METADATA_DB = THUMBNAILS.resolve("image-metadata.db");
     private static final byte[] VIDEO_BYTES = new byte[256];
 
     @LocalServerPort
@@ -203,7 +205,7 @@ class AdminMediaApiTest {
     }
 
     @Test
-    void thumbnailEndpointScalesImageAndCaches() throws Exception {
+    void thumbnailEndpointScalesImageAndPersistsThumbnail() throws Exception {
         HttpResponse<byte[]> first = getBytes("/api/admin/files/thumbnail?root=media&path=photo.png&size=64", null);
         assertThat(first.statusCode()).isEqualTo(200);
         assertThat(first.headers().firstValue("Content-Type")).hasValue("image/jpeg");
@@ -215,9 +217,126 @@ class AdminMediaApiTest {
         assertThat(thumbnail.getWidth()).isEqualTo(64);
         assertThat(thumbnail.getHeight()).isEqualTo(32);
 
+        Path thumbnailFile = IMAGES.resolve(coverFileName("media", "photo.png"));
+        assertThat(thumbnailFile).exists();
+        BufferedImage persisted = ImageIO.read(thumbnailFile.toFile());
+        assertThat(persisted).isNotNull();
+        assertThat(persisted.getWidth()).isEqualTo(320);
+        assertThat(persisted.getHeight()).isEqualTo(160);
+        long persistedModified = Files.getLastModifiedTime(thumbnailFile).toMillis();
+        try (Connection connection = openImageMetadataDb();
+             PreparedStatement statement = connection.prepareStatement("""
+                     SELECT status, width, height, thumbnail_file, source_size
+                     FROM image_thumbnail WHERE root = ? AND rel_path = ?
+                     """)) {
+            statement.setString(1, "media");
+            statement.setString(2, "photo.png");
+            try (ResultSet rs = statement.executeQuery()) {
+                assertThat(rs.next()).isTrue();
+                assertThat(rs.getString("status")).isEqualTo("READY");
+                assertThat(rs.getInt("width")).isEqualTo(320);
+                assertThat(rs.getInt("height")).isEqualTo(160);
+                assertThat(rs.getString("thumbnail_file")).isEqualTo(thumbnailFile.getFileName().toString());
+                assertThat(rs.getLong("source_size")).isEqualTo(Files.size(ROOT.resolve("photo.png")));
+            }
+        }
+
         HttpResponse<byte[]> second = getBytes("/api/admin/files/thumbnail?root=media&path=photo.png&size=64", null);
         assertThat(second.statusCode()).isEqualTo(200);
         assertThat(second.body()).isEqualTo(first.body());
+        // 原图未变化时直接复用已落盘缩略图，不会重新生成覆盖文件
+        assertThat(Files.getLastModifiedTime(thumbnailFile).toMillis()).isEqualTo(persistedModified);
+    }
+
+    @Test
+    void imageThumbnailRegeneratesWhenSourceChanges() throws Exception {
+        Path source = ROOT.resolve("mutable.png");
+        BufferedImage firstImage = new BufferedImage(400, 200, BufferedImage.TYPE_INT_RGB);
+        Graphics2D firstGraphics = firstImage.createGraphics();
+        try {
+            firstGraphics.setColor(Color.BLUE);
+            firstGraphics.fillRect(0, 0, 400, 200);
+        } finally {
+            firstGraphics.dispose();
+        }
+        ImageIO.write(firstImage, "png", source.toFile());
+        long firstSize = Files.size(source);
+        HttpResponse<byte[]> first = getBytes("/api/admin/files/thumbnail?root=media&path=mutable.png&size=64", null);
+        assertThat(first.statusCode()).isEqualTo(200);
+        Path thumbnailFile = IMAGES.resolve(coverFileName("media", "mutable.png"));
+        assertThat(thumbnailFile).exists();
+        long firstGeneratedAt = imageMetadataLong("generated_at", "media", "mutable.png");
+
+        BufferedImage secondImage = new BufferedImage(200, 200, BufferedImage.TYPE_INT_RGB);
+        Graphics2D secondGraphics = secondImage.createGraphics();
+        try {
+            secondGraphics.setColor(Color.GREEN);
+            secondGraphics.fillRect(0, 0, 200, 200);
+        } finally {
+            secondGraphics.dispose();
+        }
+        ImageIO.write(secondImage, "png", source.toFile());
+        Files.setLastModifiedTime(source,
+                java.nio.file.attribute.FileTime.fromMillis(Files.getLastModifiedTime(source).toMillis() + 2000L));
+        assertThat(Files.size(source)).isNotEqualTo(firstSize);
+
+        HttpResponse<byte[]> second = getBytes("/api/admin/files/thumbnail?root=media&path=mutable.png&size=64", null);
+        assertThat(second.statusCode()).isEqualTo(200);
+        BufferedImage resized = ImageIO.read(new ByteArrayInputStream(second.body()));
+        assertThat(resized).isNotNull();
+        assertThat(resized.getWidth()).isEqualTo(64);
+        assertThat(resized.getHeight()).isEqualTo(64);
+        Color center = new Color(resized.getRGB(32, 32));
+        assertThat(center.getGreen()).isGreaterThan(150);
+        assertThat(center.getBlue()).isLessThan(100);
+        assertThat(imageMetadataLong("generated_at", "media", "mutable.png")).isGreaterThan(firstGeneratedAt);
+        assertThat(imageMetadataLong("source_size", "media", "mutable.png")).isEqualTo(Files.size(source));
+        BufferedImage persisted = ImageIO.read(thumbnailFile.toFile());
+        assertThat(persisted).isNotNull();
+        assertThat(persisted.getWidth()).isEqualTo(200);
+        assertThat(persisted.getHeight()).isEqualTo(200);
+    }
+
+    @Test
+    void deletingImageRemovesPersistedThumbnailAndMetadata() throws Exception {
+        Path source = ROOT.resolve("deletable-image.png");
+        BufferedImage image = new BufferedImage(400, 200, BufferedImage.TYPE_INT_RGB);
+        Graphics2D graphics = image.createGraphics();
+        try {
+            graphics.setColor(Color.CYAN);
+            graphics.fillRect(0, 0, 400, 200);
+        } finally {
+            graphics.dispose();
+        }
+        ImageIO.write(image, "png", source.toFile());
+        HttpResponse<byte[]> thumbnail = getBytes(
+                "/api/admin/files/thumbnail?root=media&path=deletable-image.png&size=64", null);
+        assertThat(thumbnail.statusCode()).isEqualTo(200);
+        Path thumbnailFile = IMAGES.resolve(coverFileName("media", "deletable-image.png"));
+        assertThat(thumbnailFile).exists();
+        assertThat(imageMetadataCount("media", "deletable-image.png")).isEqualTo(1);
+
+        HttpResponse<byte[]> deleted = HTTP.send(HttpRequest.newBuilder(
+                        uri("/api/admin/files?root=media&path=deletable-image.png"))
+                .DELETE().build(), HttpResponse.BodyHandlers.ofByteArray());
+        assertThat(deleted.statusCode()).isEqualTo(204);
+        assertThat(source).doesNotExist();
+        assertThat(thumbnailFile).doesNotExist();
+        assertThat(imageMetadataCount("media", "deletable-image.png")).isZero();
+    }
+
+    @Test
+    void unreadableImageRecordsFailedMetadataAndFallsBackToOriginal() throws Exception {
+        Path broken = ROOT.resolve("broken-image.png");
+        byte[] raw = new byte[]{9, 8, 7, 6, 5, 4};
+        Files.write(broken, raw);
+        HttpResponse<byte[]> response = getBytes(
+                "/api/admin/files/thumbnail?root=media&path=broken-image.png&size=64", null);
+        assertThat(response.statusCode()).isEqualTo(200);
+        assertThat(response.body()).containsExactly(raw);
+        assertThat(response.headers().firstValue("Content-Type").orElse("")).isEqualTo("image/png");
+        assertThat(imageMetadataString("status", "media", "broken-image.png")).isEqualTo("FAILED");
+        assertThat(IMAGES.resolve(coverFileName("media", "broken-image.png"))).doesNotExist();
     }
 
     @Test
@@ -410,6 +529,54 @@ class AdminMediaApiTest {
 
     private static Connection openMetadataDb() throws Exception {
         return DriverManager.getConnection("jdbc:sqlite:" + METADATA_DB.toString().replace('\\', '/'));
+    }
+
+    private static Connection openImageMetadataDb() throws Exception {
+        return DriverManager.getConnection("jdbc:sqlite:" + IMAGE_METADATA_DB.toString().replace('\\', '/'));
+    }
+
+    private static int imageMetadataCount(String root, String relPath) throws Exception {
+        try (Connection connection = openImageMetadataDb();
+             PreparedStatement statement = connection.prepareStatement(
+                     "SELECT COUNT(*) FROM image_thumbnail WHERE root = ? AND rel_path = ?")) {
+            statement.setString(1, root);
+            statement.setString(2, relPath);
+            try (ResultSet rs = statement.executeQuery()) {
+                rs.next();
+                return rs.getInt(1);
+            }
+        }
+    }
+
+    private static long imageMetadataLong(String column, String root, String relPath) throws Exception {
+        if (!Set.of("source_size", "generated_at").contains(column)) {
+            throw new IllegalArgumentException("unsupported column: " + column);
+        }
+        try (Connection connection = openImageMetadataDb();
+             PreparedStatement statement = connection.prepareStatement(
+                     "SELECT " + column + " FROM image_thumbnail WHERE root = ? AND rel_path = ?")) {
+            statement.setString(1, root);
+            statement.setString(2, relPath);
+            try (ResultSet rs = statement.executeQuery()) {
+                assertThat(rs.next()).isTrue();
+                return rs.getLong(1);
+            }
+        }
+    }
+
+    private static String imageMetadataString(String column, String root, String relPath) throws Exception {
+        if (!Set.of("status").contains(column)) {
+            throw new IllegalArgumentException("unsupported column: " + column);
+        }
+        try (Connection connection = openImageMetadataDb();
+             PreparedStatement statement = connection.prepareStatement(
+                     "SELECT " + column + " FROM image_thumbnail WHERE root = ? AND rel_path = ?")) {
+            statement.setString(1, root);
+            statement.setString(2, relPath);
+            try (ResultSet rs = statement.executeQuery()) {
+                return rs.next() ? rs.getString(1) : null;
+            }
+        }
     }
 
     private static int metadataCount(String root, String relPath) throws Exception {

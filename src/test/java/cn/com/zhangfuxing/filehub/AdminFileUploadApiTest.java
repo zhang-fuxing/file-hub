@@ -60,6 +60,8 @@ class AdminFileUploadApiTest {
     private static final Path THUMBNAILS = WORK.resolve("thumbnails");
     private static final Path COVERS = THUMBNAILS.resolve("covers");
     private static final Path METADATA_DB = THUMBNAILS.resolve("metadata.db");
+    private static final Path IMAGES = THUMBNAILS.resolve("images");
+    private static final Path IMAGE_METADATA_DB = THUMBNAILS.resolve("image-metadata.db");
 
     @LocalServerPort
     int port;
@@ -270,6 +272,61 @@ class AdminFileUploadApiTest {
                 assertThat(rs.getString("thumbnail_file")).isEqualTo(coverFile.getFileName().toString());
                 assertThat(rs.getInt("width")).isEqualTo(160);
                 assertThat(rs.getInt("height")).isEqualTo(90);
+            }
+        }
+    }
+
+    @Test
+    void uploadingImageAutomaticallyGeneratesPersistedThumbnail() throws Exception {
+        BufferedImage image = new BufferedImage(400, 200, BufferedImage.TYPE_INT_RGB);
+        Graphics2D graphics = image.createGraphics();
+        try {
+            graphics.setColor(Color.ORANGE);
+            graphics.fillRect(0, 0, 400, 200);
+        } finally {
+            graphics.dispose();
+        }
+        Path sourceImage = WORK.resolve("upload-source.png");
+        ImageIO.write(image, "png", sourceImage.toFile());
+        byte[] imageBytes = Files.readAllBytes(sourceImage);
+        String targetDir = "image-uploads/" + System.nanoTime();
+        String initBody = "{\"root\":\"rootA\",\"targetPath\":\"" + targetDir
+                + "\",\"fileName\":\"uploaded.png\",\"size\":" + imageBytes.length + "}";
+        HttpResponse<String> init = postJson(API_BASE + "/uploads", initBody);
+        assertThat(init.statusCode()).isEqualTo(201);
+        String uploadId = extract(uploadIdPattern(), init.body());
+        assertThat(putPart(uploadId, 0, imageBytes).statusCode()).isEqualTo(200);
+        HttpResponse<String> complete = postJson(API_BASE + "/uploads/" + uploadId + "/complete", "{}");
+        assertThat(complete.statusCode()).isEqualTo(200);
+        String relativePath = targetDir + "/uploaded.png";
+        assertThat(text(complete.body(), "path")).isEqualTo(relativePath);
+
+        Path thumbnailFile = IMAGES.resolve(coverFileName("rootA", relativePath));
+        long deadline = System.currentTimeMillis() + 10_000;
+        while (System.currentTimeMillis() < deadline && !Files.isRegularFile(thumbnailFile)) {
+            Thread.sleep(100);
+        }
+        assertThat(thumbnailFile).exists();
+        BufferedImage thumbnail = ImageIO.read(new ByteArrayInputStream(Files.readAllBytes(thumbnailFile)));
+        assertThat(thumbnail).isNotNull();
+        assertThat(thumbnail.getWidth()).isEqualTo(320);
+        assertThat(thumbnail.getHeight()).isEqualTo(160);
+
+        try (Connection connection = DriverManager.getConnection(
+                "jdbc:sqlite:" + IMAGE_METADATA_DB.toString().replace('\\', '/'));
+             PreparedStatement statement = connection.prepareStatement("""
+                     SELECT status, thumbnail_file, width, height, source_size
+                     FROM image_thumbnail WHERE root = ? AND rel_path = ?
+                     """)) {
+            statement.setString(1, "rootA");
+            statement.setString(2, relativePath);
+            try (ResultSet rs = statement.executeQuery()) {
+                assertThat(rs.next()).isTrue();
+                assertThat(rs.getString("status")).isEqualTo("READY");
+                assertThat(rs.getString("thumbnail_file")).isEqualTo(thumbnailFile.getFileName().toString());
+                assertThat(rs.getInt("width")).isEqualTo(320);
+                assertThat(rs.getInt("height")).isEqualTo(160);
+                assertThat(rs.getLong("source_size")).isEqualTo(imageBytes.length);
             }
         }
     }

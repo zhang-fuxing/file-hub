@@ -103,15 +103,16 @@ file-hub:
     enabled: true
     cron: "0 */10 * * * *"
 
-  # 视频封面持久化：封面 JPEG 与 SQLite 元数据（metadata.db）保存在 directory 下，
-  # 与原视频大小/修改时间比对，未变化时不再重复抽帧
+  # 缩略图/视频封面持久化：JPEG 文件与 SQLite 元数据保存在 directory 下：
+  # 图片缩略图 -> images/ + image-metadata.db；视频封面 -> covers/ + metadata.db；
+  # 与原文件大小/修改时间比对，未变化时不再重复生成
   thumbnail:
     enabled: ${FILE_HUB_THUMBNAIL_ENABLED:true}
-    # 启动时是否启动后台线程扫描所有共享目录，预生成封面并清理无效元数据
+    # 启动时是否启动后台线程扫描所有共享目录，预生成图片缩略图与视频封面并清理无效元数据
     scan-on-startup: ${FILE_HUB_THUMBNAIL_SCAN_ON_STARTUP:true}
-    # 封面目录；相对路径相对于进程工作目录，默认当前目录下 data/thumbnails
+    # 缩略图根目录；相对路径相对于进程工作目录，默认当前目录下 metadata/thumbnails
     directory: ${FILE_HUB_THUMBNAIL_DIR:./metadata/thumbnails}
-    # 持久化封面的最大边长，请求更小尺寸时由已保存封面缩放，不重新抽帧
+    # 持久化封面/缩略图的最大边长，请求更小尺寸时由已保存文件缩放，不重新生成
     size: 320
     # 文件夹缩略图（可选）：默认关闭；启用后管理页/安卓客户端会请求文件夹缩略图，
     # 使用文件夹内按名称自然排序找到的第一张图片（jpg/jpeg/png/gif/bmp）作为封面，找不到时客户端回退文件夹图标

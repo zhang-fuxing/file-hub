@@ -41,13 +41,16 @@ public class FileBrowserService {
 
     private final RootPathRegistry rootPathRegistry;
     private final VideoThumbnailService videoThumbnailService;
+    private final ImageThumbnailService imageThumbnailService;
     private final FolderThumbnailService folderThumbnailService;
 
     public FileBrowserService(RootPathRegistry rootPathRegistry,
                               VideoThumbnailService videoThumbnailService,
+                              ImageThumbnailService imageThumbnailService,
                               FolderThumbnailService folderThumbnailService) {
         this.rootPathRegistry = rootPathRegistry;
         this.videoThumbnailService = videoThumbnailService;
+        this.imageThumbnailService = imageThumbnailService;
         this.folderThumbnailService = folderThumbnailService;
     }
 
@@ -331,8 +334,9 @@ public class FileBrowserService {
             throw new IllegalStateException("删除失败: " + e.getMessage(), e);
         }
         if (relativePath != null) {
-            // 视频被删除后立即清理对应的封面元数据与封面文件，避免留下无效记录
+            // 文件被删除后立即清理对应的封面/缩略图元数据与文件，避免留下无效记录
             videoThumbnailService.deleteMetadata(rootName, relativePath);
+            imageThumbnailService.deleteMetadata(rootName, relativePath);
         }
     }
 

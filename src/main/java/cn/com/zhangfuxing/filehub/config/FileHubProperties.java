@@ -500,7 +500,7 @@ public class FileHubProperties {
 
         private boolean scanOnStartup = true;
 
-        private String directory = "./data/thumbnails";
+        private String directory = "./metadata/thumbnails";
 
         private int size = 320;
 

@@ -73,6 +73,7 @@ import cn.com.zhangfuxing.filehub.client.ui.AppViewModel
 import cn.com.zhangfuxing.filehub.client.util.InfinitePages
 import cn.com.zhangfuxing.filehub.client.util.formatSize
 import coil.request.ImageRequest
+import coil.size.Size
 import coil.compose.SubcomposeAsyncImage
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.coroutineScope
@@ -279,6 +280,8 @@ private fun ZoomableImage(
     val imageRequest = remember(url) {
         ImageRequest.Builder(context)
             .data(url)
+            // 图片查看器始终按原图尺寸解码，避免被列表/控件尺寸限制而使用缩略图级别的分辨率
+            .size(Size.ORIGINAL)
             .crossfade(true)
             .build()
     }

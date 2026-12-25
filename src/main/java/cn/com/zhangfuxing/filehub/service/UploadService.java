@@ -60,14 +60,17 @@ public class UploadService {
     private final RootPathRegistry rootPathRegistry;
     private final Clock clock;
     private final VideoThumbnailService videoThumbnailService;
+    private final ImageThumbnailService imageThumbnailService;
     private final ConcurrentHashMap<String, ReentrantLock> locks = new ConcurrentHashMap<>();
 
     public UploadService(FileHubProperties properties, RootPathRegistry rootPathRegistry, Clock clock,
-                         VideoThumbnailService videoThumbnailService) {
+                         VideoThumbnailService videoThumbnailService,
+                         ImageThumbnailService imageThumbnailService) {
         this.properties = properties;
         this.rootPathRegistry = rootPathRegistry;
         this.clock = clock;
         this.videoThumbnailService = videoThumbnailService;
+        this.imageThumbnailService = imageThumbnailService;
     }
 
     public UploadSessionInfo init(String root, String targetPath, String fileName, Long size, Boolean overwrite) {
@@ -256,8 +259,9 @@ public class UploadService {
             locks.remove(uploadId, lock);
             Instant lastModified = Files.getLastModifiedTime(target).toInstant();
             String relativePath = rootPathRegistry.relativePath(rootPath, target);
-            // 视频完成上传后由后台队列自动抽帧并持久化封面，不阻塞 complete 响应
+            // 视频/图片完成上传后由后台队列自动生成并持久化封面或缩略图，不阻塞 complete 响应
             videoThumbnailService.generateForUpload(state.root, relativePath, target);
+            imageThumbnailService.generateForUpload(state.root, relativePath, target);
             return new UploadedFileInfo(state.root, relativePath,
                     state.fileName, state.totalSize, lastModified);
         } catch (IOException e) {

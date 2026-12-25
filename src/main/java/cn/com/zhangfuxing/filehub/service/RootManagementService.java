@@ -32,17 +32,20 @@ public class RootManagementService {
     private final DownloadLinkStore downloadLinkStore;
     private final UploadService uploadService;
     private final VideoThumbnailService videoThumbnailService;
+    private final ImageThumbnailService imageThumbnailService;
     private final AuthService authService;
 
     public RootManagementService(RootPathRegistry rootPathRegistry,
                                  DownloadLinkStore downloadLinkStore,
                                  UploadService uploadService,
                                  VideoThumbnailService videoThumbnailService,
+                                 ImageThumbnailService imageThumbnailService,
                                  AuthService authService) {
         this.rootPathRegistry = rootPathRegistry;
         this.downloadLinkStore = downloadLinkStore;
         this.uploadService = uploadService;
         this.videoThumbnailService = videoThumbnailService;
+        this.imageThumbnailService = imageThumbnailService;
         this.authService = authService;
     }
 
@@ -95,7 +98,8 @@ public class RootManagementService {
 
             saveConfig(plan);
             rootPathRegistry.applyDynamicRoots(plan);
-            int removedThumbnails = videoThumbnailService.deleteByRoot(rootName);
+            int removedThumbnails = videoThumbnailService.deleteByRoot(rootName)
+                    + imageThumbnailService.deleteByRoot(rootName);
 
             RootPathRegistry.RootInfo info = rootPathRegistry.findRootInfo(rootName).orElse(null);
             log.info("动态共享目录修改成功: root={}, oldPath={}, newPath={}, invalidatedLinks={}, removedUploadSessions={}, removedThumbnails={}",
@@ -133,7 +137,8 @@ public class RootManagementService {
             saveConfig(plan);
             rootPathRegistry.applyDynamicRoots(plan);
             authService.removeRootPermissions(rootName);
-            int removedThumbnails = videoThumbnailService.deleteByRoot(rootName);
+            int removedThumbnails = videoThumbnailService.deleteByRoot(rootName)
+                    + imageThumbnailService.deleteByRoot(rootName);
 
             log.info("动态共享目录删除成功: root={}, path={}, invalidatedLinks={}, removedUploadSessions={}, removedThumbnails={}",
                     rootName, oldActivePath == null ? oldConfiguredPath : oldActivePath,

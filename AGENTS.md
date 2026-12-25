@@ -2,7 +2,7 @@
 
 > 面向后续接手本仓库的 AI / 开发者。**请先读完本文，再按“按任务找文件”只读相关文件，不要先全仓库扫描。**
 >
-> 本文以 2026-12-25 的代码状态为准：后端 `0.0.1`（Spring Boot `4.2.1` / Java 21），Android 客户端 `1.20.0`（versionCode `24`）。
+> 本文以 2026-12-25 的代码状态为准：后端 `0.0.1`（Spring Boot `4.2.1` / Java 21），Android 客户端 `1.21.0`（versionCode `25`）。
 
 ---
 
@@ -17,7 +17,7 @@
 7. **所有共享目录访问必须经过 `RootPathRegistry` 的边界校验**：禁止绝对路径、`..` 越界、符号链接/junction 逃逸，禁止访问 `根目录/.file-hub` 内部目录。
 8. **单端口反向代理是正式部署形态**：保留 `X-Forwarded-*` / `X-Forwarded-Prefix` 支持、`file-hub.base-url` 和相对静态资源路径。不要写死 `localhost:22222`、`/admin` 根路径或忽略代理前缀。
 9. **认证由 `file-hub.auth.enabled` 开关控制，默认 `false`**：关闭时不注册 `AuthFilter`，行为必须与旧版开放模式完全一致；开启后管理页面与 `/api/admin/**` 需要登录（Web 用 Cookie，Android/Desktop 用 `Authorization: Bearer`），`/d/{code}` 短链始终免登录，`POST /api/download-links` 仍支持有效 `X-API-Key` 可信上游。权限按「用户 × 共享目录」绑定 `READ/WRITE/DELETE`，新增接口必须显式接入 `PermissionService` 校验，不能绕过。认证数据独立存 SQLite `./data/auth.db`（含 `auth_user`、`auth_session`、`auth_user_key` 等表），不要混进 Redis/SQLite/H2 短链映射库。**类 SSH 公钥登录**在同一认证体系内实现：公钥由已登录会话上传绑定，采用 `EC-P256-SHA256`（ECDSA P-256 + SHA-256），挑战 120 秒有效、一次性、每用户名最多 5 个待验证；签名原文固定 `file-hub-key-login-v1\n<challengeId>\n<challenge>`；移除密钥会立即失效通过它登录的 KEY 会话（密码会话不受影响）；管理员可清除指定用户全部密钥；密码登录始终保留兜底。
-10. **视频封面持久化到磁盘 + 独立 SQLite `metadata.db`，不放内存**；启动后台线程预扫描所有共享目录并清理失效元数据，上传视频完成后自动抽帧，删除视频/目录/动态根目录时同步清理元数据与封面文件。
+10. **图片缩略图与视频封面统一持久化到磁盘 + 独立 SQLite，不放内存**：图片用 `images/` + `image-metadata.db`，视频用 `covers/` + `metadata.db`；启动时各自后台线程预扫描所有共享目录并清理失效元数据，上传完成后自动生成/抽帧，删除文件/动态根目录时同步清理元数据与磁盘文件。
 11. **大目录体验不能退化**：分页 + 虚拟滚动 + 搜索范围（当前目录/子树/全部共享目录）+ 排序 + 列表/卡片视图，Web 和 Android 都要保留；不要一次渲染全部条目。
 12. **改完必须验证并更新交付物**：后端测试、前端构建（如改前端）、Android 单测/Lint/APK；APK 文件名必须带版本号，并复制到 `data/files/`；Git 提交保持工作区干净（运行时数据不提交）。
 
@@ -39,7 +39,7 @@ FileHub（原名 `download-service`，已重命名并迁移）不是一个单纯
 - Maven `groupId`：`cn.com.zhangfuxing`，`artifactId`：`file-hub`，版本 `0.0.1`
 - 后端根包：`cn.com.zhangfuxing.filehub`
 - Android `namespace` / `applicationId`：`cn.com.zhangfuxing.filehub.client`
-- 运行数据目录（默认，均相对进程工作目录）：`./data/file-hub.db`（SQLite）、`./data/file-hub.mv.db`（H2）、`./data/thumbnails/`、`./config/dynamic-roots.yml`、`./logs/file-hub.log`、共享目录内 `./.file-hub/`
+- 运行数据目录（默认，均相对进程工作目录）：`./metadata/ds-link.db`（SQLite，可用 `FILE_HUB_SQLITE_PATH` 覆盖）、`./metadata/auth.db`（认证库）、`./metadata/thumbnails/`（`images/` + `image-metadata.db`、`covers/` + `metadata.db`）、`./config/dynamic-roots.yml`、`./logs/file-hub.log`、共享目录内 `./.file-hub/`
 
 > `packaging/` 中的 vendor `kingshine` 和 macOS bundle id `com.kingshine.file-hub` 不属于 `cn.com.kingshine` 前缀，目前未改。`README.md` 里“从 download-service 重命名”和“包名重构说明”保留旧名称是迁移说明，不是漏改。
 
@@ -196,7 +196,7 @@ Copy-Item 'app\build\outputs\apk\debug\file-hub-client-v1.9.0-debug.apk' `
 | 文件浏览、搜索、排序、新建/删除 | `service/FileBrowserService.java`、`web/AdminFileController.java`、`service/UploadService`（删除级联） | Web `src/App.vue`；Android `ui/screens/BrowserScreen.kt`、`ui/AppViewModel.kt` | `AdminFileBrowseSearchTest`、`AdminFileUploadApiTest` |
 | 共享目录静态配置、缺失策略 | `config/RootPathRegistry.java`、`config/FileHubProperties.java`、`config/StartupConfigValidator.java` | Web 虚拟根目录 `/` 与共享目录管理；Android `ui/screens/ServerConfigScreen.kt`、`RootsManageScreen.kt` | `RootMissingPolicyTest`、`DynamicRootStartupTest` |
 | 动态共享目录增删改 | `config/RootPathRegistry.java`、`config/DynamicRootFileStore.java`、`config/DynamicRootSpec.java`、`service/RootManagementService.java`、`web/AdminRootController.java` | Web `App.vue` 根目录管理区域；Android `ui/screens/RootsManageScreen.kt`、`ui/AppViewModel.kt` | `DynamicRootApiTest`、`DynamicRootDisabledTest`、`DynamicRootStartupTest` |
-| 缩略图/视频封面 | `service/VideoThumbnailService.java`、`service/VideoThumbnailStartupScanner.java`、`store/VideoThumbnailMetadataStore.java`、`web/AdminFileController.java`、`web/RefreshThumbnailRequest.java`、`web/ThumbnailInfoResponse.java` | Web `src/components/FileThumbnail.vue`、`App.vue`；Android `BrowserScreen.kt`、`VideoPlayerScreen.kt`、`AppViewModel.kt`、`data/FileHubApi.kt` | `AdminMediaApiTest`、`VideoThumbnailMetadataStoreTest`、`VideoThumbnailScanTest` |
+| 缩略图/视频封面 | `service/ImageThumbnailService.java`、`service/ImageThumbnailStartupScanner.java`、`store/ImageThumbnailMetadataStore.java`、`service/VideoThumbnailService.java`、`service/VideoThumbnailStartupScanner.java`、`store/VideoThumbnailMetadataStore.java`、`service/FolderThumbnailService.java`、`web/AdminFileController.java`、`web/RefreshThumbnailRequest.java`、`web/ThumbnailInfoResponse.java` | Web `src/components/FileThumbnail.vue`、`App.vue`；Android `BrowserScreen.kt`、`ImageViewerScreen.kt`、`VideoPlayerScreen.kt`、`AppViewModel.kt`、`data/FileHubApi.kt` | `AdminMediaApiTest`、`ImageThumbnailScanTest`、`VideoThumbnailMetadataStoreTest`、`VideoThumbnailScanTest`、`FolderThumbnailApiTest` |
 | 鉴权、统一错误码 | `web/LinkAdminController.java`、`web/GlobalExceptionHandler.java`、`exception/*` | — | 各 API 测试 |
 | 单端口代理/短链前缀 | `application.yml`、`LinkAdminController.java`、`README.md`「单端口反向代理部署」 | Android 服务器地址配置支持带前缀 baseUrl | `ForwardedUrlApiTest` |
 | 日志/WinSW/jpackage | `logback-spring.xml`、`application.yml` 的 `logging.file.path`、`packaging/` | — | 手工冒烟 |
@@ -243,7 +243,7 @@ Copy-Item 'app\build\outputs\apk\debug\file-hub-client-v1.9.0-debug.apk' `
 - 排序时目录永远排在文件前；名称比较大小写不敏感；搜索大小写不敏感，目录名也匹配；`all` 返回的 `root`/`path` 为空字符串。
 - 排除 `.file-hub` 内部目录、指向共享目录外的符号链接/目录联接；损坏链接跳过，权限错误继续搜索其他项而不是整体失败。
 - 递归搜索目前是把结果收集到内存后排序再分页；大目录很多时已知有内存/耗时压力，若要优化需保持返回结构与前端分页/虚拟滚动协议不变（或同步改 Web/Android），不要只改一边。
-- 删除文件时同步清理对应视频封面元数据与 JPEG 文件；删除目录仅允许空目录。
+- 删除文件时同步清理对应图片缩略图/视频封面元数据与磁盘文件；删除目录仅允许空目录。
 
 ### 6.4 共享目录与动态配置
 
@@ -266,13 +266,15 @@ Copy-Item 'app\build\outputs\apk\debug\file-hub-client-v1.9.0-debug.apk' `
 
 ### 6.6 缩略图/视频封面
 
-- 图片：`GET /api/admin/files/thumbnail?root=&path=&size=` 用 ImageIO 读原图生成 JPEG 缩略图；不支持/损坏图片返回 400 或按测试约定回退，按 `AdminMediaApiTest` 保持行为。
+- 图片：`GET /api/admin/files/thumbnail?root=&path=&size=` 用 ImageIO 读原图生成 JPEG 缩略图；图片缩略图与视频封面一样持久化到磁盘 + SQLite（`images/` + `image-metadata.db`，表 `image_thumbnail`，键 `(root, rel_path)`，字段 `source_size/source_mtime/thumbnail_file/width/height/status/generated_at`）。原图大小/修改时间未变化且缩略图文件存在时直接读取磁盘 JPEG（请求更小 `size` 仅缩放），不再解码原图；原图变化或缩略图文件丢失时重新生成；不支持扩展名（如 webp）或无法解码的图片回退原图（≤50MB，超出返回 400），无法解码时记录 `FAILED` 避免同一源文件反复重试。**不要恢复内存 LRU 作为主缓存**；`AdminMediaApiTest` 覆盖持久化、源变化重建、删除清理与失败回退。
 - 视频：支持扩展名 `mp4, m4v, mov, mkv, webm, 3gp, avi, flv, ts, mpg, mpeg, wmv`；jcodec 实际抽帧主要支持 H.264 编码的常见容器；不支持的视频返回 400 并记录 FAILED 状态。
-- 持久化：封面 JPEG 与 SQLite `metadata.db` 都在 `file-hub.thumbnail.directory`（默认 `./data/thumbnails`）；**这份元数据独立于 `file-hub.store.type`**，不要并入链接存储。记录键是 `(root, 相对路径)`，并保存源大小与修改时间毫秒值；源文件未变化直接复用封面/失败状态，源变化才重新抽帧。表另有 `frame_time_ms`（抽帧时间毫秒，旧数据可空）与 `custom_time`（0/1 是否手动指定时间），`VideoThumbnailMetadataStore` 启动时需用 `PRAGMA table_info` + `ALTER TABLE` 兼容旧库，`VideoThumbnailMetadataStoreTest` 覆盖迁移。
+- 持久化目录：都在 `file-hub.thumbnail.directory`（默认 `./metadata/thumbnails`）；图片元数据 `image-metadata.db`，视频元数据 `metadata.db`。**这两份元数据独立于 `file-hub.store.type`**，不要并入链接存储；图片/视频分开 SQLite 文件避免并发写锁竞争。记录键是 `(root, 相对路径)`，并保存源大小与修改时间毫秒值；源文件未变化直接复用缩略图/封面/失败状态，源变化才重新生成。视频 `video_thumbnail` 表另有 `frame_time_ms`（抽帧时间毫秒，旧数据可空）与 `custom_time`（0/1 是否手动指定时间），`VideoThumbnailMetadataStore` 启动时需用 `PRAGMA table_info` + `ALTER TABLE` 兼容旧库，`VideoThumbnailMetadataStoreTest` 覆盖迁移。
+- 文件夹缩略图：`FolderThumbnailService` 找到封面图片后，`AdminFileController` 按封面图片的相对路径调用 `ImageThumbnailService`，即直接复用该图片自身的持久化缩略图，不为文件夹单独存一份缩略图或元数据；封面解析路径内存缓存仍为 30 秒。
 - 重抽与指定时间：`GET /api/admin/files/thumbnail/meta?root=&path=` 返回当前元数据（无记录 `MISSING`）；`POST /api/admin/files/thumbnail/refresh` 请求 `{root, path, timeSeconds?}` 强制重抽，`timeSeconds` 为空恢复自动（约 1 秒处，失败回退首帧），非负秒数（上限 30 天 / `2592000`）固定该时间点并持久化 `custom_time=1`，此后源视频变化也沿用该时间重抽。指定时间失败时若已有同源可用封面必须保留旧封面/元数据并返回 400；没有可用旧封面时才写 `FAILED` 并记录本次时间。`generated_at` 必须严格递增，并进入 HTTP ETag 缓存键与 `ThumbnailResult`，供前端/Android 通过 `v` 查询参数刷新缓存。JCodec `AWTFrameGrab.getFrame(file, sec)` 对过大秒数可能返回末尾帧，不要写死为必然报错；测试用 4 帧彩色 H.264（2fps）验证 0 秒/1 秒取到不同帧。
 - Web/Android 入口：Web 视频行操作列与卡片操作区有「调整视频封面」按钮，弹窗预览+状态+秒数输入+「恢复自动/重新抽帧」，成功后递增 `thumbnailRevisions` 并传给 `FileThumbnail` 的 `revision`；Android 视频条目更多菜单有「调整视频封面」弹窗（先查 meta 回填手动时间），播放器顶部控制栏有「设为封面」按当前进度提交，`BrowserState.thumbnailRevisions` 变化驱动 `ApiClient.thumbnailUrl(..., version)` 追加 `v` 使 Coil 重新加载。不要把 `v` 缓存刷新逻辑删掉，否则重新抽帧后页面会继续显示旧封面。
-- 启动扫描：`VideoThumbnailStartupScanner` 在 `thumbnail.scan-on-startup=true` 时后台线程扫描所有当前共享目录，预生成封面、清理失效元数据与孤立封面文件；后台抽帧并发默认 2（`Semaphore`），上传后异步队列线程名 `video-thumbnail-upload`。
-- 删除文件/动态目录时 `VideoThumbnailService` 提供 `delete` / `deleteByRoot`，必须同步清理元数据和 JPEG；新增删除入口时记得调用。
+- 启动扫描：`ImageThumbnailStartupScanner` 与 `VideoThumbnailStartupScanner` 在 `thumbnail.scan-on-startup=true` 时分别启动后台守护线程 `image-thumbnail-scanner`、`video-thumbnail-scanner` 扫描所有当前共享目录，预生成图片缩略图/视频封面、清理失效元数据与孤立文件；视频后台抽帧并发默认 2（`Semaphore`），上传后异步队列线程名分别为 `image-thumbnail-upload`、`video-thumbnail-upload`。
+- 删除文件/动态目录时 `ImageThumbnailService` / `VideoThumbnailService` 都提供 `deleteMetadata` / `deleteByRoot`，必须同步清理元数据和磁盘 JPEG；新增删除入口时记得调用两者。
+- Android 图片查看器 `ImageViewerScreen.kt` 的 `ZoomableImage` 中 `ImageRequest` 必须显式 `.size(Size.ORIGINAL)`，保证查看大图时按原图尺寸解码，不受控件尺寸限制；列表/卡片仍走 `/files/thumbnail`。
 
 ### 6.7 单端口反向代理
 
@@ -388,7 +390,7 @@ Android 客户端（用户对交互有明确要求）：
 | `file-hub.cleanup.enabled` / `cron` | `true` / `0 */10 * * * *` | 短链+上传清理任务 |
 | `file-hub.thumbnail.enabled` | `true` | 封面开关 |
 | `file-hub.thumbnail.scan-on-startup` | `true` | 启动后台扫描预生成与清理 |
-| `file-hub.thumbnail.directory` | `./data/thumbnails` | 封面 JPEG 与 `metadata.db` 目录 |
+| `file-hub.thumbnail.directory` | `./metadata/thumbnails` | 图片 `images/` + `image-metadata.db`、视频 `covers/` + `metadata.db` 根目录 |
 | `file-hub.thumbnail.size` | `320` | 持久化封面最大边长，小尺寸请求缩放复用 |
 | `logging.file.path` | `./logs` | 也可用 `FILE_HUB_LOG_PATH` |
 | `spring.data.redis.host/port/password/database` | `localhost` / `6379` / 空 / 默认 | 密码用 `SPRING_DATA_REDIS_PASSWORD` |
@@ -424,7 +426,7 @@ Android 客户端（用户对交互有明确要求）：
 9. **不要忽略代理前缀**：任何新增的 API 调用、静态资源引用、下载 URL 生成都要兼容 `X-Forwarded-Prefix` / `base-url`；前端 API 用相对路径，不要写死 `/api/...` 根路径（当前 `api.js` 已按此处理）。
 10. **不要改变 Android 返回键/手势语义**：查看器返回关闭、目录返回上级、根目录确认退出；媒体控制层默认隐藏、单击显示、双击播放/暂停。用户已经明确提过这些 bug，回归会被认为严重。
 11. **不要在 Android 上恢复完成 Snackbar 或去掉异常角标**；传输完成要静默，异常置顶角标提示；自动清理开关持久化。
-12. **不要把缩略图数据放到内存或链接存储的库里**；重启后应能复用 `metadata.db`，删除源文件后不能留下可命中的旧缓存（除非源大小/时间变化触发重建）。
+12. **不要把缩略图数据放到内存或链接存储的库里**；重启后应能复用 `image-metadata.db` / `metadata.db`，删除源文件后不能留下可命中的旧缓存（除非源大小/时间变化触发重建）。图片与视频的删除/改目录/扫描联动都要同时覆盖。
 13. **前端源码改了要重新 build 并提交 `static/admin` 产物**，否则 JAR 里还是旧页面；不要只提交 `frontend/src` 就认为页面生效。
 14. **Android 包名/版本变更要同步检查**：`build.gradle.kts` 的 `namespace`、`applicationId`、`versionName`、`versionCode`、`proguard-rules.pro`、SharedPreferences 兼容性、README 和 aapt badging；新包名是独立应用，旧版数据不会迁移。
 15. **不要提交运行时文件**：`data/`（含 `data/files`、数据库、上传分发 APK）、`config/`、`logs/`、`target/`、`build/`、`android-client/app/build`、`local.properties`、`.idea`、`.openidea`、`frontend/node_modules` 均被 `.gitignore` 忽略；只提交源码、配置模板、静态构建产物与文档。
