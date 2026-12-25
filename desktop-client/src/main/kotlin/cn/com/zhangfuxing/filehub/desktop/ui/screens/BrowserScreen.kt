@@ -62,7 +62,6 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -105,6 +104,7 @@ import cn.com.zhangfuxing.filehub.desktop.data.ThumbnailInfo
 import cn.com.zhangfuxing.filehub.desktop.data.UploadStatus
 import cn.com.zhangfuxing.filehub.desktop.ui.components.ConfirmDialog
 import cn.com.zhangfuxing.filehub.desktop.ui.components.FileThumbnail
+import cn.com.zhangfuxing.filehub.desktop.ui.components.FlatChip
 import cn.com.zhangfuxing.filehub.desktop.ui.components.ModalOverlay
 import cn.com.zhangfuxing.filehub.desktop.ui.components.RemoteImage
 import cn.com.zhangfuxing.filehub.desktop.ui.components.TextPromptDialog
@@ -403,10 +403,10 @@ fun BrowserScreen(
                     if (browser.selectedRoot != null) {
                         val scopes = listOf("directory" to "当前目录", "subtree" to "含子目录", "all" to "全部目录")
                         scopes.forEach { (value, label) ->
-                            FilterChip(
+                            FlatChip(
                                 selected = browser.scope == value,
                                 onClick = { state.updateSearchScope(value) },
-                                label = { Text(label) }
+                                label = label
                             )
                         }
                     } else {

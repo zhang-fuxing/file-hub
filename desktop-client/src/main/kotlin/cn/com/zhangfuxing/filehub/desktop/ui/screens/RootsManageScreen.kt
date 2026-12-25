@@ -27,7 +27,6 @@ import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -52,6 +51,7 @@ import androidx.compose.ui.unit.dp
 import cn.com.zhangfuxing.filehub.desktop.app.AppState
 import cn.com.zhangfuxing.filehub.desktop.data.RootInfo
 import cn.com.zhangfuxing.filehub.desktop.ui.components.ConfirmDialog
+import cn.com.zhangfuxing.filehub.desktop.ui.components.FlatChip
 import cn.com.zhangfuxing.filehub.desktop.ui.components.ModalOverlay
 import kotlinx.coroutines.launch
 
@@ -330,10 +330,10 @@ private fun RootFormDialog(state: AppState, editing: RootInfo?, onDismiss: () ->
                             "create" to "自动创建（create）",
                             "ignore" to "忽略（ignore）"
                         ).forEach { (value, label) ->
-                            FilterChip(
+                            FlatChip(
                                 selected = policy == value,
                                 onClick = { policy = value },
-                                label = { Text(label) },
+                                label = label,
                                 enabled = !busy
                             )
                         }

@@ -28,7 +28,6 @@ import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -55,6 +54,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import cn.com.zhangfuxing.filehub.desktop.app.AppState
 import cn.com.zhangfuxing.filehub.desktop.data.BackgroundMode
+import cn.com.zhangfuxing.filehub.desktop.ui.components.FlatChip
 import cn.com.zhangfuxing.filehub.desktop.ui.theme.rememberLocalImageBitmap
 import java.awt.Color as AwtColor
 import java.awt.FileDialog
@@ -147,20 +147,20 @@ fun AppearanceScreen(state: AppState, onBack: () -> Unit) {
                                     Text("背景模式", style = MaterialTheme.typography.titleMedium)
                                 }
                                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    FilterChip(
+                                    FlatChip(
                                         selected = appearance.backgroundMode == BackgroundMode.DEFAULT,
                                         onClick = { state.setBackgroundMode(BackgroundMode.DEFAULT) },
-                                        label = { Text("默认") }
+                                        label = "默认"
                                     )
-                                    FilterChip(
+                                    FlatChip(
                                         selected = appearance.backgroundMode == BackgroundMode.COLOR,
                                         onClick = { state.setBackgroundMode(BackgroundMode.COLOR) },
-                                        label = { Text("纯色") }
+                                        label = "纯色"
                                     )
-                                    FilterChip(
+                                    FlatChip(
                                         selected = appearance.backgroundMode == BackgroundMode.IMAGE,
                                         onClick = { state.setBackgroundMode(BackgroundMode.IMAGE) },
-                                        label = { Text("图片") }
+                                        label = "图片"
                                     )
                                 }
                                 Text(

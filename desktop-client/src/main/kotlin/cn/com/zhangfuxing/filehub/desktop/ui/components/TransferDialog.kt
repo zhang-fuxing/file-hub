@@ -21,7 +21,6 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.SwapVert
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -100,15 +99,15 @@ fun TransferDialog(state: AppState) {
                 }
                 Spacer(Modifier.height(8.dp))
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    FilterChip(
+                    FlatChip(
                         selected = tab == 0,
                         onClick = { tab = 0 },
-                        label = { Text("上传 (${uploads.size})") }
+                        label = "上传 (${uploads.size})"
                     )
-                    FilterChip(
+                    FlatChip(
                         selected = tab == 1,
                         onClick = { tab = 1 },
-                        label = { Text("下载 (${downloads.size})") }
+                        label = "下载 (${downloads.size})"
                     )
                 }
                 Spacer(Modifier.height(10.dp))
