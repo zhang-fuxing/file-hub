@@ -46,6 +46,9 @@ build/
 /frontend/.vite/
 /frontend/dist/
 
+### desktop build output ###
+/desktop-client/bin/
+
 ### OS files ###
 .DS_Store
 Thumbs.db

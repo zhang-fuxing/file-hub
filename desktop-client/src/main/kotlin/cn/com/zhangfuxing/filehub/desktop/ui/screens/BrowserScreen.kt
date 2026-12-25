@@ -47,6 +47,7 @@ import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.GridView
+import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.Refresh
@@ -128,6 +129,10 @@ fun BrowserScreen(
     onOpenAppearance: () -> Unit
 ) {
     val browser by state.browser.collectAsState()
+    val auth by state.auth.collectAsState()
+    val isAdmin = !auth.enabled || auth.user?.role == "ADMIN"
+    val canWriteCurrent = browser.selectedRoot != null &&
+        rootAllows(browser.roots, auth.enabled, browser.selectedRoot, "WRITE")
     val baseUrl by state.baseUrl.collectAsState()
     val uploads by state.uploadTasks.collectAsState()
     val downloads by state.downloadTasks.collectAsState()
@@ -267,6 +272,7 @@ fun BrowserScreen(
                         }
                         Button(
                             onClick = pickFiles,
+                            enabled = canWriteCurrent,
                             contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp)
                         ) {
                             Icon(Icons.Default.Upload, contentDescription = null, modifier = Modifier.size(17.dp))
@@ -275,6 +281,7 @@ fun BrowserScreen(
                         }
                         OutlinedButton(
                             onClick = pickFolder,
+                            enabled = canWriteCurrent,
                             contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp)
                         ) {
                             Icon(Icons.Default.FolderOpen, contentDescription = null, modifier = Modifier.size(17.dp))
@@ -283,6 +290,7 @@ fun BrowserScreen(
                         }
                         OutlinedButton(
                             onClick = { showNewFolder = true },
+                            enabled = canWriteCurrent,
                             contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp)
                         ) {
                             Icon(Icons.Default.CreateNewFolder, contentDescription = null, modifier = Modifier.size(17.dp))
@@ -296,14 +304,21 @@ fun BrowserScreen(
                                 Icon(Icons.Default.Refresh, contentDescription = "刷新")
                             }
                         }
-                        IconButton(onClick = onOpenRoots) {
-                            Icon(Icons.Default.FolderOpen, contentDescription = "共享目录管理")
+                        if (isAdmin) {
+                            IconButton(onClick = onOpenRoots) {
+                                Icon(Icons.Default.FolderOpen, contentDescription = "共享目录管理")
+                            }
                         }
                         IconButton(onClick = onOpenAppearance) {
                             Icon(Icons.Default.Palette, contentDescription = "外观与背景")
                         }
                         IconButton(onClick = onOpenSettings) {
                             Icon(Icons.Default.Settings, contentDescription = "服务器设置")
+                        }
+                        if (auth.enabled && auth.user != null) {
+                            IconButton(onClick = { state.logout() }) {
+                                Icon(Icons.AutoMirrored.Filled.Logout, contentDescription = "退出登录")
+                            }
                         }
                     }
                 }
@@ -512,7 +527,9 @@ fun BrowserScreen(
                                         entry = entry,
                                         isVirtualRoot = isVirtualRoot,
                                         canOperate = !isVirtualRoot,
-                                        canDelete = browser.selectedRoot != null && entry.root == browser.selectedRoot,
+                                        canDelete = browser.selectedRoot != null && entry.root == browser.selectedRoot &&
+                                            rootAllows(browser.roots, auth.enabled, entry.root, "DELETE"),
+                                        canEditCover = rootAllows(browser.roots, auth.enabled, entry.root, "WRITE"),
                                         onOpen = { openEntry(entry) },
                                         onDownload = { state.downloadFile(entry) },
                                         onDelete = { deleteTarget = entry },
@@ -548,7 +565,9 @@ fun BrowserScreen(
                                         entry = entry,
                                         isVirtualRoot = isVirtualRoot,
                                         canOperate = !isVirtualRoot,
-                                        canDelete = browser.selectedRoot != null && entry.root == browser.selectedRoot,
+                                        canDelete = browser.selectedRoot != null && entry.root == browser.selectedRoot &&
+                                            rootAllows(browser.roots, auth.enabled, entry.root, "DELETE"),
+                                        canEditCover = rootAllows(browser.roots, auth.enabled, entry.root, "WRITE"),
                                         onOpen = { openEntry(entry) },
                                         onDownload = { state.downloadFile(entry) },
                                         onDelete = { deleteTarget = entry },
@@ -739,6 +758,7 @@ private fun FileRow(
     isVirtualRoot: Boolean,
     canOperate: Boolean,
     canDelete: Boolean,
+    canEditCover: Boolean,
     onOpen: () -> Unit,
     onDownload: () -> Unit,
     onDelete: () -> Unit,
@@ -810,7 +830,7 @@ private fun FileRow(
                 if (!entry.isDirectory()) {
                     RowActionButton(Icons.Default.Download, "下载到本地", onDownload)
                 }
-                if (entry.isVideo()) {
+                if (entry.isVideo() && canEditCover) {
                     RowActionButton(Icons.Default.Movie, "调整视频封面", onCover)
                 }
                 if (canDelete) {
@@ -841,6 +861,7 @@ private fun FileCard(
     isVirtualRoot: Boolean,
     canOperate: Boolean,
     canDelete: Boolean,
+    canEditCover: Boolean,
     onOpen: () -> Unit,
     onDownload: () -> Unit,
     onDelete: () -> Unit,
@@ -918,7 +939,7 @@ private fun FileCard(
                     if (!entry.isDirectory()) {
                         RowActionButton(Icons.Default.Download, "下载到本地", onDownload)
                     }
-                    if (entry.isVideo()) {
+                    if (entry.isVideo() && canEditCover) {
                         RowActionButton(Icons.Default.Movie, "调整视频封面", onCover)
                     }
                     if (canDelete) {
@@ -1177,4 +1198,15 @@ private fun VideoCoverDialog(
             }
         }
     }
+}
+
+private fun rootAllows(
+    roots: List<cn.com.zhangfuxing.filehub.desktop.data.RootInfo>,
+    authEnabled: Boolean,
+    rootName: String?,
+    permission: String
+): Boolean {
+    if (!authEnabled) return true
+    val root = roots.firstOrNull { it.name == rootName } ?: return false
+    return root.permissions.contains(permission)
 }

@@ -72,7 +72,9 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import cn.com.zhangfuxing.filehub.client.data.FileEntry
@@ -98,6 +100,7 @@ fun VideoPlayerScreen(
     val view = LocalView.current
     val activity = context.findActivity()
     val mediaUrl = remember(entry.root, entry.path) { viewModel.mediaUrl(entry) }
+    val authToken = remember(entry.root, entry.path) { viewModel.currentAuthToken() }
     val playlist = remember(videos, entry) { videos.ifEmpty { listOf(entry) } }
     val currentIndex = remember(playlist, entry, index) {
         val found = playlist.indexOfFirst { it.root == entry.root && it.path == entry.path }
@@ -109,11 +112,19 @@ fun VideoPlayerScreen(
     }
 
     val exoPlayer = remember(entry.root, entry.path) {
-        ExoPlayer.Builder(context).build().apply {
-            setMediaItem(MediaItem.fromUri(mediaUrl))
-            prepare()
-            playWhenReady = true
+        val httpDataSourceFactory = DefaultHttpDataSource.Factory().apply {
+            if (authToken.isNotBlank()) {
+                setDefaultRequestProperties(mapOf("Authorization" to "Bearer $authToken"))
+            }
         }
+        ExoPlayer.Builder(context)
+            .setMediaSourceFactory(DefaultMediaSourceFactory(httpDataSourceFactory))
+            .build()
+            .apply {
+                setMediaItem(MediaItem.fromUri(mediaUrl))
+                prepare()
+                playWhenReady = true
+            }
     }
 
     var isPlaying by remember { mutableStateOf(true) }

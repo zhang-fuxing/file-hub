@@ -11,6 +11,10 @@ class SettingsStore(context: Context) {
         get() = prefs.getString("base_url", "") ?: ""
         set(value) = prefs.edit().putString("base_url", value).apply()
 
+    var authToken: String
+        get() = prefs.getString("auth_token", "") ?: ""
+        set(value) = prefs.edit().putString("auth_token", value).apply()
+
     fun loadServerHistory(): List<String> {
         return prefs.getString("server_history", "")
             ?.split('\n')

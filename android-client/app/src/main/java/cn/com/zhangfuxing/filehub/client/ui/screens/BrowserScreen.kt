@@ -51,6 +51,7 @@ import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.automirrored.filled.InsertDriveFile
 import androidx.compose.material.icons.automirrored.filled.ViewList
 import androidx.compose.material.icons.filled.GridView
+import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.Palette
@@ -136,6 +137,10 @@ fun BrowserScreen(
     onOpenAppearance: () -> Unit
 ) {
     val state by viewModel.browser.collectAsState()
+    val auth by viewModel.auth.collectAsState()
+    val isAdmin = !auth.enabled || auth.user?.role == "ADMIN"
+    val canWriteCurrent = state.selectedRoot != null &&
+        rootAllows(state.roots, auth.enabled, state.selectedRoot, "WRITE")
     val uploads by viewModel.uploadTasks.collectAsState()
     val downloads by viewModel.downloadTasks.collectAsState()
     val showTransferDialog by viewModel.showTransferDialog.collectAsState()
@@ -220,11 +225,18 @@ fun BrowserScreen(
                     IconButton(onClick = onOpenAppearance) {
                         Icon(Icons.Default.Palette, contentDescription = "外观与背景")
                     }
-                    IconButton(onClick = onOpenRootsManage) {
-                        Icon(Icons.Default.FolderOpen, contentDescription = "管理共享目录")
+                    if (isAdmin) {
+                        IconButton(onClick = onOpenRootsManage) {
+                            Icon(Icons.Default.FolderOpen, contentDescription = "管理共享目录")
+                        }
                     }
                     IconButton(onClick = onOpenSettings) {
                         Icon(Icons.Default.Settings, contentDescription = "服务器设置")
+                    }
+                    if (auth.enabled && auth.user != null) {
+                        IconButton(onClick = { viewModel.logout() }) {
+                            Icon(Icons.AutoMirrored.Filled.Logout, contentDescription = "退出登录")
+                        }
                     }
                 }
             )
@@ -261,13 +273,13 @@ fun BrowserScreen(
                     }
                 }
                 Spacer(Modifier.weight(1f))
-                IconButton(onClick = { showNewFolderDialog = true }, enabled = state.selectedRoot != null) {
+                IconButton(onClick = { showNewFolderDialog = true }, enabled = canWriteCurrent) {
                     Icon(Icons.Default.CreateNewFolder, contentDescription = "新建文件夹")
                 }
-                IconButton(onClick = { filePicker.launch(arrayOf("*/*")) }, enabled = state.selectedRoot != null) {
+                IconButton(onClick = { filePicker.launch(arrayOf("*/*")) }, enabled = canWriteCurrent) {
                     Icon(Icons.Default.Upload, contentDescription = "上传文件")
                 }
-                IconButton(onClick = { folderPicker.launch(null) }, enabled = state.selectedRoot != null) {
+                IconButton(onClick = { folderPicker.launch(null) }, enabled = canWriteCurrent) {
                     Icon(Icons.Default.FolderOpen, contentDescription = "上传文件夹")
                 }
                 BadgedBox(
@@ -568,6 +580,8 @@ fun BrowserScreen(
                                                 state.scope == "all" && entry.root != state.selectedRoot
                                             },
                                             actionsEnabled = !browsingVirtualRoot,
+                                            canEditCover = rootAllows(state.roots, auth.enabled, entry.root, "WRITE"),
+                                            canDelete = rootAllows(state.roots, auth.enabled, entry.root, "DELETE"),
                                             onClick = { openEntry(entry) },
                                             onViewImage = { viewModel.openImage(entry) },
                                             onPlayVideo = { viewModel.openVideo(entry) },
@@ -649,6 +663,8 @@ fun BrowserScreen(
                                             state.scope == "all" && entry.root != state.selectedRoot
                                         },
                                         actionsEnabled = !browsingVirtualRoot,
+                                        canEditCover = rootAllows(state.roots, auth.enabled, entry.root, "WRITE"),
+                                        canDelete = rootAllows(state.roots, auth.enabled, entry.root, "DELETE"),
                                         onClick = { openEntry(entry) },
                                         onViewImage = { viewModel.openImage(entry) },
                                         onPlayVideo = { viewModel.openVideo(entry) },
@@ -934,6 +950,8 @@ private fun FileRow(
     folderThumbnailsEnabled: Boolean,
     isCrossRoot: Boolean,
     actionsEnabled: Boolean,
+    canEditCover: Boolean,
+    canDelete: Boolean,
     onClick: () -> Unit,
     onViewImage: () -> Unit,
     onPlayVideo: () -> Unit,
@@ -1083,7 +1101,7 @@ private fun FileRow(
                 )
             }
         }
-        if (actionsEnabled) {
+        if (actionsEnabled && (!entry.isDirectory() || canDelete)) {
             Box {
                 IconButton(onClick = { menuExpanded = true }) {
                     Icon(Icons.Default.MoreVert, contentDescription = "更多操作")
@@ -1091,6 +1109,8 @@ private fun FileRow(
                 EntryActionMenu(
                     entry = entry,
                     expanded = menuExpanded,
+                    canEditCover = canEditCover,
+                    canDelete = canDelete,
                     onDismiss = { menuExpanded = false },
                     onViewImage = onViewImage,
                     onPlayVideo = onPlayVideo,
@@ -1142,6 +1162,8 @@ private fun FileCard(
     folderThumbnailsEnabled: Boolean,
     isCrossRoot: Boolean,
     actionsEnabled: Boolean,
+    canEditCover: Boolean,
+    canDelete: Boolean,
     onClick: () -> Unit,
     onViewImage: () -> Unit,
     onPlayVideo: () -> Unit,
@@ -1272,7 +1294,7 @@ private fun FileCard(
                         )
                     }
                 }
-                if (actionsEnabled) {
+                if (actionsEnabled && (!entry.isDirectory() || canDelete)) {
                     Box(modifier = Modifier.align(Alignment.TopEnd)) {
                         IconButton(onClick = { menuExpanded = true }) {
                             Surface(
@@ -1295,6 +1317,8 @@ private fun FileCard(
                         EntryActionMenu(
                             entry = entry,
                             expanded = menuExpanded,
+                            canEditCover = canEditCover,
+                            canDelete = canDelete,
                             onDismiss = { menuExpanded = false },
                             onViewImage = onViewImage,
                             onPlayVideo = onPlayVideo,
@@ -1361,6 +1385,8 @@ private fun ThumbnailPlaceholder(icon: ImageVector, tint: Color) {
 private fun EntryActionMenu(
     entry: FileEntry,
     expanded: Boolean,
+    canEditCover: Boolean,
+    canDelete: Boolean,
     onDismiss: () -> Unit,
     onViewImage: () -> Unit,
     onPlayVideo: () -> Unit,
@@ -1392,14 +1418,16 @@ private fun EntryActionMenu(
                         onPlayVideo()
                     }
                 )
-                DropdownMenuItem(
-                    text = { Text("调整视频封面") },
-                    leadingIcon = { Icon(Icons.Default.Photo, contentDescription = null) },
-                    onClick = {
-                        onDismiss()
-                        onEditCover()
-                    }
-                )
+                if (canEditCover) {
+                    DropdownMenuItem(
+                        text = { Text("调整视频封面") },
+                        leadingIcon = { Icon(Icons.Default.Photo, contentDescription = null) },
+                        onClick = {
+                            onDismiss()
+                            onEditCover()
+                        }
+                    )
+                }
             }
             DropdownMenuItem(
                 text = { Text("下载到本地") },
@@ -1410,14 +1438,16 @@ private fun EntryActionMenu(
                 }
             )
         }
-        DropdownMenuItem(
-            text = { Text("删除") },
-            leadingIcon = { Icon(Icons.Default.Delete, contentDescription = null) },
-            onClick = {
-                onDismiss()
-                onDelete()
-            }
-        )
+        if (canDelete) {
+            DropdownMenuItem(
+                text = { Text("删除") },
+                leadingIcon = { Icon(Icons.Default.Delete, contentDescription = null) },
+                onClick = {
+                    onDismiss()
+                    onDelete()
+                }
+            )
+        }
     }
 }
 
@@ -1698,6 +1728,12 @@ private tailrec fun Context.findActivity(): Activity? = when (this) {
     is Activity -> this
     is ContextWrapper -> baseContext.findActivity()
     else -> null
+}
+
+private fun rootAllows(roots: List<RootInfo>, authEnabled: Boolean, rootName: String?, permission: String): Boolean {
+    if (!authEnabled) return true
+    val root = roots.firstOrNull { it.name == rootName } ?: return false
+    return root.permissions.contains(permission)
 }
 
 private fun scopeChipLabel(scope: String): String = when (scope) {

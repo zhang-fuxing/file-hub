@@ -414,7 +414,7 @@ class AppStateIntegrationTest {
         val store = SettingsStore(configDir)
         store.baseUrl = backend.baseUrl
         store.downloadDirectory = tempRoot.resolve("downloads").toString()
-        state = AppState(settingsStore = store, apiClient = ApiClient())
+        state = AppState(settingsStore = store, apiClient = ApiClient(store))
         await("initial virtual root loaded") {
             state.browser.value.initialized && state.browser.value.entries.size == 2
         }

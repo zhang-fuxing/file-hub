@@ -38,6 +38,15 @@ file-hub:
   # 注册接口鉴权，请求头 X-API-Key
   api-token: ${FILE_HUB_API_TOKEN:change-me}
 
+  # 认证与权限：false 时保持原有开放行为；开启后需要登录并按共享目录权限访问
+  auth:
+    enabled: ${FILE_HUB_AUTH_ENABLED:false}
+    db-path: ${FILE_HUB_AUTH_DB_PATH:./data/auth.db}
+    session-ttl: 7d
+    bootstrap-admin-username: ${FILE_HUB_ADMIN_USERNAME:admin}
+    # 开启认证时必须设置，建议通过环境变量提供
+    bootstrap-admin-password: ${FILE_HUB_ADMIN_PASSWORD:}
+
   store:
     # redis | sqlite | h2
     type: ${FILE_HUB_STORE_TYPE:redis}

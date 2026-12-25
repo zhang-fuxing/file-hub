@@ -30,6 +30,7 @@ import cn.com.zhangfuxing.filehub.client.ui.MediaTarget
 import cn.com.zhangfuxing.filehub.client.ui.screens.AppearanceScreen
 import cn.com.zhangfuxing.filehub.client.ui.screens.BrowserScreen
 import cn.com.zhangfuxing.filehub.client.ui.screens.ImageViewerScreen
+import cn.com.zhangfuxing.filehub.client.ui.screens.LoginScreen
 import cn.com.zhangfuxing.filehub.client.ui.screens.RootsManageScreen
 import cn.com.zhangfuxing.filehub.client.ui.screens.ServerConfigScreen
 import cn.com.zhangfuxing.filehub.client.ui.screens.VideoPlayerScreen
@@ -44,6 +45,7 @@ class MainActivity : ComponentActivity() {
             FileHubClientTheme {
                 val viewModel: AppViewModel = viewModel()
                 val baseUrl by viewModel.baseUrl.collectAsState()
+                val auth by viewModel.auth.collectAsState()
                 val serverHistory by viewModel.serverHistory.collectAsState()
                 val appearance by viewModel.appearance.collectAsState()
                 val mediaTarget by viewModel.mediaTarget.collectAsState()
@@ -95,6 +97,15 @@ class MainActivity : ComponentActivity() {
                             AppearanceScreen(
                                 viewModel = viewModel,
                                 onBack = { showAppearance = false }
+                            )
+                        }
+                        auth.checking || (auth.enabled && !auth.authenticated) -> {
+                            LoginScreen(
+                                auth = auth,
+                                baseUrl = baseUrl,
+                                onLogin = { username, password -> viewModel.login(username, password) },
+                                onClearError = { viewModel.clearAuthError() },
+                                onChangeServer = { showSettings = true }
                             )
                         }
                         else -> {

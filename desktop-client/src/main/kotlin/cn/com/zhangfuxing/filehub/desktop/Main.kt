@@ -27,6 +27,7 @@ import cn.com.zhangfuxing.filehub.desktop.ui.components.TransferDialog
 import cn.com.zhangfuxing.filehub.desktop.ui.screens.AppearanceScreen
 import cn.com.zhangfuxing.filehub.desktop.ui.screens.BrowserScreen
 import cn.com.zhangfuxing.filehub.desktop.ui.screens.ImageViewerScreen
+import cn.com.zhangfuxing.filehub.desktop.ui.screens.LoginScreen
 import cn.com.zhangfuxing.filehub.desktop.ui.screens.PlaybackPrefs
 import cn.com.zhangfuxing.filehub.desktop.ui.screens.RootsManageScreen
 import cn.com.zhangfuxing.filehub.desktop.ui.screens.ServerConfigScreen
@@ -45,6 +46,7 @@ fun main() = application {
         position = WindowPosition.Aligned(Alignment.Center)
     )
     val baseUrl by appState.baseUrl.collectAsState()
+    val auth by appState.auth.collectAsState()
     val appearance by appState.appearance.collectAsState()
     val mediaTarget by appState.mediaTarget.collectAsState()
     val showTransfer by appState.showTransferDialog.collectAsState()
@@ -123,6 +125,20 @@ fun main() = application {
                             )
                         }
 
+                        auth.checking || (auth.enabled && !auth.authenticated) -> {
+                            LoginScreen(
+                                auth = auth,
+                                baseUrl = baseUrl,
+                                onLogin = { username, password -> appState.login(username, password) },
+                                onClearError = { appState.clearAuthError() },
+                                onChangeServer = {
+                                    showAppearance = false
+                                    showRoots = false
+                                    showSettings = true
+                                }
+                            )
+                        }
+
                         else -> {
                             BrowserScreen(
                                 state = appState,
@@ -145,7 +161,10 @@ fun main() = application {
                         }
                     }
 
-                    when (val target = mediaTarget) {
+                    val showMediaOverlay = !auth.checking && (!auth.enabled || auth.authenticated) &&
+                        !showSettings && !showRoots && !showAppearance && baseUrl.isNotBlank()
+                    if (showMediaOverlay) {
+                        when (val target = mediaTarget) {
                         is MediaTarget.ImageViewer -> {
                             ImageViewerScreen(
                                 state = appState,
@@ -175,9 +194,10 @@ fun main() = application {
                         }
 
                         null -> Unit
+                        }
                     }
 
-                    if (showTransfer) {
+                    if (showTransfer && showMediaOverlay) {
                         TransferDialog(state = appState)
                     }
 

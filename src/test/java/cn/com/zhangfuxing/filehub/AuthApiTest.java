@@ -1,0 +1,312 @@
+package cn.com.zhangfuxing.filehub;
+
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Test;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.web.server.LocalServerPort;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.context.DynamicPropertySource;
+
+import java.io.IOException;
+import java.net.URI;
+import java.net.URLEncoder;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.time.Duration;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT, properties = {
+        "file-hub.store.type=h2",
+        "file-hub.api-token=test-token",
+        "file-hub.base-url=https://files.example.test/",
+        "file-hub.cleanup.enabled=false",
+        "file-hub.auth.enabled=true",
+        "file-hub.auth.bootstrap-admin-username=admin",
+        "file-hub.auth.bootstrap-admin-password=admin-pass",
+        "file-hub.auth.session-ttl=1h"
+})
+class AuthApiTest {
+
+    private static final Pattern TOKEN_PATTERN = Pattern.compile("\"token\"\\s*:\\s*\"([^\"]+)\"");
+    private static final Pattern ID_PATTERN = Pattern.compile("\"id\"\\s*:\\s*(\\d+)");
+    private static final Pattern CODE_PATTERN = Pattern.compile("\"code\"\\s*:\\s*\"([^\"]+)\"");
+    private static final String API_BASE = "/api/admin";
+    private static final HttpClient HTTP = HttpClient.newBuilder()
+            .connectTimeout(Duration.ofSeconds(5))
+            .followRedirects(HttpClient.Redirect.NEVER)
+            .build();
+    private static final Path WORK = createWorkDirectory();
+    private static final Path ROOT_A = WORK.resolve("rootA");
+    private static final Path ROOT_B = WORK.resolve("rootB");
+
+    @LocalServerPort
+    int port;
+
+    @BeforeAll
+    static void prepare() throws IOException {
+        Files.createDirectories(WORK.resolve("db"));
+        Files.createDirectories(ROOT_A.resolve("docs"));
+        Files.createDirectories(ROOT_B.resolve("docs"));
+        Files.writeString(ROOT_A.resolve("docs/needle-a.txt"), "needle-a");
+        Files.writeString(ROOT_B.resolve("docs/needle-b.txt"), "needle-b");
+    }
+
+    @DynamicPropertySource
+    static void registerProperties(DynamicPropertyRegistry registry) {
+        registry.add("file-hub.store.h2.path", () -> WORK.resolve("db/file-hub").toString());
+        registry.add("file-hub.auth.db-path", () -> WORK.resolve("db/auth.db").toString());
+        registry.add("file-hub.roots[0].name", () -> "rootA");
+        registry.add("file-hub.roots[0].path", ROOT_A::toString);
+        registry.add("file-hub.roots[1].name", () -> "rootB");
+        registry.add("file-hub.roots[1].path", ROOT_B::toString);
+    }
+
+    @Test
+    void unauthenticatedRequestsAreRejectedAndAdminCanLogin() throws Exception {
+        HttpResponse<String> status = send("GET", "/api/auth/status", null, null);
+        assertThat(status.statusCode()).isEqualTo(200);
+        assertThat(status.body()).contains("\"enabled\":true");
+        assertThat(status.body()).contains("\"authenticated\":false");
+
+        assertThat(send("GET", API_BASE + "/roots", null, null).statusCode()).isEqualTo(401);
+        assertThat(send("GET", API_BASE + "/files?root=rootA&path=", null, null).statusCode()).isEqualTo(401);
+        assertThat(send("POST", "/api/auth/login", null, "{\"username\":\"admin\",\"password\":\"wrong\"}")
+                .statusCode()).isEqualTo(401);
+
+        HttpResponse<String> login = login("admin", "admin-pass");
+        assertThat(login.statusCode()).isEqualTo(200);
+        assertThat(login.headers().firstValue("Set-Cookie")).hasValueSatisfying(cookie -> {
+            assertThat(cookie).contains("FILE_HUB_SESSION=");
+            assertThat(cookie).contains("HttpOnly");
+            assertThat(cookie).contains("SameSite=Lax");
+        });
+        String token = extractToken(login.body());
+
+        HttpResponse<String> authStatus = send("GET", "/api/auth/status", token, null);
+        assertThat(authStatus.body()).contains("\"enabled\":true").contains("\"authenticated\":true");
+
+        HttpResponse<String> cookieStatus = sendWithHeaders("GET", "/api/auth/status", null, null,
+                "Cookie", "FILE_HUB_SESSION=" + token);
+        assertThat(cookieStatus.body()).contains("\"authenticated\":true");
+
+        HttpResponse<String> roots = send("GET", API_BASE + "/roots", token, null);
+        assertThat(roots.statusCode()).isEqualTo(200);
+        assertThat(roots.body()).contains("\"name\":\"rootA\"").contains("\"name\":\"rootB\"");
+        assertThat(roots.body()).contains("\"permissions\":[\"READ\",\"WRITE\",\"DELETE\"]");
+        assertThat(roots.body()).contains(escapeJson(ROOT_A.toRealPath().toString()));
+
+        assertThat(send("POST", "/api/auth/logout", token, null).statusCode()).isEqualTo(204);
+        assertThat(send("GET", "/api/auth/me", token, null).statusCode()).isEqualTo(401);
+    }
+
+    @Test
+    void directoryPermissionsFilterRootsSearchAndOperations() throws Exception {
+        String adminToken = adminToken();
+        String suffix = String.valueOf(System.nanoTime() % 100_000_000L);
+        String reader = "reader" + suffix;
+        String writer = "writer" + suffix;
+        long readerId = createUser(adminToken, reader, "reader-pass", "{\"rootA\":[\"READ\"]}");
+        long writerId = createUser(adminToken, writer, "writer-pass", "{\"rootA\":[\"READ\",\"WRITE\"]}");
+        assertThat(writerId).isPositive();
+        String readerToken = extractToken(login(reader, "reader-pass").body());
+        String writerToken = extractToken(login(writer, "writer-pass").body());
+
+        // 本机媒体播放器可通过 query token 读取只读媒体端点，其它接口仍不接受 query token
+        assertThat(send("GET", API_BASE + "/files/content?root=rootA&path=docs/needle-a.txt&access_token="
+                + encode(readerToken), null, null).statusCode()).isEqualTo(200);
+        assertThat(send("GET", API_BASE + "/roots?access_token=" + encode(readerToken), null, null).statusCode())
+                .isEqualTo(401);
+
+        HttpResponse<String> roots = send("GET", API_BASE + "/roots", readerToken, null);
+        assertThat(roots.statusCode()).isEqualTo(200);
+        assertThat(roots.body()).contains("\"name\":\"rootA\"");
+        assertThat(roots.body()).doesNotContain("\"name\":\"rootB\"");
+        assertThat(roots.body()).contains("\"permissions\":[\"READ\"]");
+        assertThat(roots.body()).doesNotContain(escapeJson(ROOT_A.toString()));
+
+        assertThat(send("GET", API_BASE + "/roots/options", readerToken, null).statusCode()).isEqualTo(403);
+        assertThat(send("GET", API_BASE + "/files?root=rootB&path=", readerToken, null).statusCode()).isEqualTo(403);
+        HttpResponse<String> search = send("GET", API_BASE + "/files?root=&path=&keyword=needle&scope=all",
+                readerToken, null);
+        assertThat(search.statusCode()).isEqualTo(200);
+        assertThat(search.body()).contains("needle-a.txt").doesNotContain("needle-b.txt");
+
+        assertThat(send("POST", API_BASE + "/directories", readerToken,
+                "{\"root\":\"rootA\",\"path\":\"reader-denied\"}").statusCode()).isEqualTo(403);
+        assertThat(send("DELETE", API_BASE + "/files?root=rootA&path=" + encode("docs/needle-a.txt"),
+                readerToken, null).statusCode()).isEqualTo(403);
+        assertThat(send("POST", API_BASE + "/uploads", readerToken,
+                "{\"root\":\"rootA\",\"targetPath\":\"\",\"fileName\":\"denied.bin\",\"size\":1,\"overwrite\":false}")
+                .statusCode()).isEqualTo(403);
+        assertThat(send("POST", API_BASE + "/files/thumbnail/refresh", readerToken,
+                "{\"root\":\"rootA\",\"path\":\"docs/needle-a.txt\"}").statusCode()).isEqualTo(403);
+
+        // 有 READ 权限的用户可登记 rootA 短链，短链下载保持免登录
+        HttpResponse<String> register = send("POST", "/api/download-links", readerToken,
+                "{\"root\":\"rootA\",\"path\":\"docs/needle-a.txt\",\"ttlSeconds\":600}");
+        assertThat(register.statusCode()).isEqualTo(201);
+        String code = extractCode(register.body());
+        HttpResponse<String> anonymousDownload = send("GET", "/d/" + code, null, null);
+        assertThat(anonymousDownload.statusCode()).isEqualTo(200);
+        assertThat(anonymousDownload.body()).isEqualTo("needle-a");
+
+        // 无 rootB 权限不能登记 rootB 短链；可信 API Key 仍可登记
+        assertThat(send("POST", "/api/download-links", readerToken,
+                "{\"root\":\"rootB\",\"path\":\"docs/needle-b.txt\",\"ttlSeconds\":600}").statusCode()).isEqualTo(403);
+        HttpResponse<String> apiKeyRegister = sendWithHeaders("POST", "/api/download-links", null,
+                "{\"root\":\"rootB\",\"path\":\"docs/needle-b.txt\",\"ttlSeconds\":600}",
+                "X-API-Key", "test-token");
+        assertThat(apiKeyRegister.statusCode()).isEqualTo(201);
+
+        // 读写用户可建目录、初始化上传；只读用户不能访问上传会话
+        HttpResponse<String> madeDir = send("POST", API_BASE + "/directories", writerToken,
+                "{\"root\":\"rootA\",\"path\":\"writer-dir-" + suffix + "\"}");
+        assertThat(madeDir.statusCode()).isEqualTo(201);
+        assertThat(send("DELETE", API_BASE + "/files?root=rootA&path=" + encode("writer-dir-" + suffix),
+                writerToken, null).statusCode()).isEqualTo(403);
+
+        HttpResponse<String> initUpload = send("POST", API_BASE + "/uploads", writerToken,
+                "{\"root\":\"rootA\",\"targetPath\":\"\",\"fileName\":\"u.bin\",\"size\":4,\"overwrite\":false}");
+        assertThat(initUpload.statusCode()).isEqualTo(201);
+        Matcher uploadIdMatcher = Pattern.compile("\"uploadId\"\\s*:\\s*\"([^\"]+)\"").matcher(initUpload.body());
+        assertThat(uploadIdMatcher.find()).isTrue();
+        String uploadId = uploadIdMatcher.group(1);
+        assertThat(send("GET", API_BASE + "/uploads/" + uploadId, readerToken, null).statusCode()).isEqualTo(403);
+        assertThat(send("GET", API_BASE + "/uploads/" + uploadId, writerToken, null).statusCode()).isEqualTo(200);
+        assertThat(send("DELETE", API_BASE + "/uploads/" + uploadId, writerToken, null).statusCode()).isEqualTo(204);
+
+        // 权限修改即时生效，禁用账号后旧 token 失效
+        HttpResponse<String> grant = send("PUT", API_BASE + "/users/" + readerId + "/permissions", adminToken,
+                "{\"permissions\":{\"rootA\":[\"READ\",\"WRITE\"]}}");
+        assertThat(grant.statusCode()).isEqualTo(200);
+        assertThat(grant.body()).contains("\"rootA\"").contains("\"WRITE\"");
+        assertThat(send("POST", API_BASE + "/directories", readerToken,
+                "{\"root\":\"rootA\",\"path\":\"reader-now-allowed\"}").statusCode()).isEqualTo(201);
+
+        HttpResponse<String> disable = send("PUT", API_BASE + "/users/" + readerId, adminToken,
+                "{\"displayName\":\"读者\",\"role\":\"USER\",\"enabled\":false}");
+        assertThat(disable.statusCode()).isEqualTo(200);
+        assertThat(send("GET", API_BASE + "/roots", readerToken, null).statusCode()).isEqualTo(401);
+    }
+
+    @Test
+    void userManagementGuardsAndPasswordFlowsWork() throws Exception {
+        String adminToken = adminToken();
+        long adminId = currentUserId(adminToken);
+        assertThat(send("DELETE", API_BASE + "/users/" + adminId, adminToken, null).statusCode()).isEqualTo(409);
+        assertThat(send("PUT", API_BASE + "/users/" + adminId, adminToken,
+                "{\"displayName\":\"管理员\",\"role\":\"USER\",\"enabled\":true}").statusCode()).isEqualTo(409);
+        assertThat(send("PUT", API_BASE + "/users/" + adminId, adminToken,
+                "{\"displayName\":\"管理员\",\"role\":\"ADMIN\",\"enabled\":false}").statusCode()).isEqualTo(409);
+
+        String suffix = String.valueOf(System.nanoTime() % 100_000_000L);
+        String username = "pwd" + suffix;
+        long userId = createUser(adminToken, username, "old-pass", "{\"rootA\":[\"READ\"]}");
+        String oldToken = extractToken(login(username, "old-pass").body());
+
+        assertThat(send("POST", API_BASE + "/users/" + userId + "/reset-password", adminToken,
+                "{\"password\":\"reset-pass\"}").statusCode()).isEqualTo(204);
+        assertThat(send("GET", "/api/auth/me", oldToken, null).statusCode()).isEqualTo(401);
+        assertThat(login(username, "old-pass").statusCode()).isEqualTo(401);
+        String resetToken = extractToken(login(username, "reset-pass").body());
+
+        assertThat(send("POST", "/api/auth/change-password", resetToken,
+                "{\"currentPassword\":\"reset-pass\",\"newPassword\":\"changed-pass\"}").statusCode()).isEqualTo(204);
+        assertThat(login(username, "reset-pass").statusCode()).isEqualTo(401);
+        assertThat(login(username, "changed-pass").statusCode()).isEqualTo(200);
+
+        HttpResponse<String> invalidPerm = send("PUT", API_BASE + "/users/" + userId + "/permissions", adminToken,
+                "{\"permissions\":{\"missingRoot\":[\"READ\"]}}");
+        assertThat(invalidPerm.statusCode()).isEqualTo(400);
+        assertThat(send("POST", API_BASE + "/users", adminToken,
+                "{\"username\":\"x\",\"password\":\"1234\"}").statusCode()).isEqualTo(400);
+        assertThat(send("POST", API_BASE + "/users", adminToken,
+                "{\"username\":\"" + username + "\",\"password\":\"1234\"}").statusCode()).isEqualTo(409);
+    }
+
+    private String adminToken() throws Exception {
+        return extractToken(login("admin", "admin-pass").body());
+    }
+
+    private long createUser(String adminToken, String username, String password, String permissionsJson) throws Exception {
+        HttpResponse<String> created = send("POST", API_BASE + "/users", adminToken,
+                "{\"username\":\"" + username + "\",\"displayName\":\"" + username
+                        + "\",\"password\":\"" + password + "\",\"role\":\"USER\",\"enabled\":true,"
+                        + "\"permissions\":" + permissionsJson + "}");
+        assertThat(created.statusCode()).isEqualTo(201);
+        Matcher matcher = ID_PATTERN.matcher(created.body());
+        assertThat(matcher.find()).isTrue();
+        return Long.parseLong(matcher.group(1));
+    }
+
+    private long currentUserId(String token) throws Exception {
+        HttpResponse<String> me = send("GET", "/api/auth/me", token, null);
+        Matcher matcher = ID_PATTERN.matcher(me.body());
+        assertThat(matcher.find()).isTrue();
+        return Long.parseLong(matcher.group(1));
+    }
+
+    private HttpResponse<String> login(String username, String password) throws Exception {
+        return send("POST", "/api/auth/login", null,
+                "{\"username\":\"" + username + "\",\"password\":\"" + password + "\"}");
+    }
+
+    private HttpResponse<String> send(String method, String path, String token, String body) throws Exception {
+        return sendWithHeaders(method, path, token, body);
+    }
+
+    private HttpResponse<String> sendWithHeaders(String method, String path, String token, String body,
+                                                 String... extraHeaders) throws Exception {
+        HttpRequest.Builder builder = HttpRequest.newBuilder()
+                .uri(URI.create("http://127.0.0.1:" + port + path))
+                .timeout(Duration.ofSeconds(10));
+        if (token != null) {
+            builder.header("Authorization", "Bearer " + token);
+        }
+        for (int i = 0; i + 1 < extraHeaders.length; i += 2) {
+            builder.header(extraHeaders[i], extraHeaders[i + 1]);
+        }
+        if (body != null) {
+            builder.header("Content-Type", "application/json");
+            builder.method(method, HttpRequest.BodyPublishers.ofString(body, StandardCharsets.UTF_8));
+        } else {
+            builder.method(method, HttpRequest.BodyPublishers.noBody());
+        }
+        return HTTP.send(builder.build(), HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+    }
+
+    private static String extractToken(String body) {
+        Matcher matcher = TOKEN_PATTERN.matcher(body);
+        assertThat(matcher.find()).as("响应中应包含 token: " + body).isTrue();
+        return matcher.group(1);
+    }
+
+    private static String extractCode(String body) {
+        Matcher matcher = CODE_PATTERN.matcher(body);
+        assertThat(matcher.find()).isTrue();
+        return matcher.group(1);
+    }
+
+    private static String encode(String value) {
+        return URLEncoder.encode(value, StandardCharsets.UTF_8);
+    }
+
+    private static String escapeJson(String value) {
+        return value.replace("\\", "\\\\").replace("\"", "\\\"");
+    }
+
+    private static Path createWorkDirectory() {
+        try {
+            return Files.createTempDirectory("file-hub-auth-test-");
+        } catch (IOException e) {
+            throw new ExceptionInInitializerError(e);
+        }
+    }
+}

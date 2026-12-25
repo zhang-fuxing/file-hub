@@ -3,6 +3,7 @@ package cn.com.zhangfuxing.filehub.desktop.data
 import cn.com.zhangfuxing.filehub.desktop.util.ServerUrls
 import com.google.gson.Gson
 import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.Interceptor
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import retrofit2.HttpException
@@ -13,21 +14,35 @@ import java.util.concurrent.TimeUnit
 
 class ApiException(val statusCode: Int, override val message: String) : Exception(message)
 
-class ApiClient {
+class ApiClient(private val settingsStore: SettingsStore) {
 
     private val gson = Gson()
     private val apiCache = ConcurrentHashMap<String, FileHubApi>()
+
+    private val authInterceptor = Interceptor { chain ->
+        val token = settingsStore.authToken
+        val request = if (token.isNotBlank()) {
+            chain.request().newBuilder()
+                .header("Authorization", "Bearer $token")
+                .build()
+        } else {
+            chain.request()
+        }
+        chain.proceed(request)
+    }
 
     val apiHttpClient: OkHttpClient = OkHttpClient.Builder()
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(60, TimeUnit.SECONDS)
         .writeTimeout(120, TimeUnit.SECONDS)
+        .addInterceptor(authInterceptor)
         .build()
 
     val transferHttpClient: OkHttpClient = OkHttpClient.Builder()
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(0, TimeUnit.SECONDS)
         .writeTimeout(0, TimeUnit.SECONDS)
+        .addInterceptor(authInterceptor)
         .build()
 
     fun api(baseUrl: String): FileHubApi {

@@ -12,6 +12,15 @@ import retrofit2.http.Query
 
 interface FileHubApi {
 
+    @GET("api/auth/status")
+    suspend fun authStatus(): AuthStatus
+
+    @POST("api/auth/login")
+    suspend fun login(@Body request: LoginRequest): LoginResponse
+
+    @POST("api/auth/logout")
+    suspend fun logout(): Response<Unit>
+
     @GET("api/admin/roots")
     suspend fun roots(): List<RootInfo>
 

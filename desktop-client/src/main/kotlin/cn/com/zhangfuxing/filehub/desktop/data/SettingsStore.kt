@@ -11,6 +11,7 @@ import java.nio.file.StandardCopyOption
 data class PersistedSettings(
     val baseUrl: String = "",
     val serverHistory: List<String> = emptyList(),
+    val authToken: String = "",
     val appearance: AppearanceSettings = AppearanceSettings(),
     val autoClearCompletedTransfers: Boolean = false,
     val browserViewMode: BrowserViewMode = BrowserViewMode.LIST,
@@ -86,6 +87,12 @@ class SettingsStore(val configDir: Path = defaultConfigDir()) {
         get() = state.baseUrl
         set(value) {
             update { it.copy(baseUrl = value) }
+        }
+
+    var authToken: String
+        get() = state.authToken
+        set(value) {
+            update { it.copy(authToken = value) }
         }
 
     fun loadServerHistory(): List<String> = state.serverHistory

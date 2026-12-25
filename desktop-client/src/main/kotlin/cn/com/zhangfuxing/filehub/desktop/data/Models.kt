@@ -8,7 +8,38 @@ data class RootInfo(
     val path: String = "",
     val source: String = "static",
     val editable: Boolean = false,
-    val missingPolicy: String = "fail"
+    val missingPolicy: String = "fail",
+    val permissions: List<String> = emptyList()
+)
+
+@Serializable
+data class AuthUser(
+    val id: Long = 0L,
+    val username: String = "",
+    val displayName: String = "",
+    val role: String = "USER",
+    val enabled: Boolean = true,
+    val mustChangePassword: Boolean = false
+)
+
+@Serializable
+data class AuthStatus(
+    val enabled: Boolean = false,
+    val authenticated: Boolean = false,
+    val user: AuthUser? = null
+)
+
+@Serializable
+data class LoginRequest(
+    val username: String,
+    val password: String
+)
+
+@Serializable
+data class LoginResponse(
+    val token: String = "",
+    val expiresAt: String? = null,
+    val user: AuthUser? = null
 )
 
 @Serializable

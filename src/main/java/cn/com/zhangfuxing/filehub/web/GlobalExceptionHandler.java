@@ -7,6 +7,7 @@ import cn.com.zhangfuxing.filehub.exception.ForbiddenException;
 import cn.com.zhangfuxing.filehub.exception.InvalidDownloadRequestException;
 import cn.com.zhangfuxing.filehub.exception.OperationFailedException;
 import cn.com.zhangfuxing.filehub.exception.PayloadTooLargeException;
+import cn.com.zhangfuxing.filehub.exception.ResourceNotFoundException;
 import cn.com.zhangfuxing.filehub.exception.UnauthorizedException;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
@@ -35,6 +36,11 @@ public class GlobalExceptionHandler {
     @ExceptionHandler(DocumentChangedException.class)
     public ResponseEntity<ApiError> handleDocumentChanged(DocumentChangedException e) {
         return build(HttpStatus.GONE, "FILE_CHANGED", e.getMessage());
+    }
+
+    @ExceptionHandler(ResourceNotFoundException.class)
+    public ResponseEntity<ApiError> handleResourceNotFound(ResourceNotFoundException e) {
+        return build(HttpStatus.NOT_FOUND, "NOT_FOUND", e.getMessage());
     }
 
     @ExceptionHandler(UnauthorizedException.class)

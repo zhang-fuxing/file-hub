@@ -38,6 +38,8 @@ public class FileHubProperties {
 
     private Thumbnail thumbnail = new Thumbnail();
 
+    private Auth auth = new Auth();
+
     public String getBaseUrl() {
         return baseUrl;
     }
@@ -132,6 +134,67 @@ public class FileHubProperties {
 
     public void setThumbnail(Thumbnail thumbnail) {
         this.thumbnail = thumbnail;
+    }
+
+    public Auth getAuth() {
+        return auth;
+    }
+
+    public void setAuth(Auth auth) {
+        this.auth = auth;
+    }
+
+    public static class Auth {
+
+        private boolean enabled = false;
+
+        private String dbPath = "./data/auth.db";
+
+        private Duration sessionTtl = Duration.ofDays(7);
+
+        private String bootstrapAdminUsername = "admin";
+
+        private String bootstrapAdminPassword = "";
+
+        public boolean isEnabled() {
+            return enabled;
+        }
+
+        public void setEnabled(boolean enabled) {
+            this.enabled = enabled;
+        }
+
+        public String getDbPath() {
+            return dbPath;
+        }
+
+        public void setDbPath(String dbPath) {
+            this.dbPath = dbPath;
+        }
+
+        public Duration getSessionTtl() {
+            return sessionTtl;
+        }
+
+        public void setSessionTtl(Duration sessionTtl) {
+            this.sessionTtl = sessionTtl;
+        }
+
+        public String getBootstrapAdminUsername() {
+            return bootstrapAdminUsername;
+        }
+
+        public void setBootstrapAdminUsername(String bootstrapAdminUsername) {
+            this.bootstrapAdminUsername = bootstrapAdminUsername;
+        }
+
+        public String getBootstrapAdminPassword() {
+            return bootstrapAdminPassword;
+        }
+
+        public void setBootstrapAdminPassword(String bootstrapAdminPassword) {
+            this.bootstrapAdminPassword = bootstrapAdminPassword;
+        }
     }
 
     public static class Store {

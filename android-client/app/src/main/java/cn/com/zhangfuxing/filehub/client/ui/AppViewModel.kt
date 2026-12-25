@@ -16,6 +16,7 @@ import cn.com.zhangfuxing.filehub.client.FileHubApplication
 import cn.com.zhangfuxing.filehub.client.data.ApiClient
 import cn.com.zhangfuxing.filehub.client.data.ApiException
 import cn.com.zhangfuxing.filehub.client.data.AppearanceSettings
+import cn.com.zhangfuxing.filehub.client.data.AuthUser
 import cn.com.zhangfuxing.filehub.client.data.BackgroundMode
 import cn.com.zhangfuxing.filehub.client.data.BrowseResponse
 import cn.com.zhangfuxing.filehub.client.data.BrowserViewMode
@@ -25,6 +26,7 @@ import cn.com.zhangfuxing.filehub.client.data.DownloadStatus
 import cn.com.zhangfuxing.filehub.client.data.DownloadTask
 import cn.com.zhangfuxing.filehub.client.data.FileEntry
 import cn.com.zhangfuxing.filehub.client.data.InitUploadRequest
+import cn.com.zhangfuxing.filehub.client.data.LoginRequest
 import cn.com.zhangfuxing.filehub.client.data.RootChangeResult
 import cn.com.zhangfuxing.filehub.client.data.RefreshThumbnailRequest
 import cn.com.zhangfuxing.filehub.client.data.RootInfo
@@ -92,6 +94,15 @@ data class BrowserState(
     val thumbnailRevisions: Map<String, Int> = emptyMap()
 )
 
+data class AuthState(
+    val checking: Boolean = true,
+    val enabled: Boolean = false,
+    val authenticated: Boolean = false,
+    val user: AuthUser? = null,
+    val submitting: Boolean = false,
+    val error: String? = null
+)
+
 sealed interface MediaTarget {
     data class ImageViewer(val images: List<FileEntry>, val initialIndex: Int) : MediaTarget
     data class VideoPlayer(
@@ -110,6 +121,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         get() = app.graph
 
     val baseUrl = MutableStateFlow(graph.settingsStore.baseUrl)
+
+    private val _auth = MutableStateFlow(AuthState(checking = baseUrl.value.isNotBlank()))
+    val auth: StateFlow<AuthState> = _auth.asStateFlow()
 
     private val _serverHistory = MutableStateFlow(graph.settingsStore.loadServerHistory())
     val serverHistory: StateFlow<List<String>> = _serverHistory.asStateFlow()
@@ -150,8 +164,154 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         cleanupCompletedTransfersIfEnabled()
         if (baseUrl.value.isNotBlank()) {
             rememberServer(baseUrl.value)
-            refreshRootsAndBrowse()
+            checkAuth()
+        } else {
+            _auth.value = AuthState(checking = false)
         }
+    }
+
+    // ---------- 认证 ----------
+
+    private fun checkAuth() {
+        val url = baseUrl.value
+        if (url.isBlank()) {
+            _auth.value = AuthState(checking = false)
+            return
+        }
+        viewModelScope.launch {
+            _auth.update { it.copy(checking = true, error = null) }
+            try {
+                val status = graph.apiClient.api(url).authStatus()
+                when {
+                    status.enabled && status.authenticated -> {
+                        _auth.value = AuthState(
+                            checking = false,
+                            enabled = true,
+                            authenticated = true,
+                            user = status.user
+                        )
+                        refreshRootsAndBrowse()
+                    }
+                    status.enabled -> {
+                        graph.settingsStore.authToken = ""
+                        _auth.value = AuthState(
+                            checking = false,
+                            enabled = true,
+                            authenticated = false
+                        )
+                    }
+                    else -> {
+                        graph.settingsStore.authToken = ""
+                        _auth.value = AuthState(
+                            checking = false,
+                            enabled = false,
+                            authenticated = true
+                        )
+                        refreshRootsAndBrowse()
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                // 旧版服务端没有认证接口或网络暂不可用时按无认证处理，让浏览页展示连接错误
+                _auth.value = AuthState(
+                    checking = false,
+                    enabled = false,
+                    authenticated = true
+                )
+                refreshRootsAndBrowse()
+            }
+        }
+    }
+
+    fun login(username: String, password: String) {
+        if (_auth.value.submitting) return
+        val trimmedUsername = username.trim()
+        if (trimmedUsername.isEmpty() || password.isEmpty()) {
+            _auth.update { it.copy(error = "请输入用户名和密码") }
+            return
+        }
+        val url = baseUrl.value
+        if (url.isBlank()) return
+        viewModelScope.launch {
+            _auth.update { it.copy(submitting = true, error = null) }
+            try {
+                val result = graph.apiClient.api(url).login(LoginRequest(trimmedUsername, password))
+                if (result.token.isBlank()) {
+                    throw IllegalStateException("服务端未返回登录凭证")
+                }
+                graph.settingsStore.authToken = result.token
+                _auth.value = AuthState(
+                    checking = false,
+                    enabled = true,
+                    authenticated = true,
+                    user = result.user,
+                    submitting = false
+                )
+                _browser.value = BrowserState()
+                refreshRootsAndBrowse()
+            } catch (e: Exception) {
+                val mapped = mapFailure(e)
+                _auth.update {
+                    it.copy(
+                        submitting = false,
+                        error = errorMessage(mapped)
+                    )
+                }
+            }
+        }
+    }
+
+    fun clearAuthError() {
+        _auth.update { if (it.error != null) it.copy(error = null) else it }
+    }
+
+    fun logout() {
+        val api = api()
+        viewModelScope.launch {
+            runCatching { api.logout() }
+            graph.settingsStore.authToken = ""
+            uploadJobs.values.forEach { it.cancel() }
+            downloadJobs.values.forEach { it.cancel() }
+            _mediaTarget.value = null
+            _browser.value = BrowserState()
+            _auth.value = AuthState(
+                checking = false,
+                enabled = true,
+                authenticated = false
+            )
+        }
+    }
+
+    private fun onSessionExpired() {
+        if (!_auth.value.enabled || _auth.value.submitting) return
+        if (!_auth.value.authenticated && _auth.value.user == null) return
+        graph.settingsStore.authToken = ""
+        _mediaTarget.value = null
+        _browser.value = BrowserState()
+        _auth.value = AuthState(
+            checking = false,
+            enabled = true,
+            authenticated = false,
+            error = "登录已失效，请重新登录"
+        )
+    }
+
+    fun isAdmin(): Boolean = !_auth.value.enabled || _auth.value.user?.role == "ADMIN"
+
+    fun rootPermissions(rootName: String?): List<String> {
+        if (!_auth.value.enabled) return listOf("READ", "WRITE", "DELETE")
+        val root = _browser.value.roots.firstOrNull { it.name == rootName } ?: return emptyList()
+        return root.permissions
+    }
+
+    fun canWriteRoot(rootName: String?): Boolean = rootPermissions(rootName).contains("WRITE")
+
+    fun canDeleteEntry(entry: FileEntry): Boolean = rootPermissions(entry.root).contains("DELETE")
+
+    fun canWriteCurrentRoot(): Boolean {
+        val state = _browser.value
+        return state.selectedRoot != null && canWriteRoot(state.selectedRoot)
     }
 
     private fun postMessage(message: String) {
@@ -165,7 +325,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         return try {
             api().block()
         } catch (e: HttpException) {
-            throw graph.apiClient.parseError(e)
+            val mapped = graph.apiClient.parseError(e)
+            if (mapped.statusCode == 401) onSessionExpired()
+            throw mapped
         }
     }
 
@@ -178,7 +340,11 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun mapFailure(error: Throwable, baseUrlUsed: String = baseUrl.value): Throwable {
-        if (error is HttpException) return graph.apiClient.parseError(error)
+        if (error is HttpException) {
+            val mapped = graph.apiClient.parseError(error)
+            if (mapped.statusCode == 401) onSessionExpired()
+            return mapped
+        }
         return error
     }
 
@@ -193,6 +359,11 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             val result = runCatching {
                 val api = graph.apiClient.api(normalized)
+                val status = runCatching { api.authStatus() }.getOrNull()
+                if (status?.enabled == true && !status.authenticated) {
+                    rememberServer(normalized)
+                    return@runCatching "连接成功，该服务已开启访问认证，保存地址后请登录"
+                }
                 val roots = api.roots()
                 val options = try {
                     api.rootOptions()
@@ -223,10 +394,18 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
         val normalized = SettingsStore.normalizeBaseUrl(input)
         rememberServer(normalized)
+        val changed = graph.settingsStore.baseUrl != normalized
         graph.settingsStore.baseUrl = normalized
+        if (changed) {
+            graph.settingsStore.authToken = ""
+            uploadJobs.values.forEach { it.cancel() }
+            downloadJobs.values.forEach { it.cancel() }
+            _mediaTarget.value = null
+        }
         baseUrl.value = normalized
         _browser.value = BrowserState()
-        refreshRootsAndBrowse()
+        _auth.value = AuthState(checking = true)
+        checkAuth()
         return true
     }
 
@@ -629,6 +808,15 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             onResult(Result.failure(IllegalArgumentException("文件夹名称不能为空，且不能包含斜杠")))
             return
         }
+        val selectedRoot = _browser.value.selectedRoot
+        if (selectedRoot == null) {
+            onResult(Result.failure(IllegalStateException("请先进入一个共享目录")))
+            return
+        }
+        if (!canWriteRoot(selectedRoot)) {
+            onResult(Result.failure(ApiException(403, "当前共享目录没有写入权限")))
+            return
+        }
         viewModelScope.launch {
             val result = runCatching {
                 val state = _browser.value
@@ -650,6 +838,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun deleteFile(entry: FileEntry, onResult: (Result<Unit>) -> Unit) {
+        if (!canDeleteEntry(entry)) {
+            onResult(Result.failure(ApiException(403, "当前共享目录没有删除权限")))
+            return
+        }
         viewModelScope.launch {
             val result = runCatching {
                 val response = api().deleteFile(entry.root, entry.path)
@@ -858,6 +1050,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     fun mediaUrl(entry: FileEntry): String =
         graph.apiClient.mediaUrl(baseUrl.value, entry.root, entry.path)
 
+    fun currentAuthToken(): String = graph.settingsStore.authToken
+
     fun thumbnailUrl(entry: FileEntry): String {
         val version = _browser.value.thumbnailRevisions[thumbnailKey(entry)] ?: 0
         return graph.apiClient.thumbnailUrl(baseUrl.value, entry.root, entry.path, version = version)
@@ -880,6 +1074,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         timeSeconds: Double?,
         onResult: (Result<ThumbnailInfo>) -> Unit
     ) {
+        if (!canWriteRoot(entry.root)) {
+            onResult(Result.failure(ApiException(403, "当前共享目录没有修改封面权限")))
+            return
+        }
         viewModelScope.launch {
             val result = runCatching {
                 apiCall { refreshThumbnail(RefreshThumbnailRequest(entry.root, entry.path, timeSeconds)) }
@@ -939,6 +1137,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             postMessage("请先进入一个共享目录再上传")
             return
         }
+        if (!canWriteRoot(root)) {
+            postMessage("当前共享目录只有只读权限，无法上传")
+            return
+        }
         try {
             context.contentResolver.takePersistableUriPermission(
                 uri,
@@ -972,6 +1174,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         val state = _browser.value
         val root = state.selectedRoot ?: run {
             postMessage("请先进入一个共享目录再上传")
+            return
+        }
+        if (!canWriteRoot(root)) {
+            postMessage("当前共享目录只有只读权限，无法上传")
             return
         }
         try {
@@ -1293,6 +1499,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     graph.apiClient.transferHttpClient.newCall(requestBuilder.build()).execute().use { response ->
                         if (response.code == 416) {
                             // 可能已完整下载，交由后续复制处理
+                        } else if (response.code == 401) {
+                            onSessionExpired()
+                            throw IOException("未登录或登录已失效")
                         } else if (!response.isSuccessful) {
                             throw IOException("下载失败：HTTP ${response.code}")
                         } else {

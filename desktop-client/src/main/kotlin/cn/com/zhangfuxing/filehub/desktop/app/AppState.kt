@@ -3,6 +3,7 @@ package cn.com.zhangfuxing.filehub.desktop.app
 import cn.com.zhangfuxing.filehub.desktop.data.ApiClient
 import cn.com.zhangfuxing.filehub.desktop.data.ApiException
 import cn.com.zhangfuxing.filehub.desktop.data.AppearanceSettings
+import cn.com.zhangfuxing.filehub.desktop.data.AuthUser
 import cn.com.zhangfuxing.filehub.desktop.data.BackgroundMode
 import cn.com.zhangfuxing.filehub.desktop.data.BrowserViewMode
 import cn.com.zhangfuxing.filehub.desktop.data.CreateDirectoryRequest
@@ -12,6 +13,7 @@ import cn.com.zhangfuxing.filehub.desktop.data.DownloadTask
 import cn.com.zhangfuxing.filehub.desktop.data.FileEntry
 import cn.com.zhangfuxing.filehub.desktop.data.FileHubApi
 import cn.com.zhangfuxing.filehub.desktop.data.InitUploadRequest
+import cn.com.zhangfuxing.filehub.desktop.data.LoginRequest
 import cn.com.zhangfuxing.filehub.desktop.data.RefreshThumbnailRequest
 import cn.com.zhangfuxing.filehub.desktop.data.RootChangeResult
 import cn.com.zhangfuxing.filehub.desktop.data.RootInfo
@@ -44,6 +46,7 @@ import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
+import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.Request
 import okhttp3.RequestBody
@@ -83,6 +86,15 @@ data class BrowserState(
     val thumbnailRevisions: Map<String, Int> = emptyMap()
 )
 
+data class AuthState(
+    val checking: Boolean = true,
+    val enabled: Boolean = false,
+    val authenticated: Boolean = false,
+    val user: AuthUser? = null,
+    val submitting: Boolean = false,
+    val error: String? = null
+)
+
 sealed interface MediaTarget {
     data class ImageViewer(val images: List<FileEntry>, val initialIndex: Int) : MediaTarget
     data class VideoPlayer(
@@ -98,13 +110,16 @@ sealed interface MediaTarget {
  */
 class AppState(
     val settingsStore: SettingsStore = SettingsStore(),
-    val apiClient: ApiClient = ApiClient()
+    val apiClient: ApiClient = ApiClient(settingsStore)
 ) {
     val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
     val configDir: Path get() = settingsStore.configDir
 
     val baseUrl = MutableStateFlow(settingsStore.baseUrl)
+
+    private val _auth = MutableStateFlow(AuthState(checking = baseUrl.value.isNotBlank()))
+    val auth: StateFlow<AuthState> = _auth.asStateFlow()
 
     private val _serverHistory = MutableStateFlow(settingsStore.loadServerHistory())
     val serverHistory: StateFlow<List<String>> = _serverHistory.asStateFlow()
@@ -145,7 +160,9 @@ class AppState(
         cleanupCompletedTransfersIfEnabled()
         if (baseUrl.value.isNotBlank()) {
             rememberServer(baseUrl.value)
-            refreshRootsAndBrowse()
+            checkAuth()
+        } else {
+            _auth.value = AuthState(checking = false)
         }
     }
 
@@ -163,7 +180,9 @@ class AppState(
         return try {
             api().block()
         } catch (e: HttpException) {
-            throw apiClient.parseError(e)
+            val mapped = apiClient.parseError(e)
+            if (mapped.statusCode == 401) onSessionExpired()
+            throw mapped
         }
     }
 
@@ -176,9 +195,153 @@ class AppState(
     }
 
     private fun mapFailure(error: Throwable): Throwable {
-        if (error is HttpException) return apiClient.parseError(error)
+        if (error is HttpException) {
+            val mapped = apiClient.parseError(error)
+            if (mapped.statusCode == 401) onSessionExpired()
+            return mapped
+        }
         return error
     }
+
+    // ---------- 认证 ----------
+
+    private fun checkAuth() {
+        val url = baseUrl.value
+        if (url.isBlank()) {
+            _auth.value = AuthState(checking = false)
+            return
+        }
+        scope.launch {
+            _auth.update { it.copy(checking = true, error = null) }
+            try {
+                val status = apiClient.api(url).authStatus()
+                when {
+                    status.enabled && status.authenticated -> {
+                        _auth.value = AuthState(
+                            checking = false,
+                            enabled = true,
+                            authenticated = true,
+                            user = status.user
+                        )
+                        refreshRootsAndBrowse()
+                    }
+                    status.enabled -> {
+                        settingsStore.authToken = ""
+                        _auth.value = AuthState(
+                            checking = false,
+                            enabled = true,
+                            authenticated = false
+                        )
+                    }
+                    else -> {
+                        settingsStore.authToken = ""
+                        _auth.value = AuthState(
+                            checking = false,
+                            enabled = false,
+                            authenticated = true
+                        )
+                        refreshRootsAndBrowse()
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                // 旧版服务端没有认证接口或网络暂不可用时按无认证处理，让浏览页展示连接错误
+                _auth.value = AuthState(
+                    checking = false,
+                    enabled = false,
+                    authenticated = true
+                )
+                refreshRootsAndBrowse()
+            }
+        }
+    }
+
+    fun login(username: String, password: String) {
+        if (_auth.value.submitting) return
+        val trimmedUsername = username.trim()
+        if (trimmedUsername.isEmpty() || password.isEmpty()) {
+            _auth.update { it.copy(error = "请输入用户名和密码") }
+            return
+        }
+        val url = baseUrl.value
+        if (url.isBlank()) return
+        scope.launch {
+            _auth.update { it.copy(submitting = true, error = null) }
+            try {
+                val result = apiClient.api(url).login(LoginRequest(trimmedUsername, password))
+                if (result.token.isBlank()) {
+                    throw IllegalStateException("服务端未返回登录凭证")
+                }
+                settingsStore.authToken = result.token
+                _auth.value = AuthState(
+                    checking = false,
+                    enabled = true,
+                    authenticated = true,
+                    user = result.user,
+                    submitting = false
+                )
+                _browser.value = BrowserState()
+                refreshRootsAndBrowse()
+            } catch (e: Exception) {
+                val mapped = mapFailure(e)
+                _auth.update {
+                    it.copy(
+                        submitting = false,
+                        error = errorMessage(mapped)
+                    )
+                }
+            }
+        }
+    }
+
+    fun clearAuthError() {
+        _auth.update { if (it.error != null) it.copy(error = null) else it }
+    }
+
+    fun logout() {
+        scope.launch {
+            runCatching { api().logout() }
+            settingsStore.authToken = ""
+            uploadJobs.values.forEach { it.cancel() }
+            downloadJobs.values.forEach { it.cancel() }
+            _mediaTarget.value = null
+            _browser.value = BrowserState()
+            _auth.value = AuthState(
+                checking = false,
+                enabled = true,
+                authenticated = false
+            )
+        }
+    }
+
+    private fun onSessionExpired() {
+        if (!_auth.value.enabled || _auth.value.submitting) return
+        if (!_auth.value.authenticated && _auth.value.user == null) return
+        settingsStore.authToken = ""
+        _mediaTarget.value = null
+        _browser.value = BrowserState()
+        _auth.value = AuthState(
+            checking = false,
+            enabled = true,
+            authenticated = false,
+            error = "登录已失效，请重新登录"
+        )
+    }
+
+    fun isAdmin(): Boolean = !_auth.value.enabled || _auth.value.user?.role == "ADMIN"
+
+    fun rootPermissions(rootName: String?): List<String> {
+        if (!_auth.value.enabled) return listOf("READ", "WRITE", "DELETE")
+        val root = _browser.value.roots.firstOrNull { it.name == rootName } ?: return emptyList()
+        return root.permissions
+    }
+
+    fun canWriteRoot(rootName: String?): Boolean = rootPermissions(rootName).contains("WRITE")
+
+    fun canDeleteEntry(entry: FileEntry): Boolean = rootPermissions(entry.root).contains("DELETE")
+
+    fun currentAuthToken(): String = settingsStore.authToken
 
     // ---------- 服务器配置 ----------
 
@@ -189,6 +352,11 @@ class AppState(
         val normalized = ServerUrls.normalize(input)
         return runCatching {
             val api = apiClient.api(normalized)
+            val status = runCatching { api.authStatus() }.getOrNull()
+            if (status?.enabled == true && !status.authenticated) {
+                rememberServer(normalized)
+                return@runCatching "连接成功，该服务已开启访问认证，保存地址后请登录"
+            }
             val roots = api.roots()
             val options = try {
                 api.rootOptions()
@@ -217,10 +385,18 @@ class AppState(
         }
         val normalized = ServerUrls.normalize(input)
         rememberServer(normalized)
+        val changed = settingsStore.baseUrl != normalized
         settingsStore.baseUrl = normalized
+        if (changed) {
+            settingsStore.authToken = ""
+            uploadJobs.values.forEach { it.cancel() }
+            downloadJobs.values.forEach { it.cancel() }
+            _mediaTarget.value = null
+        }
         baseUrl.value = normalized
         _browser.value = BrowserState()
-        refreshRootsAndBrowse()
+        _auth.value = AuthState(checking = true)
+        checkAuth()
         return true
     }
 
@@ -624,6 +800,9 @@ class AppState(
         }
         val state = _browser.value
         val root = state.selectedRoot ?: return Result.failure(IllegalStateException("请先进入一个共享目录"))
+        if (!canWriteRoot(root)) {
+            return Result.failure(ApiException(403, "当前共享目录没有写入权限"))
+        }
         val result = runCatching {
             apiCall {
                 createDirectory(CreateDirectoryRequest(root, joinPath(state.path, trimmed)))
@@ -641,6 +820,9 @@ class AppState(
     }
 
     suspend fun deleteFile(entry: FileEntry): Result<Unit> {
+        if (!canDeleteEntry(entry)) {
+            return Result.failure(ApiException(403, "当前共享目录没有删除权限"))
+        }
         val result = runCatching {
             val response = api().deleteFile(entry.root, entry.path)
             if (!response.isSuccessful) {
@@ -822,12 +1004,23 @@ class AppState(
         _mediaTarget.value = null
     }
 
+    private fun withMediaToken(url: String): String {
+        val token = settingsStore.authToken
+        if (token.isBlank()) return url
+        return url.toHttpUrl().newBuilder()
+            .addQueryParameter("access_token", token)
+            .build()
+            .toString()
+    }
+
     fun mediaUrl(entry: FileEntry): String =
-        apiClient.mediaUrl(baseUrl.value, entry.root, entry.path)
+        withMediaToken(apiClient.mediaUrl(baseUrl.value, entry.root, entry.path))
 
     fun thumbnailUrl(entry: FileEntry, size: Int = 320): String {
         val version = _browser.value.thumbnailRevisions[thumbnailKey(entry)] ?: 0
-        return apiClient.thumbnailUrl(baseUrl.value, entry.root, entry.path, size = size, version = version)
+        return withMediaToken(
+            apiClient.thumbnailUrl(baseUrl.value, entry.root, entry.path, size = size, version = version)
+        )
     }
 
     suspend fun loadThumbnailMeta(entry: FileEntry): Result<ThumbnailInfo> {
@@ -840,6 +1033,9 @@ class AppState(
     }
 
     suspend fun refreshThumbnail(entry: FileEntry, timeSeconds: Double?): Result<ThumbnailInfo> {
+        if (!canWriteRoot(entry.root)) {
+            return Result.failure(ApiException(403, "当前共享目录没有修改封面权限"))
+        }
         val result = runCatching {
             apiCall { refreshThumbnail(RefreshThumbnailRequest(entry.root, entry.path, timeSeconds)) }
         }.fold(
@@ -896,6 +1092,10 @@ class AppState(
             postMessage("请先进入一个共享目录再上传")
             return
         }
+        if (!canWriteRoot(root)) {
+            postMessage("当前共享目录只有只读权限，无法上传")
+            return
+        }
         val valid = files.filter { it.isFile }
         if (valid.isEmpty()) {
             postMessage("没有可上传的文件")
@@ -929,6 +1129,10 @@ class AppState(
         val state = _browser.value
         val root = state.selectedRoot ?: run {
             postMessage("请先进入一个共享目录再上传")
+            return
+        }
+        if (!canWriteRoot(root)) {
+            postMessage("当前共享目录只有只读权限，无法上传")
             return
         }
         if (!dir.isDirectory) {
@@ -1250,6 +1454,9 @@ class AppState(
                     apiClient.transferHttpClient.newCall(requestBuilder.build()).execute().use { response ->
                         if (response.code == 416) {
                             // 可能已完整下载，交由后续移动处理
+                        } else if (response.code == 401) {
+                            onSessionExpired()
+                            throw IOException("未登录或登录已失效")
                         } else if (!response.isSuccessful) {
                             throw IOException("下载失败：HTTP ${response.code}")
                         } else {

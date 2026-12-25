@@ -1,6 +1,6 @@
 <script setup>
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
-import { adminApi } from './api.js'
+import { adminApi, authApi, setUnauthorizedHandler } from './api.js'
 import AppIcon from './components/AppIcon.vue'
 import FileThumbnail from './components/FileThumbnail.vue'
 import {
@@ -111,6 +111,52 @@ const deletingRoot = ref(false)
 const rootDeleteError = ref('')
 let rootManageToken = 0
 
+const authState = reactive({
+  loading: true,
+  enabled: false,
+  authenticated: false,
+  user: null
+})
+const loginForm = reactive({
+  username: '',
+  password: '',
+  error: '',
+  submitting: false
+})
+const userManageModal = ref(false)
+const users = ref([])
+const userManageRoots = ref([])
+const loadingUsers = ref(false)
+const userManageError = ref('')
+const userFormVisible = ref(false)
+const creatingUser = ref(false)
+const userFormError = ref('')
+const userForm = reactive({
+  username: '',
+  displayName: '',
+  password: '',
+  role: 'USER'
+})
+const permissionEditor = reactive({
+  visible: false,
+  userId: null,
+  username: '',
+  saving: false,
+  error: '',
+  values: {}
+})
+const passwordEditor = reactive({
+  visible: false,
+  userId: null,
+  username: '',
+  password: '',
+  saving: false,
+  error: ''
+})
+let uploadsInitialized = false
+
+const isAdmin = computed(() => !authState.enabled || authState.user?.role === 'ADMIN')
+
 const toast = reactive({ visible: false, message: '', type: 'info' })
 let toastTimer = null
 let unsubscribeFiles = null
@@ -156,6 +202,32 @@ const resultSummaryText = computed(() => {
 
 const activeTaskCount = computed(() => uploadState.tasks.filter((task) => task.status !== 'done').length)
 const doneTaskCount = computed(() => uploadState.tasks.filter((task) => task.status === 'done').length)
+
+function rootInfo(rootName) {
+  return roots.value.find((root) => root.name === rootName)
+}
+
+function canRoot(rootName, permission) {
+  if (!authState.enabled) return true
+  const root = rootInfo(rootName)
+  if (!root) return false
+  const permissions = Array.isArray(root.permissions) ? root.permissions : []
+  return permissions.includes(permission)
+}
+
+function canWriteCurrentRoot() {
+  return Boolean(currentRoot.value) && canRoot(currentRoot.value, 'WRITE')
+}
+
+function canDeleteEntry(entry) {
+  return canRoot(entryRoot(entry), 'DELETE')
+}
+
+function canManageCurrentRoot() {
+  return Boolean(currentRoot.value) && canRoot(currentRoot.value, 'WRITE')
+}
+
+const currentRootReadOnly = computed(() => Boolean(currentRoot.value) && !canWriteCurrentRoot())
 
 const virtualHeight = computed(() => entries.value.length * ROW_HEIGHT)
 
@@ -675,6 +747,296 @@ function retryLoadMore() {
   loadMore()
 }
 
+function ensureUploadsInitialized() {
+  if (uploadsInitialized) return
+  uploadsInitialized = true
+  initializeUploads()
+}
+
+function resetWorkspaceState() {
+  if (activeController) activeController.abort()
+  browseToken++
+  roots.value = []
+  currentRoot.value = ''
+  currentPath.value = ''
+  entries.value = []
+  total.value = 0
+  hasMore.value = false
+  searchInput.value = ''
+  activeQuery.keyword = ''
+  activeQuery.scope = 'all'
+  scopeInput.value = 'all'
+  errorMessage.value = ''
+  loadMoreError.value = ''
+  loadingInitial.value = false
+  loadingMore.value = false
+  rootManageModal.value = false
+  userManageModal.value = false
+  newFolderModal.value = false
+  pendingDelete.value = null
+  coverDialog.visible = false
+}
+
+async function afterAuthenticated() {
+  ensureUploadsInitialized()
+  await loadRoots()
+}
+
+async function bootstrapAuth() {
+  authState.loading = true
+  try {
+    const status = await authApi.status()
+    authState.enabled = Boolean(status?.enabled)
+    authState.authenticated = Boolean(status?.authenticated)
+    authState.user = status?.user || null
+  } catch {
+    // 兼容旧版服务端没有认证接口的情况，按无认证处理
+    authState.enabled = false
+    authState.authenticated = false
+    authState.user = null
+  } finally {
+    authState.loading = false
+  }
+  if (authState.enabled && !authState.authenticated) {
+    loadingRoots.value = false
+    return
+  }
+  await afterAuthenticated()
+}
+
+async function submitLogin() {
+  if (loginForm.submitting) return
+  const username = loginForm.username.trim()
+  const password = loginForm.password
+  if (!username || !password) {
+    loginForm.error = '请输入用户名和密码'
+    return
+  }
+  loginForm.submitting = true
+  loginForm.error = ''
+  try {
+    const result = await authApi.login(username, password)
+    authState.enabled = true
+    authState.authenticated = true
+    authState.user = result?.user || null
+    loginForm.password = ''
+    loginForm.error = ''
+    await afterAuthenticated()
+  } catch (error) {
+    loginForm.error = error.message || '登录失败'
+  } finally {
+    loginForm.submitting = false
+  }
+}
+
+async function logout() {
+  try {
+    await authApi.logout()
+  } catch {
+    // 会话可能已失效，仍清理前端状态
+  }
+  authState.authenticated = false
+  authState.user = null
+  loginForm.username = ''
+  loginForm.password = ''
+  loginForm.error = ''
+  resetWorkspaceState()
+  loadingRoots.value = false
+}
+
+function handleUnauthorized() {
+  if (!authState.enabled) return
+  if (!authState.authenticated) return
+  authState.authenticated = false
+  authState.user = null
+  loginForm.error = '登录已失效，请重新登录'
+  resetWorkspaceState()
+  loadingRoots.value = false
+}
+
+async function loadUsersAndRoots() {
+  loadingUsers.value = true
+  userManageError.value = ''
+  try {
+    const [userList, rootList] = await Promise.all([adminApi.users(), adminApi.roots()])
+    users.value = Array.isArray(userList) ? userList : []
+    userManageRoots.value = Array.isArray(rootList) ? rootList : []
+  } catch (error) {
+    userManageError.value = error.message || '加载用户列表失败'
+  } finally {
+    loadingUsers.value = false
+  }
+}
+
+function openUserManage() {
+  if (!isAdmin.value) return
+  userManageModal.value = true
+  userFormVisible.value = false
+  userFormError.value = ''
+  permissionEditor.visible = false
+  passwordEditor.visible = false
+  loadUsersAndRoots()
+}
+
+function closeUserManage() {
+  if (creatingUser.value || permissionEditor.saving || passwordEditor.saving) return
+  userManageModal.value = false
+  userFormVisible.value = false
+  permissionEditor.visible = false
+  passwordEditor.visible = false
+  userFormError.value = ''
+  userManageError.value = ''
+}
+
+function startAddUser() {
+  userForm.username = ''
+  userForm.displayName = ''
+  userForm.password = ''
+  userForm.role = 'USER'
+  userFormError.value = ''
+  permissionEditor.visible = false
+  passwordEditor.visible = false
+  userFormVisible.value = true
+}
+
+async function saveUser() {
+  if (creatingUser.value) return
+  const username = userForm.username.trim()
+  if (!username) {
+    userFormError.value = '请输入用户名'
+    return
+  }
+  if (!userForm.password || userForm.password.length < 4) {
+    userFormError.value = '密码长度至少 4 位'
+    return
+  }
+  creatingUser.value = true
+  userFormError.value = ''
+  try {
+    await adminApi.createUser({
+      username,
+      displayName: userForm.displayName.trim() || username,
+      password: userForm.password,
+      role: userForm.role,
+      enabled: true
+    })
+    userFormVisible.value = false
+    showToast(`已创建用户：${username}`, 'success')
+    await loadUsersAndRoots()
+  } catch (error) {
+    userFormError.value = error.message || '创建用户失败'
+  } finally {
+    creatingUser.value = false
+  }
+}
+
+async function toggleUserEnabled(user) {
+  try {
+    await adminApi.updateUser(user.id, {
+      displayName: user.displayName,
+      role: user.role,
+      enabled: !user.enabled
+    })
+    await loadUsersAndRoots()
+  } catch (error) {
+    showToast(error.message || '修改用户状态失败', 'error')
+  }
+}
+
+async function removeUser(user) {
+  if (!window.confirm(`确认删除用户「${user.username}」？该用户的登录会话和目录权限会一并删除。`)) return
+  try {
+    await adminApi.deleteUser(user.id)
+    showToast(`已删除用户：${user.username}`, 'success')
+    await loadUsersAndRoots()
+  } catch (error) {
+    showToast(error.message || '删除用户失败', 'error')
+  }
+}
+
+function permissionValue(rootName, permission) {
+  return Array.isArray(permissionEditor.values[rootName])
+    && permissionEditor.values[rootName].includes(permission)
+}
+
+function togglePermissionValue(rootName, permission, checked) {
+  const current = new Set(permissionEditor.values[rootName] || [])
+  if (checked) current.add(permission)
+  else current.delete(permission)
+  permissionEditor.values[rootName] = ['READ', 'WRITE', 'DELETE'].filter((item) => current.has(item))
+}
+
+function userPermissionSummary(user) {
+  if (user.role === 'ADMIN') return '全部共享目录（管理员）'
+  const entries = Object.entries(user.permissions || {})
+  if (!entries.length) return '未分配共享目录权限'
+  return entries.map(([root, perms]) => `${root}: ${perms.join(' / ')}`).join('；')
+}
+
+function openPermissionEditor(user) {
+  userFormVisible.value = false
+  passwordEditor.visible = false
+  permissionEditor.visible = true
+  permissionEditor.userId = user.id
+  permissionEditor.username = user.username
+  permissionEditor.error = ''
+  permissionEditor.values = {}
+  userManageRoots.value.forEach((root) => {
+    const existing = Array.isArray(user.permissions?.[root.name]) ? user.permissions[root.name] : []
+    permissionEditor.values[root.name] = [...existing]
+  })
+}
+
+async function savePermissionEditor() {
+  if (permissionEditor.saving || !permissionEditor.userId) return
+  permissionEditor.saving = true
+  permissionEditor.error = ''
+  const payload = {}
+  userManageRoots.value.forEach((root) => {
+    const permissions = permissionEditor.values[root.name] || []
+    if (permissions.length) payload[root.name] = permissions
+  })
+  try {
+    await adminApi.updateUserPermissions(permissionEditor.userId, payload)
+    permissionEditor.visible = false
+    showToast(`已更新用户权限：${permissionEditor.username}`, 'success')
+    await loadUsersAndRoots()
+  } catch (error) {
+    permissionEditor.error = error.message || '保存权限失败'
+  } finally {
+    permissionEditor.saving = false
+  }
+}
+
+function openPasswordEditor(user) {
+  userFormVisible.value = false
+  permissionEditor.visible = false
+  passwordEditor.visible = true
+  passwordEditor.userId = user.id
+  passwordEditor.username = user.username
+  passwordEditor.password = ''
+  passwordEditor.error = ''
+}
+
+async function savePasswordEditor() {
+  if (passwordEditor.saving || !passwordEditor.userId) return
+  if (!passwordEditor.password || passwordEditor.password.length < 4) {
+    passwordEditor.error = '密码长度至少 4 位'
+    return
+  }
+  passwordEditor.saving = true
+  passwordEditor.error = ''
+  try {
+    await adminApi.resetUserPassword(passwordEditor.userId, passwordEditor.password)
+    passwordEditor.visible = false
+    showToast(`已重置密码：${passwordEditor.username}`, 'success')
+  } catch (error) {
+    passwordEditor.error = error.message || '重置密码失败'
+  } finally {
+    passwordEditor.saving = false
+  }
+}
+
 async function loadRoots() {
   loadingRoots.value = true
   try {
@@ -1005,6 +1367,10 @@ function onFilesPicked(event) {
     warnNoUploadRoot()
     return
   }
+  if (!canWriteCurrentRoot()) {
+    showToast('当前共享目录只有只读权限，无法上传', 'error')
+    return
+  }
   addFiles(currentRoot.value, currentPath.value, files)
   showToast(`已添加上传任务：${files.length} 个文件`, 'info')
 }
@@ -1015,6 +1381,10 @@ function onFolderPicked(event) {
   if (!files.length) return
   if (!currentRoot.value) {
     warnNoUploadRoot()
+    return
+  }
+  if (!canWriteCurrentRoot()) {
+    showToast('当前共享目录只有只读权限，无法上传', 'error')
     return
   }
   addFiles(currentRoot.value, currentPath.value, files)
@@ -1029,12 +1399,20 @@ function handleDrop(event) {
     warnNoUploadRoot()
     return
   }
+  if (!canWriteCurrentRoot()) {
+    showToast('当前共享目录只有只读权限，无法上传', 'error')
+    return
+  }
   addFiles(currentRoot.value, currentPath.value, files)
   showToast(`已添加上传任务：${files.length} 个文件`, 'info')
 }
 
 function openNewFolder() {
   if (!currentRoot.value) return
+  if (!canWriteCurrentRoot()) {
+    showToast('当前共享目录只有只读权限，无法新建文件夹', 'error')
+    return
+  }
   newFolderName.value = ''
   newFolderError.value = ''
   newFolderModal.value = true
@@ -1139,11 +1517,13 @@ function handleKeydown(event) {
   if (event.key !== 'Escape') return
   if (newFolderModal.value) closeNewFolder()
   else if (pendingDelete.value) closeDelete()
+  else if (userManageModal.value) closeUserManage()
   else if (rootManageModal.value) closeRootManage()
   else if (uploadState.drawerOpen) closeDrawer()
 }
 
 onMounted(async () => {
+  setUnauthorizedHandler(handleUnauthorized)
   unsubscribeFiles = onFilesChanged((event) => {
     if (!currentRoot.value) {
       if (activeQuery.keyword) reloadEntries()
@@ -1153,8 +1533,7 @@ onMounted(async () => {
       reloadEntries()
     }
   })
-  initializeUploads()
-  await loadRoots()
+  await bootstrapAuth()
   await nextTick()
   if (typeof ResizeObserver !== 'undefined' && scrollContainer.value) {
     resizeObserver = new ResizeObserver(() => updateViewport())
@@ -1165,6 +1544,7 @@ onMounted(async () => {
 })
 
 onBeforeUnmount(() => {
+  setUnauthorizedHandler(null)
   rootManageToken++
   if (activeController) activeController.abort()
   if (unsubscribeFiles) unsubscribeFiles()
@@ -1176,7 +1556,53 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div class="app-shell">
+  <div v-if="authState.loading" class="auth-screen">
+    <div class="auth-card auth-loading-card">
+      <div class="auth-brand-mark">
+        <AppIcon name="server" :size="26" />
+      </div>
+      <h1>FileHub</h1>
+      <p class="auth-subtitle">正在检查登录状态…</p>
+      <span class="load-spinner"></span>
+    </div>
+  </div>
+
+  <div v-else-if="authState.enabled && !authState.authenticated" class="auth-screen">
+    <form class="auth-card" @submit.prevent="submitLogin">
+      <div class="auth-brand-mark">
+        <AppIcon name="server" :size="26" />
+      </div>
+      <h1>登录 FileHub</h1>
+      <p class="auth-subtitle">此服务已开启访问认证，请登录后继续</p>
+      <label for="login-username">用户名</label>
+      <input
+        id="login-username"
+        v-model="loginForm.username"
+        class="text-input"
+        type="text"
+        autocomplete="username"
+        placeholder="请输入用户名"
+        :disabled="loginForm.submitting"
+        autofocus
+      />
+      <label for="login-password">密码</label>
+      <input
+        id="login-password"
+        v-model="loginForm.password"
+        class="text-input"
+        type="password"
+        autocomplete="current-password"
+        placeholder="请输入密码"
+        :disabled="loginForm.submitting"
+      />
+      <p v-if="loginForm.error" class="form-error auth-error">{{ loginForm.error }}</p>
+      <button class="btn primary auth-submit" type="submit" :disabled="loginForm.submitting">
+        {{ loginForm.submitting ? '登录中…' : '登录' }}
+      </button>
+    </form>
+  </div>
+
+  <div v-else class="app-shell">
     <header class="topbar">
       <div class="brand">
         <div class="brand-mark">
@@ -1193,7 +1619,12 @@ onBeforeUnmount(() => {
           <AppIcon name="refresh" :size="18" />
           <span class="btn-label">刷新</span>
         </button>
-        <button class="btn primary" :disabled="!currentRoot" :title="currentRoot ? '上传文件到当前目录' : '请先进入一个共享目录'" @click="triggerFileUpload">
+        <button
+          class="btn primary"
+          :disabled="!currentRoot || !canWriteCurrentRoot()"
+          :title="!currentRoot ? '请先进入一个共享目录' : (canWriteCurrentRoot() ? '上传文件到当前目录' : '当前共享目录只有只读权限')"
+          @click="triggerFileUpload"
+        >
           <AppIcon name="upload" :size="18" />
           <span class="btn-label">上传</span>
         </button>
@@ -1202,6 +1633,20 @@ onBeforeUnmount(() => {
           <span class="btn-label">队列</span>
           <span v-if="activeTaskCount" class="badge">{{ activeTaskCount }}</span>
         </button>
+        <div v-if="authState.enabled && authState.user" class="account-area">
+          <span class="account-chip" :title="`${authState.user.username} · ${authState.user.role === 'ADMIN' ? '管理员' : '普通用户'}`">
+            <span class="account-name">{{ authState.user.displayName || authState.user.username }}</span>
+            <span v-if="authState.user.role === 'ADMIN'" class="account-role">管理员</span>
+          </span>
+          <button v-if="isAdmin" class="btn ghost icon-only-mobile" title="用户与权限管理" @click="openUserManage">
+            <AppIcon name="server" :size="18" />
+            <span class="btn-label">用户</span>
+          </button>
+          <button class="btn ghost icon-only-mobile" title="退出登录" @click="logout">
+            <AppIcon name="close" :size="18" />
+            <span class="btn-label">退出</span>
+          </button>
+        </div>
       </div>
     </header>
 
@@ -1229,7 +1674,7 @@ onBeforeUnmount(() => {
               :key="root.name"
               class="root-item root-child"
               :class="{ active: root.name === currentRoot }"
-              :title="root.path"
+              :title="root.path || root.name"
               @click="selectRoot(root.name)"
             >
               <AppIcon name="folder" :size="17" />
@@ -1267,15 +1712,29 @@ onBeforeUnmount(() => {
           </div>
 
           <div class="toolbar">
-            <button class="btn ghost" :disabled="!currentRoot" :title="currentRoot ? '在当前目录新建文件夹' : '请先进入一个共享目录'" @click="openNewFolder">
+            <span v-if="currentRootReadOnly" class="readonly-badge" title="当前共享目录只读，仅可浏览、搜索和下载">
+              <AppIcon name="alert" :size="15" />
+              <span>只读目录</span>
+            </span>
+            <button
+              class="btn ghost"
+              :disabled="!currentRoot || !canWriteCurrentRoot()"
+              :title="!currentRoot ? '请先进入一个共享目录' : (canWriteCurrentRoot() ? '在当前目录新建文件夹' : '当前共享目录只有只读权限')"
+              @click="openNewFolder"
+            >
               <AppIcon name="folderPlus" :size="17" />
               <span>新建文件夹</span>
             </button>
-            <button class="btn ghost" :disabled="!currentRoot" :title="currentRoot ? '上传文件夹到当前目录' : '请先进入一个共享目录'" @click="triggerFolderUpload">
+            <button
+              class="btn ghost"
+              :disabled="!currentRoot || !canWriteCurrentRoot()"
+              :title="!currentRoot ? '请先进入一个共享目录' : (canWriteCurrentRoot() ? '上传文件夹到当前目录' : '当前共享目录只有只读权限')"
+              @click="triggerFolderUpload"
+            >
               <AppIcon name="folder" :size="17" />
               <span>上传文件夹</span>
             </button>
-            <button class="btn ghost" @click="openRootManage">
+            <button v-if="isAdmin" class="btn ghost" @click="openRootManage">
               <AppIcon name="server" :size="17" />
               <span>管理目录</span>
             </button>
@@ -1439,7 +1898,7 @@ onBeforeUnmount(() => {
                     <AppIcon v-else name="folder" :size="44" />
                     <div v-if="!card.entry.isVirtualRootEntry" class="card-actions" @click.stop @keyup.enter.stop>
                       <button
-                        v-if="isVideoEntry(card.entry)"
+                        v-if="isVideoEntry(card.entry) && canRoot(entryRoot(card.entry), 'WRITE')"
                         class="card-action-btn"
                         :title="`调整视频封面 ${card.entry.name}`"
                         :aria-label="`调整视频封面 ${card.entry.name}`"
@@ -1457,6 +1916,7 @@ onBeforeUnmount(() => {
                         <AppIcon name="download" :size="16" />
                       </button>
                       <button
+                        v-if="canDeleteEntry(card.entry)"
                         class="card-action-btn danger"
                         :title="`删除 ${card.entry.name}`"
                         :aria-label="`删除 ${card.entry.name}`"
@@ -1510,7 +1970,7 @@ onBeforeUnmount(() => {
                   <div class="cell-time">{{ formatTime(row.entry.lastModified) }}</div>
                   <div v-if="!row.entry.isVirtualRootEntry" class="cell-actions" @click.stop>
                     <button
-                      v-if="isVideoEntry(row.entry)"
+                      v-if="isVideoEntry(row.entry) && canRoot(entryRoot(row.entry), 'WRITE')"
                       class="icon-action"
                       title="调整视频封面"
                       :aria-label="`调整视频封面 ${row.entry.name}`"
@@ -1526,7 +1986,7 @@ onBeforeUnmount(() => {
                     >
                       <AppIcon name="download" :size="18" />
                     </button>
-                    <button class="icon-action danger" title="删除" @click="askDelete(row.entry)">
+                    <button v-if="canDeleteEntry(row.entry)" class="icon-action danger" title="删除" @click="askDelete(row.entry)">
                       <AppIcon name="trash" :size="18" />
                     </button>
                   </div>
@@ -1560,7 +2020,7 @@ onBeforeUnmount(() => {
                 <AppIcon name="close" :size="17" />
                 <span>清除搜索</span>
               </button>
-              <button v-else class="btn primary" :disabled="!currentRoot" @click="triggerFileUpload">
+              <button v-else class="btn primary" :disabled="!currentRoot || !canWriteCurrentRoot()" @click="triggerFileUpload">
                 <AppIcon name="upload" :size="17" />
                 <span>上传文件</span>
               </button>
@@ -1596,7 +2056,7 @@ onBeforeUnmount(() => {
           </div>
           <strong>还没有上传任务</strong>
           <p>选择文件或文件夹后，上传进度会显示在这里。支持大文件分片、暂停和断点续传。</p>
-          <button class="btn primary" :disabled="!currentRoot" @click="triggerFileUpload">
+          <button class="btn primary" :disabled="!currentRoot || !canWriteCurrentRoot()" @click="triggerFileUpload">
             <AppIcon name="upload" :size="17" />
             <span>选择文件</span>
           </button>
@@ -1807,6 +2267,153 @@ onBeforeUnmount(() => {
                 <button class="btn danger" :disabled="deletingRoot" @click="confirmDeleteRoot">
                   {{ deletingRoot ? '删除中…' : '确认删除' }}
                 </button>
+              </div>
+            </div>
+          </template>
+        </div>
+      </div>
+    </div>
+
+    <div v-if="userManageModal" class="modal-backdrop" @click.self="closeUserManage">
+      <div class="modal-card user-manage-modal" role="dialog" aria-modal="true" aria-labelledby="user-manage-title">
+        <div class="modal-head root-manage-head">
+          <div>
+            <h3 id="user-manage-title">用户与权限</h3>
+            <p class="root-manage-subtitle">普通用户需明确分配共享目录的 READ（浏览/下载）、WRITE（上传/新建/封面）、DELETE（删除）权限；管理员默认拥有全部权限。</p>
+          </div>
+          <button class="icon-btn" title="关闭" :disabled="creatingUser || permissionEditor.saving || passwordEditor.saving" @click="closeUserManage">
+            <AppIcon name="close" :size="18" />
+          </button>
+        </div>
+        <div class="modal-body root-manage-body">
+          <div v-if="userManageError" class="root-manage-error">
+            <div class="error-inline">
+              <AppIcon name="alert" :size="20" />
+              <span>{{ userManageError }}</span>
+            </div>
+            <button class="btn ghost tiny" @click="loadUsersAndRoots">重试</button>
+          </div>
+          <div v-else-if="loadingUsers && !users.length" class="root-manage-loading">
+            <span class="load-spinner"></span>
+            <span>正在加载用户…</span>
+          </div>
+          <template v-else>
+            <div class="user-manage-top">
+              <span class="user-count">共 {{ users.length }} 个用户</span>
+              <button v-if="!userFormVisible" class="btn primary tiny" :disabled="creatingUser" @click="startAddUser">
+                <AppIcon name="plus" :size="15" />
+                <span>新增用户</span>
+              </button>
+            </div>
+
+            <div v-if="userFormVisible" class="root-form-card user-form-card">
+              <h4>新增用户</h4>
+              <div class="user-form-grid">
+                <div>
+                  <label for="new-user-username">用户名</label>
+                  <input id="new-user-username" v-model="userForm.username" class="text-input" type="text" maxlength="64" placeholder="登录用户名，例如 zhangsan" autocomplete="off" :disabled="creatingUser" />
+                </div>
+                <div>
+                  <label for="new-user-display">显示名称</label>
+                  <input id="new-user-display" v-model="userForm.displayName" class="text-input" type="text" maxlength="64" placeholder="可选，默认同用户名" autocomplete="off" :disabled="creatingUser" />
+                </div>
+                <div>
+                  <label for="new-user-password">初始密码</label>
+                  <input id="new-user-password" v-model="userForm.password" class="text-input" type="password" maxlength="128" placeholder="至少 4 位" autocomplete="new-password" :disabled="creatingUser" />
+                </div>
+                <div>
+                  <label for="new-user-role">角色</label>
+                  <select id="new-user-role" v-model="userForm.role" class="text-input root-policy-select" :disabled="creatingUser">
+                    <option value="USER">普通用户（按目录授权）</option>
+                    <option value="ADMIN">管理员（全部权限）</option>
+                  </select>
+                </div>
+              </div>
+              <p class="form-hint">创建普通用户后，点击该用户的“权限”按钮分配共享目录的 READ / WRITE / DELETE 权限。</p>
+              <p v-if="userFormError" class="form-error">{{ userFormError }}</p>
+              <div class="root-form-actions">
+                <button class="btn ghost" :disabled="creatingUser" @click="userFormVisible = false">取消</button>
+                <button class="btn primary" :disabled="creatingUser" @click="saveUser">{{ creatingUser ? '创建中…' : '创建用户' }}</button>
+              </div>
+            </div>
+
+            <div class="user-list">
+              <div v-for="user in users" :key="user.id" class="user-item" :class="{ disabled: !user.enabled, self: user.id === authState.user?.id }">
+                <div class="user-item-main">
+                  <div class="user-item-title">
+                    <span class="user-avatar">{{ (user.displayName || user.username || '?').slice(0, 1).toUpperCase() }}</span>
+                    <div>
+                      <strong>{{ user.displayName || user.username }}</strong>
+                      <span class="user-username">@{{ user.username }}</span>
+                      <span class="role-tag" :class="{ admin: user.role === 'ADMIN' }">{{ user.role === 'ADMIN' ? '管理员' : '普通用户' }}</span>
+                      <span v-if="user.id === authState.user?.id" class="self-tag">当前登录</span>
+                      <span v-if="!user.enabled" class="disabled-tag">已禁用</span>
+                    </div>
+                  </div>
+                  <div class="user-perm-summary" :title="userPermissionSummary(user)">{{ userPermissionSummary(user) }}</div>
+                  <div v-if="user.lastLoginAt" class="user-login-meta">最近登录：{{ formatTime(user.lastLoginAt) }}</div>
+                </div>
+                <div class="user-item-actions">
+                  <button v-if="user.role !== 'ADMIN'" class="btn tiny ghost" :disabled="permissionEditor.saving" @click="openPermissionEditor(user)">权限</button>
+                  <button class="btn tiny ghost" :disabled="passwordEditor.saving" @click="openPasswordEditor(user)">重置密码</button>
+                  <button
+                    class="btn tiny ghost"
+                    :disabled="user.id === authState.user?.id"
+                    :title="user.id === authState.user?.id ? '不能禁用当前登录用户' : ''"
+                    @click="toggleUserEnabled(user)"
+                  >{{ user.enabled ? '禁用' : '启用' }}</button>
+                  <button
+                    class="btn tiny danger"
+                    :disabled="user.id === authState.user?.id"
+                    :title="user.id === authState.user?.id ? '不能删除当前登录用户' : ''"
+                    @click="removeUser(user)"
+                  >删除</button>
+                </div>
+              </div>
+            </div>
+
+            <div v-if="permissionEditor.visible" class="root-form-card permission-editor-card">
+              <h4>设置「{{ permissionEditor.username }}」的共享目录权限</h4>
+              <div v-if="!userManageRoots.length" class="root-manage-empty">暂无可分配的共享目录</div>
+              <div v-else class="permission-matrix">
+                <div v-for="root in userManageRoots" :key="root.name" class="permission-row">
+                  <div class="permission-root">
+                    <strong>{{ root.name }}</strong>
+                    <span v-if="root.path" class="permission-path" :title="root.path">{{ root.path }}</span>
+                  </div>
+                  <div class="permission-checks">
+                    <label class="perm-check">
+                      <input type="checkbox" :checked="permissionValue(root.name, 'READ')" :disabled="permissionEditor.saving" @change="togglePermissionValue(root.name, 'READ', $event.target.checked)" />
+                      <span>READ 浏览/下载</span>
+                    </label>
+                    <label class="perm-check">
+                      <input type="checkbox" :checked="permissionValue(root.name, 'WRITE')" :disabled="permissionEditor.saving" @change="togglePermissionValue(root.name, 'WRITE', $event.target.checked)" />
+                      <span>WRITE 上传/新建/封面</span>
+                    </label>
+                    <label class="perm-check">
+                      <input type="checkbox" :checked="permissionValue(root.name, 'DELETE')" :disabled="permissionEditor.saving" @change="togglePermissionValue(root.name, 'DELETE', $event.target.checked)" />
+                      <span>DELETE 删除</span>
+                    </label>
+                  </div>
+                </div>
+              </div>
+              <p class="form-hint">勾选 WRITE 或 DELETE 时建议同时勾选 READ，否则对方无法在页面中看到该目录。</p>
+              <p v-if="permissionEditor.error" class="form-error">{{ permissionEditor.error }}</p>
+              <div class="root-form-actions">
+                <button class="btn ghost" :disabled="permissionEditor.saving" @click="permissionEditor.visible = false">取消</button>
+                <button class="btn primary" :disabled="permissionEditor.saving" @click="savePermissionEditor">{{ permissionEditor.saving ? '保存中…' : '保存权限' }}</button>
+              </div>
+            </div>
+
+            <div v-if="passwordEditor.visible" class="root-form-card">
+              <h4>重置「{{ passwordEditor.username }}」的密码</h4>
+              <label for="reset-password-input">新密码</label>
+              <input id="reset-password-input" v-model="passwordEditor.password" class="text-input" type="password" maxlength="128" placeholder="至少 4 位" autocomplete="new-password" :disabled="passwordEditor.saving" @keyup.enter="savePasswordEditor" />
+              <p class="form-hint">重置密码后，该用户已经登录的会话会立即失效。</p>
+              <p v-if="passwordEditor.error" class="form-error">{{ passwordEditor.error }}</p>
+              <div class="root-form-actions">
+                <button class="btn ghost" :disabled="passwordEditor.saving" @click="passwordEditor.visible = false">取消</button>
+                <button class="btn primary" :disabled="passwordEditor.saving" @click="savePasswordEditor">{{ passwordEditor.saving ? '保存中…' : '确认重置' }}</button>
               </div>
             </div>
           </template>
