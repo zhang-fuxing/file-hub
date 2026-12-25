@@ -753,6 +753,6 @@ FileHub 已为 Web、桌面端与安卓端统一使用同一套定制图标（�
 
 Android 客户端所需 JDK 17 / Android SDK 35 / Gradle Wrapper 环境要求、命令行构建与测试命令、APK 输出路径及真机安装步骤见上文 [构建与运行](#构建与运行) 中的“Android 客户端”小节。
 
-- 发布 APK 输出：`android-client/app/build/outputs/apk/release/file-hub-client-v1.19.0-release.apk`（版本号由 `app/build.gradle.kts` 的 `appVersionName` / `appVersionCode` 控制，文件名自动带版本；使用固定的 release 签名密钥，`keystore.properties` 与 `keystore/file-hub-release.jks` 已纳入 Git，构建前无需额外配置）。
+- 发布 APK 输出：`android-client/app/build/outputs/apk/release/file-hub-client-v1.20.0-release.apk`（版本号由 `app/build.gradle.kts` 的 `appVersionName` / `appVersionCode` 控制，文件名自动带版本；使用固定的 release 签名密钥，`keystore.properties` 与 `keystore/file-hub-release.jks` 已纳入 Git，构建前无需额外配置）。
 - 运行单元测试与静态检查：`cd android-client` 后执行 `.\gradlew.bat :app:testDebugUnitTest :app:lintDebug`（Linux/macOS 使用 `./gradlew`）。
 - 当前验证环境无 Android 模拟器/真机，已完成 Gradle 构建、单元测试、Android Lint 以及后端接口契约联调；安装到真机后可直接在首次启动页填写服务地址使用。正式环境建议在服务端前加 HTTPS 反向代理，客户端默认允许 HTTP 仅用于内网联调。

@@ -43,7 +43,9 @@ import cn.com.zhangfuxing.filehub.client.data.UpdateRootRequest
 import cn.com.zhangfuxing.filehub.client.data.UploadSessionInfo
 import cn.com.zhangfuxing.filehub.client.data.UploadStatus
 import cn.com.zhangfuxing.filehub.client.data.UploadTask
+import cn.com.zhangfuxing.filehub.client.util.BrowseScrollMemory
 import cn.com.zhangfuxing.filehub.client.util.NaturalOrder
+import cn.com.zhangfuxing.filehub.client.util.ScrollAnchor
 import cn.com.zhangfuxing.filehub.client.util.ServerHistory
 import cn.com.zhangfuxing.filehub.client.util.isDirectory
 import cn.com.zhangfuxing.filehub.client.util.isImage
@@ -167,6 +169,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     val messages = messageChannel.receiveAsFlow()
 
     private var loadJob: Job? = null
+    private val browseScrollMemory = BrowseScrollMemory()
     private val uploadJobs = ConcurrentHashMap<String, Job>()
     private val downloadJobs = ConcurrentHashMap<String, Job>()
     private val uploadSemaphore = Semaphore(2)
@@ -637,6 +640,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             downloadJobs.values.forEach { it.cancel() }
             _mediaTarget.value = null
             _browser.value = BrowserState()
+            browseScrollMemory.clear()
             _auth.value = AuthState(
                 checking = false,
                 enabled = true,
@@ -652,6 +656,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         graph.settingsStore.authToken = ""
         _mediaTarget.value = null
         _browser.value = BrowserState()
+        browseScrollMemory.clear()
         _auth.value = AuthState(
             checking = false,
             enabled = true,
@@ -792,6 +797,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
         baseUrl.value = normalized
         _browser.value = BrowserState()
+        browseScrollMemory.clear()
         _auth.value = AuthState(checking = true)
         checkAuth()
         return true
@@ -848,6 +854,12 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     // ---------- 目录浏览 ----------
+
+    fun recordBrowserScroll(key: String, anchor: ScrollAnchor) {
+        browseScrollMemory.record(key, anchor)
+    }
+
+    fun recallBrowserScroll(key: String): ScrollAnchor? = browseScrollMemory.recall(key)
 
     fun setBrowserViewMode(mode: BrowserViewMode) {
         if (_browserViewMode.value == mode) return

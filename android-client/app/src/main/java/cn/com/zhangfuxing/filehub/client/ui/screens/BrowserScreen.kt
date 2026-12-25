@@ -118,6 +118,9 @@ import cn.com.zhangfuxing.filehub.client.data.ThumbnailInfo
 import cn.com.zhangfuxing.filehub.client.data.UploadStatus
 import cn.com.zhangfuxing.filehub.client.ui.AppViewModel
 import cn.com.zhangfuxing.filehub.client.ui.components.TransferDialog
+import cn.com.zhangfuxing.filehub.client.util.ScrollAnchor
+import cn.com.zhangfuxing.filehub.client.util.ScrollRestoreAction
+import cn.com.zhangfuxing.filehub.client.util.buildBrowseScrollKey
 import cn.com.zhangfuxing.filehub.client.util.formatModifiedTime
 import cn.com.zhangfuxing.filehub.client.util.parentPath
 import cn.com.zhangfuxing.filehub.client.util.formatSize
@@ -126,7 +129,16 @@ import cn.com.zhangfuxing.filehub.client.util.isImage
 import cn.com.zhangfuxing.filehub.client.util.isVideo
 import cn.com.zhangfuxing.filehub.client.util.joinPath
 import cn.com.zhangfuxing.filehub.client.util.pathSegments
+import cn.com.zhangfuxing.filehub.client.util.planScrollRestore
 import java.math.BigDecimal
+
+private class BrowseScrollUiState(
+    initialAnchor: ScrollAnchor
+) {
+    var pendingRestore by mutableStateOf<ScrollAnchor?>(initialAnchor)
+    var firstVisibleIndex by mutableStateOf(initialAnchor.index.coerceAtLeast(0))
+    var firstVisibleOffset by mutableStateOf(initialAnchor.offset.coerceAtLeast(0))
+}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -145,13 +157,29 @@ fun BrowserScreen(
     val downloads by viewModel.downloadTasks.collectAsState()
     val showTransferDialog by viewModel.showTransferDialog.collectAsState()
     val viewMode by viewModel.browserViewMode.collectAsState()
+    val baseUrl by viewModel.baseUrl.collectAsState()
 
-    var pendingScrollIndex by remember { mutableStateOf<Int?>(null) }
-    var currentFirstVisibleIndex by remember { mutableStateOf(0) }
-
-    LaunchedEffect(state.selectedRoot, state.path, state.keyword, state.scope, state.sort, state.order) {
-        currentFirstVisibleIndex = 0
-        pendingScrollIndex = null
+    val activeScrollKey = buildBrowseScrollKey(
+        server = baseUrl,
+        root = state.selectedRoot,
+        path = state.path,
+        keyword = state.keyword,
+        scope = state.scope,
+        sort = state.sort,
+        order = state.order,
+        mode = viewMode
+    )
+    // 按目录 + 搜索/排序条件 + 视图模式缓存滚动位置，进入子目录再返回时恢复原位置。
+    val scrollUiState = remember(activeScrollKey) {
+        BrowseScrollUiState(
+            initialAnchor = viewModel.recallBrowserScroll(activeScrollKey) ?: ScrollAnchor.Top
+        )
+    }
+    val saveCurrentScroll: () -> Unit = {
+        viewModel.recordBrowserScroll(
+            activeScrollKey,
+            ScrollAnchor(scrollUiState.firstVisibleIndex, scrollUiState.firstVisibleOffset)
+        )
     }
 
     var scopeMenuExpanded by remember { mutableStateOf(false) }
@@ -165,6 +193,7 @@ fun BrowserScreen(
     val activity = context.findActivity()
 
     BackHandler {
+        saveCurrentScroll()
         when {
             showSearch -> {
                 showSearch = false
@@ -262,7 +291,10 @@ fun BrowserScreen(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Box {
-                    TextButton(onClick = { viewModel.navigateToVirtualRoot() }) {
+                    TextButton(onClick = {
+                        saveCurrentScroll()
+                        viewModel.navigateToVirtualRoot()
+                    }) {
                         Icon(Icons.Default.Folder, contentDescription = null)
                         Spacer(Modifier.width(6.dp))
                         Text(
@@ -326,8 +358,14 @@ fun BrowserScreen(
                 BreadcrumbRow(
                     rootName = selectedRootName,
                     path = state.path,
-                    onNavigate = viewModel::navigateTo,
-                    onNavigateRoot = viewModel::navigateToVirtualRoot,
+                    onNavigate = { path ->
+                        saveCurrentScroll()
+                        viewModel.navigateTo(path)
+                    },
+                    onNavigateRoot = {
+                        saveCurrentScroll()
+                        viewModel.navigateToVirtualRoot()
+                    },
                     modifier = Modifier.weight(1f)
                 )
                 Box {
@@ -390,8 +428,21 @@ fun BrowserScreen(
                         } else {
                             BrowserViewMode.LIST
                         }
-                        pendingScrollIndex = currentFirstVisibleIndex.coerceAtLeast(0)
-                        currentFirstVisibleIndex = 0
+                        saveCurrentScroll()
+                        val nextKey = buildBrowseScrollKey(
+                            server = baseUrl,
+                            root = state.selectedRoot,
+                            path = state.path,
+                            keyword = state.keyword,
+                            scope = state.scope,
+                            sort = state.sort,
+                            order = state.order,
+                            mode = nextMode
+                        )
+                        viewModel.recordBrowserScroll(
+                            nextKey,
+                            ScrollAnchor(scrollUiState.firstVisibleIndex, 0)
+                        )
                         viewModel.setBrowserViewMode(nextMode)
                     },
                     modifier = Modifier.size(40.dp)
@@ -510,7 +561,10 @@ fun BrowserScreen(
                     val showFooter = state.loadingMore || state.hasMore || entriesSize > 20
                     val openEntry: (FileEntry) -> Unit = { entry ->
                         when {
-                            entry.isDirectory() -> viewModel.navigateToEntry(entry)
+                            entry.isDirectory() -> {
+                                saveCurrentScroll()
+                                viewModel.navigateToEntry(entry)
+                            }
                             entry.isImage() -> viewModel.openImage(entry)
                             entry.isVideo() -> viewModel.openVideo(entry)
                             else -> viewModel.downloadFile(entry)
@@ -519,6 +573,8 @@ fun BrowserScreen(
                     when (viewMode) {
                         BrowserViewMode.LIST -> {
                             val listState = rememberLazyListState()
+                            var lastRestoreLoadKey by remember(activeScrollKey) { mutableStateOf<String?>(null) }
+                            val pendingRestore = scrollUiState.pendingRestore
                             val shouldLoadMore by remember(entriesSize) {
                                 derivedStateOf {
                                     val lastVisible = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1
@@ -530,22 +586,63 @@ fun BrowserScreen(
                                 state.hasMore,
                                 state.loading,
                                 state.loadingMore,
-                                entriesSize
+                                entriesSize,
+                                pendingRestore
                             ) {
-                                if (shouldLoadMore && state.hasMore && !state.loading && !state.loadingMore) {
+                                if (pendingRestore == null &&
+                                    shouldLoadMore &&
+                                    state.hasMore &&
+                                    !state.loading &&
+                                    !state.loadingMore
+                                ) {
                                     viewModel.loadMore()
                                 }
                             }
-                            LaunchedEffect(listState) {
-                                snapshotFlow { listState.firstVisibleItemIndex }.collect {
-                                    currentFirstVisibleIndex = it
+                            LaunchedEffect(listState, activeScrollKey, pendingRestore) {
+                                if (pendingRestore == null) {
+                                    snapshotFlow {
+                                        ScrollAnchor(
+                                            listState.firstVisibleItemIndex,
+                                            listState.firstVisibleItemScrollOffset
+                                        )
+                                    }.collect { anchor ->
+                                        scrollUiState.firstVisibleIndex = anchor.index
+                                        scrollUiState.firstVisibleOffset = anchor.offset
+                                        viewModel.recordBrowserScroll(activeScrollKey, anchor)
+                                    }
                                 }
                             }
-                            LaunchedEffect(pendingScrollIndex, entriesSize) {
-                                val target = pendingScrollIndex
-                                if (target != null && entriesSize > 0) {
-                                    listState.scrollToItem(target.coerceIn(0, entriesSize - 1))
-                                    pendingScrollIndex = null
+                            LaunchedEffect(
+                                pendingRestore,
+                                entriesSize,
+                                state.hasMore,
+                                state.loading,
+                                state.loadingMore
+                            ) {
+                                val restore = pendingRestore ?: return@LaunchedEffect
+                                val requestKey = "$activeScrollKey|$entriesSize"
+                                when (
+                                    val action = planScrollRestore(
+                                        anchor = restore,
+                                        entriesSize = entriesSize,
+                                        hasMore = state.hasMore,
+                                        loading = state.loading,
+                                        loadingMore = state.loadingMore,
+                                        loadRequestedForCurrentSize = lastRestoreLoadKey == requestKey
+                                    )
+                                ) {
+                                    is ScrollRestoreAction.Apply -> {
+                                        listState.scrollToItem(action.anchor.index, action.anchor.offset)
+                                        scrollUiState.firstVisibleIndex = action.anchor.index
+                                        scrollUiState.firstVisibleOffset = action.anchor.offset
+                                        lastRestoreLoadKey = null
+                                        scrollUiState.pendingRestore = null
+                                    }
+                                    ScrollRestoreAction.RequestMore -> {
+                                        lastRestoreLoadKey = requestKey
+                                        viewModel.loadMore()
+                                    }
+                                    ScrollRestoreAction.Wait -> Unit
                                 }
                             }
                             LazyColumn(
@@ -608,6 +705,8 @@ fun BrowserScreen(
 
                         BrowserViewMode.GRID -> {
                             val gridState = rememberLazyGridState()
+                            var lastRestoreLoadKey by remember(activeScrollKey) { mutableStateOf<String?>(null) }
+                            val pendingRestore = scrollUiState.pendingRestore
                             val shouldLoadMore by remember(entriesSize) {
                                 derivedStateOf {
                                     val lastVisible = gridState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1
@@ -619,22 +718,63 @@ fun BrowserScreen(
                                 state.hasMore,
                                 state.loading,
                                 state.loadingMore,
-                                entriesSize
+                                entriesSize,
+                                pendingRestore
                             ) {
-                                if (shouldLoadMore && state.hasMore && !state.loading && !state.loadingMore) {
+                                if (pendingRestore == null &&
+                                    shouldLoadMore &&
+                                    state.hasMore &&
+                                    !state.loading &&
+                                    !state.loadingMore
+                                ) {
                                     viewModel.loadMore()
                                 }
                             }
-                            LaunchedEffect(gridState) {
-                                snapshotFlow { gridState.firstVisibleItemIndex }.collect {
-                                    currentFirstVisibleIndex = it
+                            LaunchedEffect(gridState, activeScrollKey, pendingRestore) {
+                                if (pendingRestore == null) {
+                                    snapshotFlow {
+                                        ScrollAnchor(
+                                            gridState.firstVisibleItemIndex,
+                                            gridState.firstVisibleItemScrollOffset
+                                        )
+                                    }.collect { anchor ->
+                                        scrollUiState.firstVisibleIndex = anchor.index
+                                        scrollUiState.firstVisibleOffset = anchor.offset
+                                        viewModel.recordBrowserScroll(activeScrollKey, anchor)
+                                    }
                                 }
                             }
-                            LaunchedEffect(pendingScrollIndex, entriesSize) {
-                                val target = pendingScrollIndex
-                                if (target != null && entriesSize > 0) {
-                                    gridState.scrollToItem(target.coerceIn(0, entriesSize - 1))
-                                    pendingScrollIndex = null
+                            LaunchedEffect(
+                                pendingRestore,
+                                entriesSize,
+                                state.hasMore,
+                                state.loading,
+                                state.loadingMore
+                            ) {
+                                val restore = pendingRestore ?: return@LaunchedEffect
+                                val requestKey = "$activeScrollKey|$entriesSize"
+                                when (
+                                    val action = planScrollRestore(
+                                        anchor = restore,
+                                        entriesSize = entriesSize,
+                                        hasMore = state.hasMore,
+                                        loading = state.loading,
+                                        loadingMore = state.loadingMore,
+                                        loadRequestedForCurrentSize = lastRestoreLoadKey == requestKey
+                                    )
+                                ) {
+                                    is ScrollRestoreAction.Apply -> {
+                                        gridState.scrollToItem(action.anchor.index, action.anchor.offset)
+                                        scrollUiState.firstVisibleIndex = action.anchor.index
+                                        scrollUiState.firstVisibleOffset = action.anchor.offset
+                                        lastRestoreLoadKey = null
+                                        scrollUiState.pendingRestore = null
+                                    }
+                                    ScrollRestoreAction.RequestMore -> {
+                                        lastRestoreLoadKey = requestKey
+                                        viewModel.loadMore()
+                                    }
+                                    ScrollRestoreAction.Wait -> Unit
                                 }
                             }
                             LazyVerticalGrid(
