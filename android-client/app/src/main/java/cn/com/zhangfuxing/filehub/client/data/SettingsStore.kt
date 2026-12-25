@@ -1,11 +1,15 @@
 package cn.com.zhangfuxing.filehub.client.data
 
 import android.content.Context
+import com.google.gson.Gson
+import com.google.gson.reflect.TypeToken
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
 class SettingsStore(context: Context) {
 
     private val prefs = context.getSharedPreferences("file_hub_client_settings", Context.MODE_PRIVATE)
+    private val gson = Gson()
+    private val loginKeysType = object : TypeToken<List<LocalLoginKey>>() {}.type
 
     var baseUrl: String
         get() = prefs.getString("base_url", "") ?: ""
@@ -15,46 +19,46 @@ class SettingsStore(context: Context) {
         get() = prefs.getString("auth_token", "") ?: ""
         set(value) = prefs.edit().putString("auth_token", value).apply()
 
-    var loginKey: LocalLoginKey?
+    /** 本机保存的登录密钥列表，可包含同一服务器下多个账号的密钥；旧版单密钥字段会自动迁移。 */
+    var loginKeys: List<LocalLoginKey>
         get() {
-            val keyId = prefs.getLong("login_key_id", 0L)
-            if (keyId <= 0L) return null
-            val alias = prefs.getString("login_key_alias", "") ?: ""
-            val username = prefs.getString("login_key_username", "") ?: ""
-            if (alias.isBlank() || username.isBlank()) return null
-            return LocalLoginKey(
-                keyId = keyId,
-                username = username,
-                serverUrl = prefs.getString("login_key_server_url", "") ?: "",
-                deviceName = prefs.getString("login_key_device_name", "") ?: "",
-                publicKeyBase64 = prefs.getString("login_key_public_key", "") ?: "",
-                fingerprint = prefs.getString("login_key_fingerprint", "") ?: "",
-                keyAlias = alias
-            )
+            val raw = prefs.getString("login_keys_json", null)
+            if (!raw.isNullOrBlank()) {
+                return runCatching {
+                    gson.fromJson<List<LocalLoginKey>>(raw, loginKeysType) ?: emptyList()
+                }.getOrDefault(emptyList()).filter { it.keyId > 0L && it.username.isNotBlank() && it.keyAlias.isNotBlank() }
+            }
+            return listOfNotNull(loadLegacyLoginKey())
         }
         set(value) {
-            val editor = prefs.edit()
-            if (value == null) {
-                editor
-                    .remove("login_key_id")
-                    .remove("login_key_alias")
-                    .remove("login_key_username")
-                    .remove("login_key_server_url")
-                    .remove("login_key_device_name")
-                    .remove("login_key_public_key")
-                    .remove("login_key_fingerprint")
-            } else {
-                editor
-                    .putLong("login_key_id", value.keyId)
-                    .putString("login_key_alias", value.keyAlias)
-                    .putString("login_key_username", value.username)
-                    .putString("login_key_server_url", value.serverUrl)
-                    .putString("login_key_device_name", value.deviceName)
-                    .putString("login_key_public_key", value.publicKeyBase64)
-                    .putString("login_key_fingerprint", value.fingerprint)
-            }
-            editor.apply()
+            prefs.edit()
+                .putString("login_keys_json", gson.toJson(value))
+                .remove("login_key_id")
+                .remove("login_key_alias")
+                .remove("login_key_username")
+                .remove("login_key_server_url")
+                .remove("login_key_device_name")
+                .remove("login_key_public_key")
+                .remove("login_key_fingerprint")
+                .apply()
         }
+
+    private fun loadLegacyLoginKey(): LocalLoginKey? {
+        val keyId = prefs.getLong("login_key_id", 0L)
+        if (keyId <= 0L) return null
+        val alias = prefs.getString("login_key_alias", "") ?: ""
+        val username = prefs.getString("login_key_username", "") ?: ""
+        if (alias.isBlank() || username.isBlank()) return null
+        return LocalLoginKey(
+            keyId = keyId,
+            username = username,
+            serverUrl = prefs.getString("login_key_server_url", "") ?: "",
+            deviceName = prefs.getString("login_key_device_name", "") ?: "",
+            publicKeyBase64 = prefs.getString("login_key_public_key", "") ?: "",
+            fingerprint = prefs.getString("login_key_fingerprint", "") ?: "",
+            keyAlias = alias
+        )
+    }
 
     /** 用户主动移除本机密钥后记录 "serverUrl|username"，后续密码登录不再自动生成密钥。 */
     var autoKeyBindSkipped: String

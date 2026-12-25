@@ -83,24 +83,61 @@ class SettingsStoreTest {
     }
 
     @Test
-    fun persistsAndReloadsLoginKey() {
+    fun persistsAndReloadsMultipleLoginKeys() {
         val dir = tempDir()
         val store = SettingsStore(dir)
-        val key = LocalLoginKey(
-            keyId = 7L,
-            username = "alice",
-            serverUrl = "http://192.168.1.10:22222/",
-            deviceName = "ZFX-PC",
-            privateKeyPkcs8 = "cHJpdmF0ZQ==",
-            publicKeyBase64 = "cHVibGlj",
-            fingerprint = "abcdef"
-        )
-        store.loginKey = key
-        assertEquals(key, SettingsStore(dir).loginKey)
+        val alice = sampleLoginKey(7L, "alice")
+        val bob = sampleLoginKey(8L, "bob")
+        store.loginKeys = listOf(alice, bob)
+        assertEquals(listOf(alice, bob), SettingsStore(dir).loginKeys)
 
-        store.loginKey = null
-        assertEquals(null, SettingsStore(dir).loginKey)
+        store.loginKeys = listOf(bob)
+        assertEquals(listOf(bob), SettingsStore(dir).loginKeys)
+
+        store.loginKeys = emptyList()
+        assertTrue(SettingsStore(dir).loginKeys.isEmpty())
     }
+
+    @Test
+    fun migratesLegacySingleLoginKeyIntoList() {
+        val dir = tempDir()
+        Files.createDirectories(dir)
+        Files.writeString(
+            dir.resolve("settings.json"),
+            """
+            {
+              "loginKey": {
+                "keyId": 7,
+                "username": "alice",
+                "serverUrl": "http://192.168.1.10:22222/",
+                "deviceName": "ZFX-PC",
+                "privateKeyPkcs8": "cHJpdmF0ZQ==",
+                "publicKeyBase64": "cHVibGlj",
+                "fingerprint": "abcdef"
+              }
+            }
+            """.trimIndent()
+        )
+        val store = SettingsStore(dir)
+        val alice = sampleLoginKey(7L, "alice")
+        assertEquals(listOf(alice), store.loginKeys)
+
+        val bob = sampleLoginKey(8L, "bob")
+        store.loginKeys = store.loginKeys + bob
+        val reloaded = SettingsStore(dir)
+        assertEquals(listOf(alice, bob), reloaded.loginKeys)
+        assertTrue(Files.readString(dir.resolve("settings.json")).contains("\"loginKey\": null"))
+    }
+
+    private fun sampleLoginKey(id: Long, username: String) = LocalLoginKey(
+        keyId = id,
+        username = username,
+        serverUrl = "http://192.168.1.10:22222/",
+        deviceName = "ZFX-PC",
+        privateKeyPkcs8 = "cHJpdmF0ZQ==",
+        publicKeyBase64 = "cHVibGlj",
+        fingerprint = "abcdef"
+    )
 
     @Test
     fun atomicWriteLeavesNoTempFile() {

@@ -100,7 +100,7 @@ data class AuthState(
     val user: AuthUser? = null,
     val submitting: Boolean = false,
     val error: String? = null,
-    val localKey: LocalLoginKey? = null,
+    val localKeys: List<LocalLoginKey> = emptyList(),
     val keys: List<KeyInfo> = emptyList(),
     val keysLoading: Boolean = false,
     val keyBusy: Boolean = false,
@@ -233,7 +233,8 @@ class AppState(
                             checking = false,
                             enabled = true,
                             authenticated = true,
-                            user = status.user
+                            user = status.user,
+                            localKeys = localKeysForCurrentServer()
                         )
                         refreshRootsAndBrowse()
                     }
@@ -243,7 +244,7 @@ class AppState(
                             checking = false,
                             enabled = true,
                             authenticated = false,
-                            localKey = matchingLocalKey()
+                            localKeys = localKeysForCurrentServer()
                         )
                     }
                     else -> {
@@ -293,7 +294,7 @@ class AppState(
                     authenticated = true,
                     user = result.user,
                     submitting = false,
-                    localKey = matchingLocalKey()
+                    localKeys = localKeysForCurrentServer()
                 )
                 _browser.value = BrowserState()
                 refreshRootsAndBrowse()
@@ -314,22 +315,26 @@ class AppState(
         return ServerUrls.normalize(serverUrl) + "|" + username.trim().lowercase()
     }
 
-    private fun autoBindLocalKeyIfNeeded() {
-        if (!_auth.value.enabled || !_auth.value.authenticated) return
-        if (matchingLocalKey() != null) return
-        val username = _auth.value.user?.username?.takeIf { it.isNotBlank() } ?: return
-        if (settingsStore.autoKeyBindSkipped == autoBindIdentity(baseUrl.value, username)) return
-        registerLocalKey(auto = true)
+    private fun localKeysForCurrentServer(): List<LocalLoginKey> {
+        val currentServer = runCatching { ServerUrls.normalize(baseUrl.value) }.getOrNull() ?: return emptyList()
+        return settingsStore.loginKeys.filter { key ->
+            key.keyId > 0L && key.username.isNotBlank() && key.privateKeyPkcs8.isNotBlank() &&
+                runCatching { ServerUrls.normalize(key.serverUrl) == currentServer }.getOrDefault(false)
+        }.sortedBy { it.username.lowercase() }
     }
 
-    private fun matchingLocalKey(): LocalLoginKey? {
-        val stored = settingsStore.loginKey ?: return null
-        if (stored.keyId <= 0L || stored.username.isBlank() || stored.privateKeyPkcs8.isBlank()) return null
-        return try {
-            if (ServerUrls.normalize(stored.serverUrl) != ServerUrls.normalize(baseUrl.value)) null else stored
-        } catch (_: Exception) {
-            null
-        }
+    private fun findLocalKey(username: String): LocalLoginKey? {
+        val trimmed = username.trim()
+        if (trimmed.isEmpty()) return null
+        return localKeysForCurrentServer().firstOrNull { it.username.equals(trimmed, ignoreCase = true) }
+    }
+
+    private fun autoBindLocalKeyIfNeeded() {
+        if (!_auth.value.enabled || !_auth.value.authenticated) return
+        val username = _auth.value.user?.username?.takeIf { it.isNotBlank() } ?: return
+        if (findLocalKey(username) != null) return
+        if (settingsStore.autoKeyBindSkipped == autoBindIdentity(baseUrl.value, username)) return
+        registerLocalKey(auto = true)
     }
 
     private fun launchAuthenticated(result: LoginResponse) {
@@ -340,7 +345,7 @@ class AppState(
             authenticated = true,
             user = result.user,
             submitting = false,
-            localKey = matchingLocalKey()
+            localKeys = localKeysForCurrentServer()
         )
         _browser.value = BrowserState()
         refreshRootsAndBrowse()
@@ -348,14 +353,14 @@ class AppState(
 
     fun loginWithKey(usernameInput: String = "") {
         if (_auth.value.submitting) return
-        val localKey = matchingLocalKey()
-        if (localKey == null) {
-            _auth.update { it.copy(error = "本机尚未绑定该服务器的登录密钥，请先用密码登录并在密钥管理中绑定") }
+        val username = usernameInput.trim()
+        if (username.isEmpty()) {
+            _auth.update { it.copy(error = "请输入用户名") }
             return
         }
-        val username = usernameInput.trim().ifEmpty { localKey.username }
-        if (!username.equals(localKey.username, ignoreCase = true)) {
-            _auth.update { it.copy(error = "输入的用户名与本机密钥不匹配，请使用密码登录") }
+        val localKey = findLocalKey(username)
+        if (localKey == null) {
+            _auth.update { it.copy(error = "本机未保存用户「$username」的登录密钥，请取消勾选免密登录并使用密码登录") }
             return
         }
         val url = baseUrl.value
@@ -390,12 +395,12 @@ class AppState(
                 val invalidKey = mapped is ApiException && mapped.statusCode == 401 &&
                     mapped.message.contains("密钥无效")
                 if (invalidKey) {
-                    settingsStore.loginKey = null
+                    settingsStore.loginKeys = settingsStore.loginKeys.filterNot { it.keyId == localKey.keyId }
                     _auth.update {
                         it.copy(
                             submitting = false,
-                            error = "本机登录密钥已失效，已清除本机记录；请使用密码登录后重新绑定",
-                            localKey = null,
+                            error = "本机登录密钥已失效，已清除「${localKey.username}」的本机记录；请使用密码登录后重新绑定",
+                            localKeys = localKeysForCurrentServer(),
                             keysError = null
                         )
                     }
@@ -422,7 +427,7 @@ class AppState(
                         keysLoading = false,
                         keys = list,
                         keysError = null,
-                        localKey = matchingLocalKey()
+                        localKeys = localKeysForCurrentServer()
                     )
                 }
             } catch (e: CancellationException) {
@@ -458,14 +463,17 @@ class AppState(
                     publicKeyBase64 = generated.publicKeyBase64,
                     fingerprint = created.fingerprint.ifBlank { generated.fingerprint }
                 )
-                settingsStore.loginKey = local
+                settingsStore.loginKeys = settingsStore.loginKeys.filterNot { existing ->
+                    existing.username.equals(username, ignoreCase = true) &&
+                        runCatching { ServerUrls.normalize(existing.serverUrl) == normalizedServer }.getOrDefault(false)
+                } + local
                 settingsStore.autoKeyBindSkipped = ""
                 _auth.update {
                     it.copy(
                         keyBusy = false,
                         keys = it.keys.filterNot { key -> key.id == created.id } + created,
                         keysError = null,
-                        localKey = local
+                        localKeys = localKeysForCurrentServer()
                     )
                 }
                 postMessage(
@@ -492,9 +500,9 @@ class AppState(
             _auth.update { it.copy(keyBusy = true, keysError = null) }
             try {
                 apiCall { deleteKey(keyId) }
-                val local = settingsStore.loginKey
-                if (local?.keyId == keyId) {
-                    settingsStore.loginKey = null
+                val local = settingsStore.loginKeys.firstOrNull { it.keyId == keyId }
+                if (local != null) {
+                    settingsStore.loginKeys = settingsStore.loginKeys.filterNot { it.keyId == keyId }
                     settingsStore.autoKeyBindSkipped = autoBindIdentity(local.serverUrl, local.username)
                 }
                 _auth.update {
@@ -502,7 +510,7 @@ class AppState(
                         keyBusy = false,
                         keys = it.keys.filterNot { key -> key.id == keyId },
                         keysError = null,
-                        localKey = matchingLocalKey()
+                        localKeys = localKeysForCurrentServer()
                     )
                 }
                 postMessage("已移除登录密钥")
@@ -517,13 +525,11 @@ class AppState(
         }
     }
 
-    fun clearLocalLoginKeyRecord() {
-        val local = settingsStore.loginKey
-        if (local != null) {
-            settingsStore.autoKeyBindSkipped = autoBindIdentity(local.serverUrl, local.username)
-        }
-        settingsStore.loginKey = null
-        _auth.update { it.copy(localKey = null, keysError = null) }
+    fun clearLocalLoginKeyRecord(keyId: Long) {
+        val local = settingsStore.loginKeys.firstOrNull { it.keyId == keyId } ?: return
+        settingsStore.autoKeyBindSkipped = autoBindIdentity(local.serverUrl, local.username)
+        settingsStore.loginKeys = settingsStore.loginKeys.filterNot { it.keyId == keyId }
+        _auth.update { it.copy(localKeys = localKeysForCurrentServer(), keysError = null) }
         postMessage("已清除本机登录密钥记录")
     }
 
@@ -546,7 +552,7 @@ class AppState(
                 checking = false,
                 enabled = true,
                 authenticated = false,
-                localKey = matchingLocalKey()
+                localKeys = localKeysForCurrentServer()
             )
         }
     }
@@ -562,7 +568,7 @@ class AppState(
             enabled = true,
             authenticated = false,
             error = "登录已失效，请重新登录",
-            localKey = matchingLocalKey()
+            localKeys = localKeysForCurrentServer()
         )
     }
 

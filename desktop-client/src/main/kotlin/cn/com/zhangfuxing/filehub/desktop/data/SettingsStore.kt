@@ -16,6 +16,8 @@ data class PersistedSettings(
     val autoClearCompletedTransfers: Boolean = false,
     val browserViewMode: BrowserViewMode = BrowserViewMode.LIST,
     val uploadTasks: List<UploadTask> = emptyList(),
+    val loginKeys: List<LocalLoginKey> = emptyList(),
+    /** 旧版单密钥字段，仅用于兼容迁移；新代码统一使用 loginKeys。 */
     val loginKey: LocalLoginKey? = null,
     val autoKeyBindSkipped: String = "",
     val downloadDirectory: String = ""
@@ -97,10 +99,15 @@ class SettingsStore(val configDir: Path = defaultConfigDir()) {
             update { it.copy(authToken = value) }
         }
 
-    var loginKey: LocalLoginKey?
-        get() = state.loginKey
+    /** 本机保存的登录密钥列表，可包含同一服务器下多个用户的密钥；旧版单密钥字段会在此自动迁移。 */
+    var loginKeys: List<LocalLoginKey>
+        get() {
+            val current = state
+            if (current.loginKeys.isNotEmpty()) return current.loginKeys
+            return listOfNotNull(current.loginKey)
+        }
         set(value) {
-            update { it.copy(loginKey = value) }
+            update { it.copy(loginKeys = value, loginKey = null) }
         }
 
     /** 用户主动移除本机密钥后记录 "serverUrl|username"，后续密码登录不再自动生成密钥。 */

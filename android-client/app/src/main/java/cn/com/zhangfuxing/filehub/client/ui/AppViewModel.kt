@@ -107,7 +107,7 @@ data class AuthState(
     val user: AuthUser? = null,
     val submitting: Boolean = false,
     val error: String? = null,
-    val localKey: LocalLoginKey? = null,
+    val localKeys: List<LocalLoginKey> = emptyList(),
     val keys: List<KeyInfo> = emptyList(),
     val keysLoading: Boolean = false,
     val keyBusy: Boolean = false,
@@ -199,7 +199,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                             checking = false,
                             enabled = true,
                             authenticated = true,
-                            user = status.user
+                            user = status.user,
+                            localKeys = localKeysForCurrentServer()
                         )
                         refreshRootsAndBrowse()
                     }
@@ -209,7 +210,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                             checking = false,
                             enabled = true,
                             authenticated = false,
-                            localKey = matchingLocalKey()
+                            localKeys = localKeysForCurrentServer()
                         )
                     }
                     else -> {
@@ -259,7 +260,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     authenticated = true,
                     user = result.user,
                     submitting = false,
-                    localKey = matchingLocalKey()
+                    localKeys = localKeysForCurrentServer()
                 )
                 _browser.value = BrowserState()
                 refreshRootsAndBrowse()
@@ -282,38 +283,38 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         return SettingsStore.normalizeBaseUrl(serverUrl) + "|" + username.trim().lowercase()
     }
 
+    private fun localKeysForCurrentServer(): List<LocalLoginKey> {
+        val currentServer = runCatching { SettingsStore.normalizeBaseUrl(baseUrl.value) }.getOrNull() ?: return emptyList()
+        return graph.settingsStore.loginKeys.filter { key ->
+            key.keyId > 0L && key.username.isNotBlank() && key.keyAlias.isNotBlank() &&
+                runCatching { SettingsStore.normalizeBaseUrl(key.serverUrl) == currentServer }.getOrDefault(false)
+        }.sortedBy { it.username.lowercase() }
+    }
+
+    private fun findLocalKey(username: String): LocalLoginKey? {
+        val trimmed = username.trim()
+        if (trimmed.isEmpty()) return null
+        return localKeysForCurrentServer().firstOrNull { it.username.equals(trimmed, ignoreCase = true) }
+    }
+
     private fun autoBindLocalKeyIfNeeded() {
         if (!_auth.value.enabled || !_auth.value.authenticated) return
-        if (matchingLocalKey() != null) return
         val username = _auth.value.user?.username?.takeIf { it.isNotBlank() } ?: return
+        if (findLocalKey(username) != null) return
         if (graph.settingsStore.autoKeyBindSkipped == autoBindIdentity(baseUrl.value, username)) return
         registerLocalKey(auto = true)
     }
 
-    private fun matchingLocalKey(): LocalLoginKey? {
-        val stored = graph.settingsStore.loginKey ?: return null
-        if (stored.keyId <= 0L || stored.username.isBlank() || stored.keyAlias.isBlank()) return null
-        return try {
-            if (SettingsStore.normalizeBaseUrl(stored.serverUrl) != SettingsStore.normalizeBaseUrl(baseUrl.value)) {
-                null
-            } else {
-                stored
-            }
-        } catch (_: Exception) {
-            null
-        }
-    }
-
     fun loginWithKey(usernameInput: String = "") {
         if (_auth.value.submitting) return
-        val localKey = matchingLocalKey()
-        if (localKey == null) {
-            _auth.update { it.copy(error = "本机尚未绑定该服务器的登录密钥，请先用密码登录并在登录密钥中绑定") }
+        val username = usernameInput.trim()
+        if (username.isEmpty()) {
+            _auth.update { it.copy(error = "请输入用户名") }
             return
         }
-        val username = usernameInput.trim().ifEmpty { localKey.username }
-        if (!username.equals(localKey.username, ignoreCase = true)) {
-            _auth.update { it.copy(error = "输入的用户名与本机密钥不匹配，请使用密码登录") }
+        val localKey = findLocalKey(username)
+        if (localKey == null) {
+            _auth.update { it.copy(error = "本机未保存用户「$username」的登录密钥，请取消勾选免密登录并使用密码登录") }
             return
         }
         val url = baseUrl.value
@@ -349,7 +350,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     authenticated = true,
                     user = result.user,
                     submitting = false,
-                    localKey = matchingLocalKey()
+                    localKeys = localKeysForCurrentServer()
                 )
                 _browser.value = BrowserState()
                 refreshRootsAndBrowse()
@@ -360,13 +361,14 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 val invalidKey = mapped is ApiException && mapped.statusCode == 401 &&
                     mapped.message.contains("密钥无效")
                 if (invalidKey) {
-                    graph.settingsStore.loginKey = null
+                    graph.settingsStore.loginKeys =
+                        graph.settingsStore.loginKeys.filterNot { it.keyId == localKey.keyId }
                     withContext(Dispatchers.IO) { AndroidKeyStoreCrypto.delete(localKey.keyAlias) }
                     _auth.update {
                         it.copy(
                             submitting = false,
-                            error = "本机登录密钥已失效，已清除本机记录；请使用密码登录后重新绑定",
-                            localKey = null,
+                            error = "本机登录密钥已失效，已清除「${localKey.username}」的本机记录；请使用密码登录后重新绑定",
+                            localKeys = localKeysForCurrentServer(),
                             keysError = null
                         )
                     }
@@ -393,7 +395,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                         keysLoading = false,
                         keys = list,
                         keysError = null,
-                        localKey = matchingLocalKey()
+                        localKeys = localKeysForCurrentServer()
                     )
                 }
             } catch (e: CancellationException) {
@@ -432,8 +434,15 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     fingerprint = created.fingerprint.ifBlank { generated.fingerprint },
                     keyAlias = generated.alias
                 )
-                val oldAlias = graph.settingsStore.loginKey?.keyAlias
-                graph.settingsStore.loginKey = local
+                val existingKeys = graph.settingsStore.loginKeys
+                val oldAlias = existingKeys.firstOrNull { existing ->
+                    existing.username.equals(username, ignoreCase = true) &&
+                        runCatching { SettingsStore.normalizeBaseUrl(existing.serverUrl) == normalizedServer }.getOrDefault(false)
+                }?.keyAlias
+                graph.settingsStore.loginKeys = existingKeys.filterNot { existing ->
+                    existing.username.equals(username, ignoreCase = true) &&
+                        runCatching { SettingsStore.normalizeBaseUrl(existing.serverUrl) == normalizedServer }.getOrDefault(false)
+                } + local
                 graph.settingsStore.autoKeyBindSkipped = ""
                 if (!oldAlias.isNullOrBlank() && oldAlias != generated.alias) {
                     withContext(Dispatchers.IO) { AndroidKeyStoreCrypto.delete(oldAlias) }
@@ -443,7 +452,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                         keyBusy = false,
                         keys = it.keys.filterNot { key -> key.id == created.id } + created,
                         keysError = null,
-                        localKey = local
+                        localKeys = localKeysForCurrentServer()
                     )
                 }
                 postMessage(
@@ -472,9 +481,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             _auth.update { it.copy(keyBusy = true, keysError = null) }
             try {
                 apiCall { deleteKey(keyId) }
-                val local = graph.settingsStore.loginKey
-                if (local?.keyId == keyId) {
-                    graph.settingsStore.loginKey = null
+                val local = graph.settingsStore.loginKeys.firstOrNull { it.keyId == keyId }
+                if (local != null) {
+                    graph.settingsStore.loginKeys =
+                        graph.settingsStore.loginKeys.filterNot { it.keyId == keyId }
                     graph.settingsStore.autoKeyBindSkipped =
                         autoBindIdentity(local.serverUrl, local.username)
                     withContext(Dispatchers.IO) { AndroidKeyStoreCrypto.delete(local.keyAlias) }
@@ -484,7 +494,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                         keyBusy = false,
                         keys = it.keys.filterNot { key -> key.id == keyId },
                         keysError = null,
-                        localKey = matchingLocalKey()
+                        localKeys = localKeysForCurrentServer()
                     )
                 }
                 postMessage("已移除登录密钥")
@@ -499,17 +509,17 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun clearLocalLoginKeyRecord() {
-        val local = graph.settingsStore.loginKey
-        if (local != null) {
-            graph.settingsStore.autoKeyBindSkipped =
-                autoBindIdentity(local.serverUrl, local.username)
-        }
-        graph.settingsStore.loginKey = null
-        if (local != null) {
+    fun clearLocalLoginKeyRecord(keyId: Long) {
+        val local = graph.settingsStore.loginKeys.firstOrNull { it.keyId == keyId } ?: return
+        graph.settingsStore.autoKeyBindSkipped =
+            autoBindIdentity(local.serverUrl, local.username)
+        graph.settingsStore.loginKeys = graph.settingsStore.loginKeys.filterNot { it.keyId == keyId }
+        if (local.keyAlias.isNotBlank()) {
             AndroidKeyStoreCrypto.delete(local.keyAlias)
         }
-        _auth.update { it.copy(localKey = null, keysError = null) }
+        _auth.update {
+            it.copy(localKeys = localKeysForCurrentServer(), keysError = null)
+        }
         postMessage("已清除本机登录密钥记录")
     }
 
@@ -533,7 +543,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 checking = false,
                 enabled = true,
                 authenticated = false,
-                localKey = matchingLocalKey()
+                localKeys = localKeysForCurrentServer()
             )
         }
     }
@@ -549,7 +559,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             enabled = true,
             authenticated = false,
             error = "登录已失效，请重新登录",
-            localKey = matchingLocalKey()
+            localKeys = localKeysForCurrentServer()
         )
     }
 

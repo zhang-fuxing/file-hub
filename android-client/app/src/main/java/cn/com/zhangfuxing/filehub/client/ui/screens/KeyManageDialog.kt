@@ -19,6 +19,7 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -46,6 +47,8 @@ fun KeyManageDialog(
 ) {
     val auth by viewModel.auth.collectAsState()
     var pendingDelete by remember { mutableStateOf<KeyInfo?>(null) }
+    val currentUsername = auth.user?.username.orEmpty()
+    val localKeys = auth.localKeys
 
     LaunchedEffect(Unit) {
         viewModel.refreshLoginKeys()
@@ -74,18 +77,19 @@ fun KeyManageDialog(
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Text(
-                    "类似 SSH 公钥：本机在 Android Keystore 中生成不可导出的 ECDSA P-256 私钥，只上传公钥；绑定后输入用户名即可免密登录。",
+                    "类似 SSH 公钥：本机在 Android Keystore 中生成不可导出的 ECDSA P-256 私钥，只上传公钥；同一台设备可为多个账号保存密钥，登录时勾选免密登录即可。",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
 
                 LocalKeySection(
-                    localKey = auth.localKey,
+                    localKeys = localKeys,
+                    currentUsername = currentUsername,
                     serverKeys = auth.keys,
                     keysLoading = auth.keysLoading,
                     busy = auth.keyBusy,
                     onBind = { viewModel.registerLocalKey() },
-                    onClearLocal = { viewModel.clearLocalLoginKeyRecord() },
+                    onClearLocal = { key -> viewModel.clearLocalLoginKeyRecord(key.keyId) },
                     onRemove = { key -> pendingDelete = key }
                 )
 
@@ -94,7 +98,7 @@ fun KeyManageDialog(
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Text(
-                        "服务端已绑定密钥（${auth.keys.size}）",
+                        "当前账号服务端已绑定密钥（${auth.keys.size}）",
                         style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.SemiBold,
                         modifier = Modifier.weight(1f)
@@ -138,8 +142,13 @@ fun KeyManageDialog(
                     }
 
                     auth.keys.isEmpty() -> {
+                        val hasCurrentLocalKey = localKeys.any { it.username.equals(currentUsername, ignoreCase = true) }
                         Text(
-                            "还没有绑定任何登录密钥。点击上方「生成并绑定本机密钥」即可创建第一把。",
+                            if (hasCurrentLocalKey) {
+                                "服务端密钥列表为空。如果本机仍保存着当前账号的密钥，可先清除本机记录再重新绑定。"
+                            } else {
+                                "当前账号还没有绑定任何登录密钥。点击上方「为当前账号生成并绑定密钥」即可创建第一把。"
+                            },
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -149,7 +158,7 @@ fun KeyManageDialog(
                         auth.keys.forEach { key ->
                             ServerKeyItem(
                                 key = key,
-                                isLocal = auth.localKey?.keyId == key.id,
+                                isLocal = localKeys.any { it.keyId == key.id },
                                 busy = auth.keyBusy,
                                 onRemove = { pendingDelete = key }
                             )
@@ -159,14 +168,6 @@ fun KeyManageDialog(
             }
         },
         confirmButton = {
-            TextButton(
-                onClick = { viewModel.refreshLoginKeys() },
-                enabled = !auth.keysLoading && !auth.keyBusy
-            ) {
-                Text(if (auth.keysLoading) "刷新中…" else "刷新")
-            }
-        },
-        dismissButton = {
             TextButton(onClick = onDismiss, enabled = !auth.keyBusy) {
                 Text("关闭")
             }
@@ -214,14 +215,16 @@ fun KeyManageDialog(
 
 @Composable
 private fun LocalKeySection(
-    localKey: LocalLoginKey?,
+    localKeys: List<LocalLoginKey>,
+    currentUsername: String,
     serverKeys: List<KeyInfo>,
     keysLoading: Boolean,
     busy: Boolean,
     onBind: () -> Unit,
-    onClearLocal: () -> Unit,
+    onClearLocal: (LocalLoginKey) -> Unit,
     onRemove: (KeyInfo) -> Unit
 ) {
+    val currentLocalKey = localKeys.firstOrNull { it.username.equals(currentUsername, ignoreCase = true) }
     Card(
         colors = CardDefaults.cardColors(
             containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
@@ -234,19 +237,24 @@ private fun LocalKeySection(
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Text(
-                "本机登录密钥",
+                "本机保存的登录密钥（${localKeys.size}）",
                 style = MaterialTheme.typography.titleSmall,
                 fontWeight = FontWeight.SemiBold
             )
-            if (localKey == null) {
+            Text(
+                "每个账号在本机保留一把当前密钥；切换账号登录时会自动绑定，不会覆盖其他账号。",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            if (currentLocalKey == null) {
                 Text(
-                    "本机尚未绑定登录密钥。绑定后退出登录时，直接输入用户名即可使用密钥登录，无需再输入密码。",
+                    "当前账号「$currentUsername」尚未在本机绑定密钥。绑定后，登录页勾选免密登录并输入该用户名即可直接登录。",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 Button(
                     onClick = onBind,
-                    enabled = !busy,
+                    enabled = !busy && currentUsername.isNotBlank(),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     if (busy) {
@@ -257,50 +265,139 @@ private fun LocalKeySection(
                         )
                         Spacer(Modifier.size(8.dp))
                     }
-                    Text("生成并绑定本机密钥")
+                    Text("为当前账号生成并绑定密钥")
                 }
             } else {
-                Column {
+                Text(
+                    "当前账号「$currentUsername」已在本机绑定密钥；如需重新生成，可先清除本机记录。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            if (localKeys.isEmpty()) {
+                Text(
+                    "本机尚未保存任何登录密钥。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            } else {
+                localKeys.forEach { localKey ->
+                    val isCurrentAccount = localKey.username.equals(currentUsername, ignoreCase = true)
+                    val serverKey = if (isCurrentAccount) {
+                        serverKeys.firstOrNull { it.id == localKey.keyId }
+                    } else {
+                        null
+                    }
+                    LocalKeyItem(
+                        localKey = localKey,
+                        isCurrentAccount = isCurrentAccount,
+                        serverKey = serverKey,
+                        keysLoading = keysLoading,
+                        busy = busy,
+                        onClearLocal = { onClearLocal(localKey) },
+                        onRemove = onRemove
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun LocalKeyItem(
+    localKey: LocalLoginKey,
+    isCurrentAccount: Boolean,
+    serverKey: KeyInfo?,
+    keysLoading: Boolean,
+    busy: Boolean,
+    onClearLocal: () -> Unit,
+    onRemove: (KeyInfo) -> Unit
+) {
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.72f)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(10.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            localKey.username,
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        if (isCurrentAccount) {
+                            Surface(
+                                shape = RoundedCornerShape(999.dp),
+                                color = MaterialTheme.colorScheme.primaryContainer
+                            ) {
+                                Text(
+                                    "当前账号",
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer
+                                )
+                            }
+                        }
+                    }
                     Text(
-                        "${localKey.deviceName.ifBlank { "本机设备" }} · ${localKey.username}",
-                        style = MaterialTheme.typography.bodyMedium,
-                        fontWeight = FontWeight.Medium,
+                        "${localKey.deviceName.ifBlank { "本机设备" }} · 算法 EC-P256-SHA256",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
+                }
+            }
+            Text(
+                "指纹：${formatAndroidFingerprint(localKey.fingerprint)}",
+                style = MaterialTheme.typography.labelSmall,
+                fontFamily = FontFamily.Monospace,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
+            when {
+                !isCurrentAccount -> {
                     Text(
-                        "算法 EC-P256-SHA256 · 私钥保存在 Android Keystore",
+                        "其他账号的本机密钥，登录该账号后可在服务端移除；这里只能清除本机记录。",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
-                Text(
-                    "指纹：${formatAndroidFingerprint(localKey.fingerprint)}",
-                    style = MaterialTheme.typography.labelSmall,
-                    fontFamily = FontFamily.Monospace,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                val serverKey = serverKeys.firstOrNull { it.id == localKey.keyId }
-                if (serverKey != null) {
-                    TextButton(
-                        onClick = { onRemove(serverKey) },
-                        enabled = !busy,
-                        modifier = Modifier.align(Alignment.End)
-                    ) {
-                        Text("移除本机密钥")
-                    }
-                } else if (!keysLoading) {
+
+                serverKey == null && !keysLoading -> {
                     Text(
-                        "服务端密钥列表中未找到这把密钥（可能已被管理员移除，或列表加载失败），可清除本机残留记录。",
-                        style = MaterialTheme.typography.bodySmall,
+                        "当前账号的服务端密钥列表中未找到这把密钥（可能已被管理员移除，或列表加载失败），可清除本机残留记录。",
+                        style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.error
                     )
-                    TextButton(
-                        onClick = onClearLocal,
-                        enabled = !busy,
-                        modifier = Modifier.align(Alignment.End)
-                    ) {
-                        Text("清除本机记录")
+                }
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.End),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                TextButton(onClick = onClearLocal, enabled = !busy) {
+                    Text("清除本机记录")
+                }
+                if (isCurrentAccount && serverKey != null) {
+                    OutlinedButton(onClick = { onRemove(serverKey) }, enabled = !busy) {
+                        Text("移除密钥")
                     }
                 }
             }
@@ -355,7 +452,7 @@ private fun ServerKeyItem(
                 }
             }
             Text(
-                "算法 ${key.algorithm.ifBlank { "EC-P256-SHA256" }} · 添加于 ${formatKeyTime(key.createdAt)} · 最近使用 ${formatKeyTime(key.lastUsedAt)}",
+                "算法 ${key.algorithm.ifBlank { "EC-P256-SHA256" }} · 添加于 ${formatAndroidKeyTime(key.createdAt)} · 最近使用 ${formatAndroidKeyTime(key.lastUsedAt)}",
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -369,13 +466,13 @@ private fun ServerKeyItem(
     }
 }
 
-private fun formatAndroidFingerprint(fingerprint: String): String {
+internal fun formatAndroidFingerprint(fingerprint: String): String {
     val clean = fingerprint.trim().lowercase()
     if (clean.isEmpty()) return "—"
     return clean.chunked(4).joinToString(" ")
 }
 
-private fun formatKeyTime(value: String?): String {
+private fun formatAndroidKeyTime(value: String?): String {
     if (value.isNullOrBlank()) return "从未"
     return value.replace('T', ' ').substringBefore('.').trimEnd('Z')
 }
