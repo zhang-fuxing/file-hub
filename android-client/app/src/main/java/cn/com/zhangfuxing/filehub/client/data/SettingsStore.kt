@@ -15,6 +15,52 @@ class SettingsStore(context: Context) {
         get() = prefs.getString("auth_token", "") ?: ""
         set(value) = prefs.edit().putString("auth_token", value).apply()
 
+    var loginKey: LocalLoginKey?
+        get() {
+            val keyId = prefs.getLong("login_key_id", 0L)
+            if (keyId <= 0L) return null
+            val alias = prefs.getString("login_key_alias", "") ?: ""
+            val username = prefs.getString("login_key_username", "") ?: ""
+            if (alias.isBlank() || username.isBlank()) return null
+            return LocalLoginKey(
+                keyId = keyId,
+                username = username,
+                serverUrl = prefs.getString("login_key_server_url", "") ?: "",
+                deviceName = prefs.getString("login_key_device_name", "") ?: "",
+                publicKeyBase64 = prefs.getString("login_key_public_key", "") ?: "",
+                fingerprint = prefs.getString("login_key_fingerprint", "") ?: "",
+                keyAlias = alias
+            )
+        }
+        set(value) {
+            val editor = prefs.edit()
+            if (value == null) {
+                editor
+                    .remove("login_key_id")
+                    .remove("login_key_alias")
+                    .remove("login_key_username")
+                    .remove("login_key_server_url")
+                    .remove("login_key_device_name")
+                    .remove("login_key_public_key")
+                    .remove("login_key_fingerprint")
+            } else {
+                editor
+                    .putLong("login_key_id", value.keyId)
+                    .putString("login_key_alias", value.keyAlias)
+                    .putString("login_key_username", value.username)
+                    .putString("login_key_server_url", value.serverUrl)
+                    .putString("login_key_device_name", value.deviceName)
+                    .putString("login_key_public_key", value.publicKeyBase64)
+                    .putString("login_key_fingerprint", value.fingerprint)
+            }
+            editor.apply()
+        }
+
+    /** 用户主动移除本机密钥后记录 "serverUrl|username"，后续密码登录不再自动生成密钥。 */
+    var autoKeyBindSkipped: String
+        get() = prefs.getString("login_key_auto_bind_skipped", "") ?: ""
+        set(value) = prefs.edit().putString("login_key_auto_bind_skipped", value).apply()
+
     fun loadServerHistory(): List<String> {
         return prefs.getString("server_history", "")
             ?.split('\n')

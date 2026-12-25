@@ -2689,6 +2689,128 @@ button {
   accent-color: var(--primary);
 }
 
+.key-manage-modal {
+  width: min(640px, 100%);
+  max-height: calc(100dvh - 32px);
+  display: flex;
+  flex-direction: column;
+}
+
+.key-manage-modal .modal-body {
+  overflow-y: auto;
+  padding-bottom: 16px;
+}
+
+.key-manage-error {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: #fef2f2;
+  border: 1px solid #fecaca;
+  color: #b91c1c;
+  font-size: 13px;
+}
+
+.key-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 6px;
+  padding: 28px 18px;
+  border-radius: 14px;
+  border: 1px dashed #cbd5e1;
+  background: #f8fafc;
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.key-empty strong {
+  color: var(--text);
+  font-size: 14px;
+}
+
+.key-empty-icon {
+  width: 48px;
+  height: 48px;
+  border-radius: 14px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--primary-soft);
+  color: var(--primary);
+  margin-bottom: 2px;
+}
+
+.key-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.key-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  border: 1px solid var(--line);
+  background: #fff;
+}
+
+.key-item-icon {
+  width: 34px;
+  height: 34px;
+  border-radius: 10px;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--primary-soft);
+  color: var(--primary);
+}
+
+.key-item-main {
+  min-width: 0;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.key-item-main strong {
+  font-size: 14px;
+  overflow-wrap: anywhere;
+}
+
+.key-algorithm {
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+}
+
+.key-fingerprint {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 11px;
+  line-height: 1.55;
+  color: #334155;
+  overflow-wrap: anywhere;
+  word-break: break-all;
+}
+
+.key-meta {
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.key-manage-hint {
+  margin-top: 4px;
+}
+
 @media (max-width: 640px) {
   .auth-card {
     padding: 24px 20px 22px;
@@ -2710,8 +2832,17 @@ button {
     display: none;
   }
 
-  .user-manage-modal {
+  .user-manage-modal,
+  .key-manage-modal {
     max-height: calc(100dvh - 24px);
+  }
+
+  .key-item {
+    flex-wrap: wrap;
+  }
+
+  .key-item-main {
+    flex-basis: calc(100% - 48px);
   }
 
   .user-form-grid {

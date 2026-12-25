@@ -16,6 +16,8 @@ data class PersistedSettings(
     val autoClearCompletedTransfers: Boolean = false,
     val browserViewMode: BrowserViewMode = BrowserViewMode.LIST,
     val uploadTasks: List<UploadTask> = emptyList(),
+    val loginKey: LocalLoginKey? = null,
+    val autoKeyBindSkipped: String = "",
     val downloadDirectory: String = ""
 )
 
@@ -93,6 +95,19 @@ class SettingsStore(val configDir: Path = defaultConfigDir()) {
         get() = state.authToken
         set(value) {
             update { it.copy(authToken = value) }
+        }
+
+    var loginKey: LocalLoginKey?
+        get() = state.loginKey
+        set(value) {
+            update { it.copy(loginKey = value) }
+        }
+
+    /** 用户主动移除本机密钥后记录 "serverUrl|username"，后续密码登录不再自动生成密钥。 */
+    var autoKeyBindSkipped: String
+        get() = state.autoKeyBindSkipped
+        set(value) {
+            update { it.copy(autoKeyBindSkipped = value) }
         }
 
     fun loadServerHistory(): List<String> = state.serverHistory

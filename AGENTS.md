@@ -16,7 +16,7 @@
 6. **动态目录修改或删除时：旧下载链接立即删除、旧目录未完成上传临时文件清理、封面元数据清理；但如果旧目录和旧目录里的业务文件保留，不要删除业务文件**。
 7. **所有共享目录访问必须经过 `RootPathRegistry` 的边界校验**：禁止绝对路径、`..` 越界、符号链接/junction 逃逸，禁止访问 `根目录/.file-hub` 内部目录。
 8. **单端口反向代理是正式部署形态**：保留 `X-Forwarded-*` / `X-Forwarded-Prefix` 支持、`file-hub.base-url` 和相对静态资源路径。不要写死 `localhost:22222`、`/admin` 根路径或忽略代理前缀。
-9. **认证由 `file-hub.auth.enabled` 开关控制，默认 `false`**：关闭时不注册 `AuthFilter`，行为必须与旧版开放模式完全一致；开启后管理页面与 `/api/admin/**` 需要登录（Web 用 Cookie，Android/Desktop 用 `Authorization: Bearer`），`/d/{code}` 短链始终免登录，`POST /api/download-links` 仍支持有效 `X-API-Key` 可信上游。权限按「用户 × 共享目录」绑定 `READ/WRITE/DELETE`，新增接口必须显式接入 `PermissionService` 校验，不能绕过。认证数据独立存 SQLite `./data/auth.db`，不要混进 Redis/SQLite/H2 短链映射库。
+9. **认证由 `file-hub.auth.enabled` 开关控制，默认 `false`**：关闭时不注册 `AuthFilter`，行为必须与旧版开放模式完全一致；开启后管理页面与 `/api/admin/**` 需要登录（Web 用 Cookie，Android/Desktop 用 `Authorization: Bearer`），`/d/{code}` 短链始终免登录，`POST /api/download-links` 仍支持有效 `X-API-Key` 可信上游。权限按「用户 × 共享目录」绑定 `READ/WRITE/DELETE`，新增接口必须显式接入 `PermissionService` 校验，不能绕过。认证数据独立存 SQLite `./data/auth.db`（含 `auth_user`、`auth_session`、`auth_user_key` 等表），不要混进 Redis/SQLite/H2 短链映射库。**类 SSH 公钥登录**在同一认证体系内实现：公钥由已登录会话上传绑定，采用 `EC-P256-SHA256`（ECDSA P-256 + SHA-256），挑战 120 秒有效、一次性、每用户名最多 5 个待验证；签名原文固定 `file-hub-key-login-v1\n<challengeId>\n<challenge>`；移除密钥会立即失效通过它登录的 KEY 会话（密码会话不受影响）；管理员可清除指定用户全部密钥；密码登录始终保留兜底。
 10. **视频封面持久化到磁盘 + 独立 SQLite `metadata.db`，不放内存**；启动后台线程预扫描所有共享目录并清理失效元数据，上传视频完成后自动抽帧，删除视频/目录/动态根目录时同步清理元数据与封面文件。
 11. **大目录体验不能退化**：分页 + 虚拟滚动 + 搜索范围（当前目录/子树/全部共享目录）+ 排序 + 列表/卡片视图，Web 和 Android 都要保留；不要一次渲染全部条目。
 12. **改完必须验证并更新交付物**：后端测试、前端构建（如改前端）、Android 单测/Lint/APK；APK 文件名必须带版本号，并复制到 `data/files/`；Git 提交保持工作区干净（运行时数据不提交）。
@@ -48,7 +48,7 @@ FileHub（原名 `download-service`，已重命名并迁移）不是一个单纯
 | 功能 | 后端 | Web 管理页 | Android |
 |---|---|---|---|
 | 登记短链 + Range 下载 | ✅ | 文件直接下载 | ✅ 下载到系统下载目录 |
-| 认证与目录权限（开关控制） | ✅ | ✅ 登录页、用户与权限管理、按权限禁用操作 | ✅ 登录页、Token/401、媒体鉴权、按权限禁用操作 |
+| 认证与目录权限（开关控制） | ✅ | ✅ 登录页、用户与权限管理、按权限禁用操作、登录密钥管理 | ✅ 登录页、Token/401、媒体鉴权、按权限禁用操作、Keystore 密钥登录 |
 | 共享目录浏览/新建目录/删除 | ✅ | ✅ | ✅ |
 | 虚拟根目录 `/` 统一挂载共享目录 | —（由 Web/Android 用 `GET /api/admin/roots` 组合，无额外后端接口） | ✅ 根目录下列出全部共享目录；根目录不可上传/新建；面包屑从 `/` 开始 | ✅ 根目录下列出全部共享目录；根目录不可上传/新建；返回键逐级回到 `/` |
 | 分页、虚拟滚动、搜索三范围、排序 | ✅ | ✅（列表/卡片） | ✅（LazyColumn/LazyVerticalGrid） |
@@ -320,7 +320,9 @@ Android 客户端（用户对交互有明确要求）：
 | 方法 | 路径 | 说明 |
 |---|---|---|
 | `POST` | `/api/auth/login` | 登录 `{username,password}` → `{token,expiresAt,user}`，同时写 `FILE_HUB_SESSION` Cookie；`GET /api/auth/status` 公开判断是否开启/已登录；`POST /api/auth/logout`；`POST /api/auth/change-password` |
-| `GET/POST` | `/api/admin/users` | 管理员用户列表/新建；`PUT/DELETE /api/admin/users/{id}`、`POST /api/admin/users/{id}/reset-password`、`PUT /api/admin/users/{id}/permissions`；认证关闭时 404 |
+| `GET/POST/DELETE` | `/api/auth/keys`、`/api/auth/keys/{id}` | 已登录用户查看/绑定/移除自己的登录密钥；`POST {name?, publicKey}`（标准 Base64 X.509 SPKI DER，201，不回显公钥）；每用户最多 20 把、名称 ≤64 字符默认“未命名设备”；SHA-256 指纹全局唯一（重复/跨用户 409） |
+| `POST` | `/api/auth/keys/challenge`、`/api/auth/keys/login` | 公开端点；挑战 `{username,keyId}` → `{challengeId,challenge,expiresAt}`（120 秒一次性，每用户名最多 5 个）；登录 `{username,keyId,challengeId,signature}`（`SHA256withECDSA` ASN.1 DER Base64）→ 与密码登录相同 Token/Cookie，会话记录 `auth_method=KEY` 与 `key_id`；错误 401、禁用 403 |
+| `GET/POST` | `/api/admin/users` | 管理员用户列表/新建；`PUT/DELETE /api/admin/users/{id}`、`POST /api/admin/users/{id}/reset-password`、`PUT /api/admin/users/{id}/permissions`、`DELETE /api/admin/users/{id}/keys`（清除该用户全部密钥及 KEY 会话）；认证关闭时 404 |
 | `GET/PUT/DELETE` | `/api/admin/roots`、`/api/admin/roots/options` | 认证开启时普通用户仅见有 `READ` 的目录且隐藏路径；动态目录选项/增删改要求管理员 |
 | `GET/HEAD` | `/api/admin/files/content`、`/api/admin/files/thumbnail` | 只读媒体端点额外允许 `?access_token=<token>` query token（供桌面 VLC/Coil 无法加 Header 时使用）；其余接口只接受 Bearer/Cookie |
 | `POST` | `/api/download-links` | 登记下载短链；`X-API-Key`；认证开启时有效 API Key 可信放行，否则要求登录且目标目录有 `READ`；请求 `{root?, path, fileName?, md5?, ttlSeconds?}`；返回 `{code, url, expireAt}`，201 |
@@ -360,7 +362,7 @@ Android 客户端（用户对交互有明确要求）：
 | `file-hub.base-url` | 空 | 对外短链前缀（含 Nginx 前缀），留空按请求/转发头生成 |
 | `file-hub.api-token` | `change-me` | 登记接口 `X-API-Key`；生产必须改；未配置时拒绝所有登记；认证开启时仍可免登录登记 |
 | `file-hub.auth.enabled` | `false` | 认证总开关；关闭时保持原有开放行为 |
-| `file-hub.auth.db-path` | `./data/auth.db` | 认证 SQLite：用户、目录权限、会话 Token 哈希 |
+| `file-hub.auth.db-path` | `./data/auth.db` | 认证 SQLite：用户、目录权限、会话 Token 哈希、登录公钥（`auth_user_key`） |
 | `file-hub.auth.session-ttl` | `7d` | 登录 Token/Cookie 有效期 |
 | `file-hub.auth.bootstrap-admin-username` / `bootstrap-admin-password` | `admin` / 空 | 首次无用户时创建管理员；开启认证但密码为空会启动失败 |
 | `file-hub.store.type` | `redis` | `redis` / `sqlite` / `h2` |
@@ -398,7 +400,7 @@ Android 客户端（用户对交互有明确要求）：
 
 最低验收：
 
-1. 改后端：`mvn clean test`（默认 95 个：12 个 Redis 跳过、83 个通过，0 失败）；动到 Redis 或存储层时再用 Redis 跑全量，确认 0 skipped；改认证/权限必须跑 `AuthApiTest`。
+1. 改后端：`mvn clean test`（默认 96 个：12 个 Redis 跳过、84 个通过，0 失败）；动到 Redis 或存储层时再用 Redis 跑全量，确认 Redis 相关测试全部执行（本机未安装 ffmpeg 时 `FfmpegFrameExtractorTest` 自动跳过）；改认证/权限必须跑 `AuthApiTest`（含公钥绑定与挑战登录测试 `publicKeyEnrollmentAndChallengeLoginWork`）。本地 `application.yml` 若把 `file-hub.auth.enabled` 改为 `true`，跑旧测试时可临时设置环境变量 `FILE_HUB_AUTH_ENABLED=false` 保持开放模式基线。
 2. 改前端：`cd frontend && npm run build`，检查静态资源生成，再 `mvn package -DskipTests`；页面冒烟（电脑 + 手机视口，至少检查分页/虚拟滚动/搜索/卡片切换/上传队列）。
 3. 改 Android：`gradlew clean :app:testDebugUnitTest :app:lintDebug :app:assembleDebug`，Lint 0 errors 0 warnings；用 `aapt dump badging` 核对包名、版本、入口 Activity；涉及媒体/手势/返回键要真机或模拟器手动验证。
 4. 涉及打包/代理/动态目录/上传完成/缩略图删除等跨模块行为，补对应集成测试，不靠只测单个 Service。
@@ -424,7 +426,7 @@ Android 客户端（用户对交互有明确要求）：
 14. **Android 包名/版本变更要同步检查**：`build.gradle.kts` 的 `namespace`、`applicationId`、`versionName`、`versionCode`、`proguard-rules.pro`、SharedPreferences 兼容性、README 和 aapt badging；新包名是独立应用，旧版数据不会迁移。
 15. **不要提交运行时文件**：`data/`（含 `data/files`、数据库、上传分发 APK）、`config/`、`logs/`、`target/`、`build/`、`android-client/app/build`、`local.properties`、`.idea`、`.openidea`、`frontend/node_modules` 均被 `.gitignore` 忽略；只提交源码、配置模板、静态构建产物与文档。
 16. **与用户沟通约定**：默认中文、简洁给结论和可执行步骤；用户偏好“直接做完并验证”，功能完成通常会重建 JAR/APK、更新 README、Git 提交。调试接口被拦截时如临时使用 `@OpenAPI` 标记，用完必须删除，不能留在提交里；联调测试产生的推送日志记录保留供用户查看，不要清理。
-17. **认证改动注意**：`AuthService` 不透明 Token 仅存 SHA-256，Cookie 必须保持 `HttpOnly`/`SameSite=Lax`/`Path=contextPath`；`AuthFilter` 放行路径（`/`、`/admin/**`、`/api/auth/status`、`/api/auth/login`、`/d/**`、`/api/download-links` 等）不要误拦静态资源；新增 `/api/admin/**` 接口必须调用 `PermissionService.requireRootPermission(...)`，上传会话要从 `uploadService.getSession(uploadId).root()` 取真实 root 再校验防止跨目录越权；用户管理要保留「不能删除/禁用/降级当前登录用户」「不能移除最后一个启用的管理员」「禁用/重置密码清理 session」规则；`/api/admin/roots` 对普通用户必须隐藏真实路径；媒体 query token 仅限 `GET /api/admin/files/content` 与 `GET /api/admin/files/thumbnail`，不要扩大到其它接口；三端都要处理 401 回登录页，登录页在 `auth.enabled=false` 时不能出现。
+17. **认证改动注意**：`AuthService` 不透明 Token 仅存 SHA-256，Cookie 必须保持 `HttpOnly`/`SameSite=Lax`/`Path=contextPath`；`AuthFilter` 放行路径（`/`、`/admin/**`、`/api/auth/status`、`/api/auth/login`、`/api/auth/keys/challenge`、`/api/auth/keys/login`、`/d/**`、`/api/download-links` 等）不要误拦静态资源；`/api/auth/keys` 本身必须要求已登录会话，不能放行；新增 `/api/admin/**` 接口必须调用 `PermissionService.requireRootPermission(...)`，上传会话要从 `uploadService.getSession(uploadId).root()` 取真实 root 再校验防止跨目录越权；用户管理要保留「不能删除/禁用/降级当前登录用户」「不能移除最后一个启用的管理员」「禁用/重置密码清理 session」规则；`/api/admin/roots` 对普通用户必须隐藏真实路径；媒体 query token 仅限 `GET /api/admin/files/content` 与 `GET /api/admin/files/thumbnail`，不要扩大到其它接口；三端都要处理 401 回登录页，登录页在 `auth.enabled=false` 时不能出现。公钥登录约束：算法保持 `EC-P256-SHA256`（不要改用 Ed25519，Android minSdk 29 兼容性）；签名原文保持 `file-hub-key-login-v1\n<challengeId>\n<challenge>` UTF-8 无末尾换行；挑战缓存 `ConcurrentHashMap` 中一次性消费、120 秒过期、每用户名最多 5 个；未知用户名/密钥也返回随机挑战避免探测；删除密钥必须同时删除该 `key_id` 的 KEY 会话，删除用户/清除密钥要同步清理 `auth_user_key`；`auth_session` 旧库启动时自动补 `auth_method`/`key_id` 列。桌面端登录密钥（`data/LoginKeyCrypto.kt` + `SettingsStore.loginKey`，PKCS#8 存本机配置）与安卓端（`data/AndroidKeyStoreCrypto.kt` + SharedPreferences 只存别名/元数据，私钥在 Android Keystore 不可导出）首次密码登录成功后自动绑定（`autoKeyBindSkipped` 记录用户主动移除的 `serverUrl|username`，之后不再自动重建，可手动绑定）；密钥登录返回“用户名或密钥无效”且为 401 时自动清除本机失效密钥记录；Web 仅提供密钥管理不提供密钥登录；测试用 `AuthApiTest.publicKeyEnrollmentAndChallengeLoginWork` 覆盖。
 18. **已知过时/待改小项**：README 中个别示例 APK 文件名可能仍是旧版本号，以 `android-client/app/build.gradle.kts` 当前版本为准；README 提到的 `deploy/nginx-file-hub.conf.example` 文件当前不在仓库，代理配置以 README 内嵌片段为准（如顺手修复这两处，属允许的文档维护，不要顺手改业务逻辑）。
 
 ---

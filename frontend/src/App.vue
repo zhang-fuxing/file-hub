@@ -153,6 +153,12 @@ const passwordEditor = reactive({
   saving: false,
   error: ''
 })
+const keyManageModal = ref(false)
+const loginKeys = ref([])
+const loadingKeys = ref(false)
+const keyManageError = ref('')
+const deletingKeyId = ref(null)
+const clearingKeysUserId = ref(null)
 let uploadsInitialized = false
 
 const isAdmin = computed(() => !authState.enabled || authState.user?.role === 'ADMIN')
@@ -837,6 +843,9 @@ async function logout() {
   }
   authState.authenticated = false
   authState.user = null
+  keyManageModal.value = false
+  loginKeys.value = []
+  keyManageError.value = ''
   loginForm.username = ''
   loginForm.password = ''
   loginForm.error = ''
@@ -849,9 +858,72 @@ function handleUnauthorized() {
   if (!authState.authenticated) return
   authState.authenticated = false
   authState.user = null
+  keyManageModal.value = false
+  loginKeys.value = []
   loginForm.error = '登录已失效，请重新登录'
   resetWorkspaceState()
   loadingRoots.value = false
+}
+
+function formatFingerprint(fingerprint) {
+  const value = String(fingerprint || '').toLowerCase()
+  return value.match(/.{1,4}/g)?.join(':') || value
+}
+
+async function openKeyManage() {
+  keyManageModal.value = true
+  keyManageError.value = ''
+  await loadLoginKeys()
+}
+
+async function loadLoginKeys() {
+  loadingKeys.value = true
+  keyManageError.value = ''
+  try {
+    const list = await authApi.keys()
+    loginKeys.value = Array.isArray(list) ? list : []
+  } catch (error) {
+    keyManageError.value = error.message || '加载登录密钥失败'
+  } finally {
+    loadingKeys.value = false
+  }
+}
+
+function closeKeyManage() {
+  if (deletingKeyId.value) return
+  keyManageModal.value = false
+  loginKeys.value = []
+  keyManageError.value = ''
+}
+
+async function removeLoginKey(key) {
+  if (deletingKeyId.value) return
+  if (!window.confirm(`确认移除登录密钥「${key.name}」？\n移除后该设备将无法再用此密钥登录，通过该密钥登录的会话会立即失效。`)) return
+  deletingKeyId.value = key.id
+  keyManageError.value = ''
+  try {
+    await authApi.deleteKey(key.id)
+    showToast(`已移除登录密钥：${key.name}`, 'success')
+    await loadLoginKeys()
+  } catch (error) {
+    keyManageError.value = error.message || '移除登录密钥失败'
+  } finally {
+    deletingKeyId.value = null
+  }
+}
+
+async function clearUserKeys(user) {
+  if (clearingKeysUserId.value) return
+  if (!window.confirm(`确认清除用户「${user.username}」的所有登录密钥？\n清除后该用户通过密钥登录的会话会立即失效，仍可使用密码登录。`)) return
+  clearingKeysUserId.value = user.id
+  try {
+    await adminApi.clearUserKeys(user.id)
+    showToast(`已清除用户登录密钥：${user.username}`, 'success')
+  } catch (error) {
+    showToast(error.message || '清除登录密钥失败', 'error')
+  } finally {
+    clearingKeysUserId.value = null
+  }
 }
 
 async function loadUsersAndRoots() {
@@ -1638,6 +1710,10 @@ onBeforeUnmount(() => {
             <span class="account-name">{{ authState.user.displayName || authState.user.username }}</span>
             <span v-if="authState.user.role === 'ADMIN'" class="account-role">管理员</span>
           </span>
+          <button class="btn ghost icon-only-mobile" title="登录密钥管理" @click="openKeyManage">
+            <AppIcon name="key" :size="18" />
+            <span class="btn-label">密钥</span>
+          </button>
           <button v-if="isAdmin" class="btn ghost icon-only-mobile" title="用户与权限管理" @click="openUserManage">
             <AppIcon name="server" :size="18" />
             <span class="btn-label">用户</span>
@@ -2358,6 +2434,12 @@ onBeforeUnmount(() => {
                   <button class="btn tiny ghost" :disabled="passwordEditor.saving" @click="openPasswordEditor(user)">重置密码</button>
                   <button
                     class="btn tiny ghost"
+                    :disabled="clearingKeysUserId === user.id || passwordEditor.saving"
+                    title="清除该用户绑定的全部登录密钥"
+                    @click="clearUserKeys(user)"
+                  >{{ clearingKeysUserId === user.id ? '清除中…' : '清除密钥' }}</button>
+                  <button
+                    class="btn tiny ghost"
                     :disabled="user.id === authState.user?.id"
                     :title="user.id === authState.user?.id ? '不能禁用当前登录用户' : ''"
                     @click="toggleUserEnabled(user)"
@@ -2417,6 +2499,53 @@ onBeforeUnmount(() => {
               </div>
             </div>
           </template>
+        </div>
+      </div>
+    </div>
+
+    <div v-if="keyManageModal" class="modal-backdrop" @click.self="closeKeyManage">
+      <div class="modal-card key-manage-modal" role="dialog" aria-modal="true" aria-labelledby="key-manage-title">
+        <div class="modal-head">
+          <div>
+            <h3 id="key-manage-title">登录密钥</h3>
+            <p class="root-manage-subtitle">桌面端或安卓端可生成 ECDSA P-256 登录密钥并绑定到当前账号，之后输入用户名即可密钥登录；服务端只保存公钥。</p>
+          </div>
+          <button class="icon-btn" title="关闭" :disabled="Boolean(deletingKeyId)" @click="closeKeyManage">
+            <AppIcon name="close" :size="18" />
+          </button>
+        </div>
+        <div class="modal-body">
+          <div v-if="keyManageError" class="key-manage-error">
+            <span>{{ keyManageError }}</span>
+            <button class="btn ghost tiny" @click="loadLoginKeys">重试</button>
+          </div>
+          <div v-else-if="loadingKeys && !loginKeys.length" class="root-manage-loading">
+            <span class="load-spinner"></span>
+            <span>正在加载登录密钥…</span>
+          </div>
+          <div v-else-if="!loginKeys.length" class="key-empty">
+            <div class="key-empty-icon"><AppIcon name="key" :size="24" /></div>
+            <strong>尚未绑定登录密钥</strong>
+            <p>在桌面客户端或安卓客户端的账号/登录页点击“生成并绑定本机密钥”，成功后会在列表中显示。</p>
+          </div>
+          <div v-else class="key-list">
+            <div v-for="key in loginKeys" :key="key.id" class="key-item">
+              <div class="key-item-icon"><AppIcon name="key" :size="18" /></div>
+              <div class="key-item-main">
+                <strong>{{ key.name }}</strong>
+                <span class="key-algorithm">{{ key.algorithm || 'EC-P256-SHA256' }}</span>
+                <div class="key-fingerprint" :title="key.fingerprint">{{ formatFingerprint(key.fingerprint) }}</div>
+                <div class="key-meta">
+                  添加于 {{ formatTime(key.createdAt) }}
+                  <template v-if="key.lastUsedAt"> · 最近使用 {{ formatTime(key.lastUsedAt) }}</template>
+                </div>
+              </div>
+              <button class="btn tiny danger" :disabled="deletingKeyId === key.id" @click="removeLoginKey(key)">
+                {{ deletingKeyId === key.id ? '移除中…' : '移除' }}
+              </button>
+            </div>
+          </div>
+          <p class="form-hint key-manage-hint">Web 端登录仍使用用户名和密码；移除某台设备的密钥后，该设备通过此密钥登录的会话会立即失效。</p>
         </div>
       </div>
     </div>

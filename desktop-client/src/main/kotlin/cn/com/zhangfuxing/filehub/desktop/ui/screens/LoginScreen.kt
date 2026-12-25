@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Cloud
+import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Settings
@@ -48,12 +49,16 @@ fun LoginScreen(
     auth: AuthState,
     baseUrl: String,
     onLogin: (String, String) -> Unit,
+    onKeyLogin: (String) -> Unit,
     onClearError: () -> Unit,
     onChangeServer: () -> Unit
 ) {
-    var username by remember { mutableStateOf("") }
+    val localKey = auth.localKey
+    var username by remember(localKey?.keyId) { mutableStateOf(localKey?.username ?: "") }
     var password by remember { mutableStateOf("") }
     val displayServer = ServerUrls.normalize(baseUrl).trimEnd('/')
+    val keyMatchesUsername = localKey != null &&
+        username.trim().equals(localKey.username, ignoreCase = true)
 
     Box(
         modifier = Modifier
@@ -142,6 +147,72 @@ fun LoginScreen(
                                 unfocusedContainerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.88f)
                             )
                         )
+                        if (localKey != null) {
+                            Card(
+                                colors = CardDefaults.cardColors(
+                                    containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
+                                ),
+                                shape = RoundedCornerShape(12.dp)
+                            ) {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(12.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                    ) {
+                                        Icon(
+                                            Icons.Default.Key,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.onPrimaryContainer
+                                        )
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                "本机登录密钥",
+                                                style = MaterialTheme.typography.labelLarge,
+                                                fontWeight = FontWeight.SemiBold
+                                            )
+                                            Text(
+                                                localKey.deviceName.ifBlank { "本机设备" } + " · " + localKey.username,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                    }
+                                    Text(
+                                        if (keyMatchesUsername) {
+                                            "无需输入密码，使用本机私钥签名完成登录"
+                                        } else {
+                                            "本机密钥属于用户 ${localKey.username}，请输入该用户名；也可以继续使用密码登录"
+                                        },
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    Button(
+                                        onClick = { onKeyLogin(username) },
+                                        enabled = !auth.submitting && keyMatchesUsername,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(42.dp)
+                                    ) {
+                                        if (auth.submitting && keyMatchesUsername) {
+                                            CircularProgressIndicator(
+                                                modifier = Modifier.size(16.dp),
+                                                strokeWidth = 2.dp,
+                                                color = MaterialTheme.colorScheme.onPrimary
+                                            )
+                                            Spacer(Modifier.width(8.dp))
+                                        }
+                                        Text("使用本机密钥登录")
+                                    }
+                                }
+                            }
+                        }
                         OutlinedTextField(
                             value = password,
                             onValueChange = {

@@ -39,7 +39,8 @@ public class AuthFilter extends OncePerRequestFilter {
                 || path.equals("/favicon.ico") || path.equals("/error")) {
             return true;
         }
-        if (path.equals("/api/auth/status") || path.equals("/api/auth/login")) {
+        if (path.equals("/api/auth/status") || path.equals("/api/auth/login")
+                || path.equals("/api/auth/keys/challenge") || path.equals("/api/auth/keys/login")) {
             return true;
         }
         // 短链下载按能力型链接免登录；登记接口由 LinkAdminController 自己校验 API Key 或登录用户权限

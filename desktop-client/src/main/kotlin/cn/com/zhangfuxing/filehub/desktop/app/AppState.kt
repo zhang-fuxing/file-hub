@@ -13,8 +13,15 @@ import cn.com.zhangfuxing.filehub.desktop.data.DownloadTask
 import cn.com.zhangfuxing.filehub.desktop.data.FileEntry
 import cn.com.zhangfuxing.filehub.desktop.data.FileHubApi
 import cn.com.zhangfuxing.filehub.desktop.data.InitUploadRequest
+import cn.com.zhangfuxing.filehub.desktop.data.KeyChallengeRequest
+import cn.com.zhangfuxing.filehub.desktop.data.KeyInfo
+import cn.com.zhangfuxing.filehub.desktop.data.KeyLoginRequest
+import cn.com.zhangfuxing.filehub.desktop.data.LocalLoginKey
+import cn.com.zhangfuxing.filehub.desktop.data.LoginKeyCrypto
 import cn.com.zhangfuxing.filehub.desktop.data.LoginRequest
+import cn.com.zhangfuxing.filehub.desktop.data.LoginResponse
 import cn.com.zhangfuxing.filehub.desktop.data.RefreshThumbnailRequest
+import cn.com.zhangfuxing.filehub.desktop.data.RegisterKeyRequest
 import cn.com.zhangfuxing.filehub.desktop.data.RootChangeResult
 import cn.com.zhangfuxing.filehub.desktop.data.RootInfo
 import cn.com.zhangfuxing.filehub.desktop.data.RootOptions
@@ -92,7 +99,12 @@ data class AuthState(
     val authenticated: Boolean = false,
     val user: AuthUser? = null,
     val submitting: Boolean = false,
-    val error: String? = null
+    val error: String? = null,
+    val localKey: LocalLoginKey? = null,
+    val keys: List<KeyInfo> = emptyList(),
+    val keysLoading: Boolean = false,
+    val keyBusy: Boolean = false,
+    val keysError: String? = null
 )
 
 sealed interface MediaTarget {
@@ -230,7 +242,8 @@ class AppState(
                         _auth.value = AuthState(
                             checking = false,
                             enabled = true,
-                            authenticated = false
+                            authenticated = false,
+                            localKey = matchingLocalKey()
                         )
                     }
                     else -> {
@@ -279,10 +292,12 @@ class AppState(
                     enabled = true,
                     authenticated = true,
                     user = result.user,
-                    submitting = false
+                    submitting = false,
+                    localKey = matchingLocalKey()
                 )
                 _browser.value = BrowserState()
                 refreshRootsAndBrowse()
+                autoBindLocalKeyIfNeeded()
             } catch (e: Exception) {
                 val mapped = mapFailure(e)
                 _auth.update {
@@ -295,8 +310,228 @@ class AppState(
         }
     }
 
+    private fun autoBindIdentity(serverUrl: String, username: String): String {
+        return ServerUrls.normalize(serverUrl) + "|" + username.trim().lowercase()
+    }
+
+    private fun autoBindLocalKeyIfNeeded() {
+        if (!_auth.value.enabled || !_auth.value.authenticated) return
+        if (matchingLocalKey() != null) return
+        val username = _auth.value.user?.username?.takeIf { it.isNotBlank() } ?: return
+        if (settingsStore.autoKeyBindSkipped == autoBindIdentity(baseUrl.value, username)) return
+        registerLocalKey(auto = true)
+    }
+
+    private fun matchingLocalKey(): LocalLoginKey? {
+        val stored = settingsStore.loginKey ?: return null
+        if (stored.keyId <= 0L || stored.username.isBlank() || stored.privateKeyPkcs8.isBlank()) return null
+        return try {
+            if (ServerUrls.normalize(stored.serverUrl) != ServerUrls.normalize(baseUrl.value)) null else stored
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun launchAuthenticated(result: LoginResponse) {
+        settingsStore.authToken = result.token
+        _auth.value = AuthState(
+            checking = false,
+            enabled = true,
+            authenticated = true,
+            user = result.user,
+            submitting = false,
+            localKey = matchingLocalKey()
+        )
+        _browser.value = BrowserState()
+        refreshRootsAndBrowse()
+    }
+
+    fun loginWithKey(usernameInput: String = "") {
+        if (_auth.value.submitting) return
+        val localKey = matchingLocalKey()
+        if (localKey == null) {
+            _auth.update { it.copy(error = "本机尚未绑定该服务器的登录密钥，请先用密码登录并在密钥管理中绑定") }
+            return
+        }
+        val username = usernameInput.trim().ifEmpty { localKey.username }
+        if (!username.equals(localKey.username, ignoreCase = true)) {
+            _auth.update { it.copy(error = "输入的用户名与本机密钥不匹配，请使用密码登录") }
+            return
+        }
+        val url = baseUrl.value
+        if (url.isBlank()) return
+        scope.launch {
+            _auth.update { it.copy(submitting = true, error = null) }
+            try {
+                val api = apiClient.api(url)
+                val challenge = api.keyChallenge(KeyChallengeRequest(localKey.username, localKey.keyId))
+                if (challenge.challengeId.isBlank() || challenge.challenge.isBlank()) {
+                    throw IllegalStateException("服务端未返回登录挑战")
+                }
+                val signature = LoginKeyCrypto.sign(
+                    localKey.privateKeyPkcs8, challenge.challengeId, challenge.challenge
+                )
+                val result = api.keyLogin(
+                    KeyLoginRequest(
+                        username = localKey.username,
+                        keyId = localKey.keyId,
+                        challengeId = challenge.challengeId,
+                        signature = signature
+                    )
+                )
+                if (result.token.isBlank()) {
+                    throw IllegalStateException("服务端未返回登录凭证")
+                }
+                launchAuthenticated(result)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                val mapped = mapFailure(e)
+                val invalidKey = mapped is ApiException && mapped.statusCode == 401 &&
+                    mapped.message.contains("密钥无效")
+                if (invalidKey) {
+                    settingsStore.loginKey = null
+                    _auth.update {
+                        it.copy(
+                            submitting = false,
+                            error = "本机登录密钥已失效，已清除本机记录；请使用密码登录后重新绑定",
+                            localKey = null,
+                            keysError = null
+                        )
+                    }
+                } else {
+                    _auth.update {
+                        it.copy(
+                            submitting = false,
+                            error = errorMessage(mapped)
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    fun refreshLoginKeys() {
+        if (!_auth.value.enabled || !_auth.value.authenticated || _auth.value.keysLoading) return
+        scope.launch {
+            _auth.update { it.copy(keysLoading = true, keysError = null) }
+            try {
+                val list = apiCall { keys() }
+                _auth.update {
+                    it.copy(
+                        keysLoading = false,
+                        keys = list,
+                        keysError = null,
+                        localKey = matchingLocalKey()
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                val mapped = mapFailure(e)
+                _auth.update {
+                    it.copy(keysLoading = false, keysError = errorMessage(mapped))
+                }
+            }
+        }
+    }
+
+    fun registerLocalKey(deviceNameInput: String = "", auto: Boolean = false) {
+        val current = _auth.value
+        if (current.keyBusy || !current.enabled || !current.authenticated) return
+        val username = current.user?.username ?: return
+        val url = baseUrl.value
+        if (url.isBlank()) return
+        scope.launch {
+            _auth.update { it.copy(keyBusy = true, keysError = null) }
+            try {
+                val generated = LoginKeyCrypto.generate()
+                val name = deviceNameInput.trim().ifBlank { LoginKeyCrypto.defaultDeviceName() }.take(64)
+                val created = apiCall { registerKey(RegisterKeyRequest(name, generated.publicKeyBase64)) }
+                val normalizedServer = ServerUrls.normalize(url)
+                val local = LocalLoginKey(
+                    keyId = created.id,
+                    username = username,
+                    serverUrl = normalizedServer,
+                    deviceName = created.name.ifBlank { name },
+                    privateKeyPkcs8 = generated.privateKeyPkcs8,
+                    publicKeyBase64 = generated.publicKeyBase64,
+                    fingerprint = created.fingerprint.ifBlank { generated.fingerprint }
+                )
+                settingsStore.loginKey = local
+                settingsStore.autoKeyBindSkipped = ""
+                _auth.update {
+                    it.copy(
+                        keyBusy = false,
+                        keys = it.keys.filterNot { key -> key.id == created.id } + created,
+                        keysError = null,
+                        localKey = local
+                    )
+                }
+                postMessage(
+                    if (auto) "已为本机自动绑定登录密钥：${local.deviceName}，之后可免密登录"
+                    else "已为本机绑定登录密钥：${local.deviceName}"
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                val mapped = mapFailure(e)
+                _auth.update {
+                    it.copy(keyBusy = false, keysError = errorMessage(mapped))
+                }
+                if (auto) {
+                    postMessage("本机登录密钥自动绑定失败：${errorMessage(mapped)}")
+                }
+            }
+        }
+    }
+
+    fun deleteLoginKey(keyId: Long) {
+        if (_auth.value.keyBusy) return
+        scope.launch {
+            _auth.update { it.copy(keyBusy = true, keysError = null) }
+            try {
+                apiCall { deleteKey(keyId) }
+                val local = settingsStore.loginKey
+                if (local?.keyId == keyId) {
+                    settingsStore.loginKey = null
+                    settingsStore.autoKeyBindSkipped = autoBindIdentity(local.serverUrl, local.username)
+                }
+                _auth.update {
+                    it.copy(
+                        keyBusy = false,
+                        keys = it.keys.filterNot { key -> key.id == keyId },
+                        keysError = null,
+                        localKey = matchingLocalKey()
+                    )
+                }
+                postMessage("已移除登录密钥")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                val mapped = mapFailure(e)
+                _auth.update {
+                    it.copy(keyBusy = false, keysError = errorMessage(mapped))
+                }
+            }
+        }
+    }
+
+    fun clearLocalLoginKeyRecord() {
+        val local = settingsStore.loginKey
+        if (local != null) {
+            settingsStore.autoKeyBindSkipped = autoBindIdentity(local.serverUrl, local.username)
+        }
+        settingsStore.loginKey = null
+        _auth.update { it.copy(localKey = null, keysError = null) }
+        postMessage("已清除本机登录密钥记录")
+    }
+
     fun clearAuthError() {
         _auth.update { if (it.error != null) it.copy(error = null) else it }
+        if (_auth.value.keysError != null) {
+            _auth.update { it.copy(keysError = null) }
+        }
     }
 
     fun logout() {
@@ -310,7 +545,8 @@ class AppState(
             _auth.value = AuthState(
                 checking = false,
                 enabled = true,
-                authenticated = false
+                authenticated = false,
+                localKey = matchingLocalKey()
             )
         }
     }
@@ -325,7 +561,8 @@ class AppState(
             checking = false,
             enabled = true,
             authenticated = false,
-            error = "登录已失效，请重新登录"
+            error = "登录已失效，请重新登录",
+            localKey = matchingLocalKey()
         )
     }
 

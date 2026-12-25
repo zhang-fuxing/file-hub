@@ -104,6 +104,7 @@ class MainActivity : ComponentActivity() {
                                 auth = auth,
                                 baseUrl = baseUrl,
                                 onLogin = { username, password -> viewModel.login(username, password) },
+                                onKeyLogin = { username -> viewModel.loginWithKey(username) },
                                 onClearError = { viewModel.clearAuthError() },
                                 onChangeServer = { showSettings = true }
                             )

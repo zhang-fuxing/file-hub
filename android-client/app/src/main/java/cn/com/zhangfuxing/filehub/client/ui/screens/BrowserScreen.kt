@@ -51,6 +51,7 @@ import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.automirrored.filled.InsertDriveFile
 import androidx.compose.material.icons.automirrored.filled.ViewList
 import androidx.compose.material.icons.filled.GridView
+import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Movie
@@ -158,6 +159,7 @@ fun BrowserScreen(
     var sortMenuExpanded by remember { mutableStateOf(false) }
     var showSearch by remember { mutableStateOf(false) }
     var showNewFolderDialog by remember { mutableStateOf(false) }
+    var showLoginKeysDialog by remember { mutableStateOf(false) }
     var deleteTarget by remember { mutableStateOf<FileEntry?>(null) }
     var coverTarget by remember { mutableStateOf<FileEntry?>(null) }
     var showExitDialog by remember { mutableStateOf(false) }
@@ -234,6 +236,9 @@ fun BrowserScreen(
                         Icon(Icons.Default.Settings, contentDescription = "服务器设置")
                     }
                     if (auth.enabled && auth.user != null) {
+                        IconButton(onClick = { showLoginKeysDialog = true }) {
+                            Icon(Icons.Default.Key, contentDescription = "登录密钥")
+                        }
                         IconButton(onClick = { viewModel.logout() }) {
                             Icon(Icons.AutoMirrored.Filled.Logout, contentDescription = "退出登录")
                         }
@@ -748,6 +753,13 @@ fun BrowserScreen(
             dismissButton = {
                 TextButton(onClick = { showExitDialog = false }) { Text("取消") }
             }
+        )
+    }
+
+    if (showLoginKeysDialog) {
+        KeyManageDialog(
+            viewModel = viewModel,
+            onDismiss = { showLoginKeysDialog = false }
         )
     }
 

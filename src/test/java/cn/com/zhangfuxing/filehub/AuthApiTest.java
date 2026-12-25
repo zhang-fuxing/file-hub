@@ -1,5 +1,6 @@
 package cn.com.zhangfuxing.filehub;
 
+import cn.com.zhangfuxing.filehub.auth.AuthService;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -16,7 +17,13 @@ import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.security.KeyPair;
+import java.security.KeyPairGenerator;
+import java.security.PrivateKey;
+import java.security.Signature;
+import java.security.spec.ECGenParameterSpec;
 import java.time.Duration;
+import java.util.Base64;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -231,6 +238,106 @@ class AuthApiTest {
                 "{\"username\":\"" + username + "\",\"password\":\"1234\"}").statusCode()).isEqualTo(409);
     }
 
+    @Test
+    void publicKeyEnrollmentAndChallengeLoginWork() throws Exception {
+        String adminToken = adminToken();
+        String suffix = String.valueOf(System.nanoTime() % 100_000_000L);
+        String username = "keyuser" + suffix;
+        long userId = createUser(adminToken, username, "key-pass", "{\"rootA\":[\"READ\"]}");
+        String passwordToken = extractToken(login(username, "key-pass").body());
+
+        KeyPairGenerator generator = KeyPairGenerator.getInstance("EC");
+        generator.initialize(new ECGenParameterSpec("secp256r1"));
+        KeyPair keyPair = generator.generateKeyPair();
+        String publicKey = Base64.getEncoder().encodeToString(keyPair.getPublic().getEncoded());
+
+        // 未登录不能绑定密钥；非法公钥返回 400
+        assertThat(send("POST", "/api/auth/keys", null,
+                "{\"name\":\"pc\",\"publicKey\":\"" + publicKey + "\"}").statusCode()).isEqualTo(401);
+        assertThat(send("POST", "/api/auth/keys", passwordToken,
+                "{\"name\":\"bad\",\"publicKey\":\"AAAA\"}").statusCode()).isEqualTo(400);
+
+        HttpResponse<String> registered = send("POST", "/api/auth/keys", passwordToken,
+                "{\"name\":\"测试电脑\",\"publicKey\":\"" + publicKey + "\"}");
+        assertThat(registered.statusCode()).isEqualTo(201);
+        assertThat(registered.body())
+                .contains("\"name\":\"测试电脑\"")
+                .contains("\"algorithm\":\"EC-P256-SHA256\"")
+                .doesNotContain(publicKey);
+        long keyId = extractLong(registered.body(), "id");
+        assertThat(extractString(registered.body(), "fingerprint")).hasSize(64);
+        assertThat(send("POST", "/api/auth/keys", passwordToken,
+                "{\"name\":\"duplicate\",\"publicKey\":\"" + publicKey + "\"}").statusCode()).isEqualTo(409);
+        assertThat(send("GET", "/api/auth/keys", passwordToken, null).body()).contains("\"id\":" + keyId);
+
+        // 其他用户不能绑定同一个公钥
+        String other = "keyother" + suffix;
+        createUser(adminToken, other, "other-pass", "{\"rootA\":[\"READ\"]}");
+        String otherToken = extractToken(login(other, "other-pass").body());
+        assertThat(send("POST", "/api/auth/keys", otherToken,
+                "{\"name\":\"steal\",\"publicKey\":\"" + publicKey + "\"}").statusCode()).isEqualTo(409);
+        assertThat(send("GET", "/api/auth/keys", otherToken, null).body()).isEqualTo("[]");
+
+        // 错误签名不能登录，且挑战会被消耗
+        String wrongBody = signedKeyLoginBody(username, keyId, keyPair.getPrivate(), "wrong-signature");
+        assertThat(send("POST", "/api/auth/keys/login", null, wrongBody).statusCode()).isEqualTo(401);
+
+        // 正确签名登录成功，挑战不可重放
+        String loginBody = signedKeyLoginBody(username, keyId, keyPair.getPrivate(), null);
+        HttpResponse<String> keyLogin = send("POST", "/api/auth/keys/login", null, loginBody);
+        assertThat(keyLogin.statusCode()).isEqualTo(200);
+        String keyToken = extractToken(keyLogin.body());
+        assertThat(send("GET", "/api/auth/me", keyToken, null).statusCode()).isEqualTo(200);
+        assertThat(send("POST", "/api/auth/keys/login", null, loginBody).statusCode()).isEqualTo(401);
+
+        // 删除密钥：该密钥登录的会话立即失效，密码会话保留
+        assertThat(send("DELETE", "/api/auth/keys/" + keyId, passwordToken, null).statusCode()).isEqualTo(204);
+        assertThat(send("GET", "/api/auth/me", keyToken, null).statusCode()).isEqualTo(401);
+        assertThat(send("GET", "/api/auth/me", passwordToken, null).statusCode()).isEqualTo(200);
+
+        // 重新绑定后管理员可清除该用户全部密钥，普通用户无权清除
+        HttpResponse<String> reRegistered = send("POST", "/api/auth/keys", passwordToken,
+                "{\"name\":\"测试电脑 2\",\"publicKey\":\"" + publicKey + "\"}");
+        assertThat(reRegistered.statusCode()).isEqualTo(201);
+        long secondKeyId = extractLong(reRegistered.body(), "id");
+        assertThat(send("DELETE", API_BASE + "/users/" + userId + "/keys", passwordToken, null).statusCode())
+                .isEqualTo(403);
+        assertThat(send("DELETE", API_BASE + "/users/" + userId + "/keys", adminToken, null).statusCode())
+                .isEqualTo(204);
+        assertThat(send("GET", "/api/auth/keys", passwordToken, null).body()).isEqualTo("[]");
+
+        // 禁用用户后即使密钥正确也不能登录
+        long thirdKeyId = extractLong(send("POST", "/api/auth/keys", passwordToken,
+                "{\"name\":\"测试电脑 3\",\"publicKey\":\"" + publicKey + "\"}").body(), "id");
+        assertThat(thirdKeyId).isPositive();
+        assertThat(send("PUT", API_BASE + "/users/" + userId, adminToken,
+                "{\"displayName\":\"" + username + "\",\"role\":\"USER\",\"enabled\":false}")
+                .statusCode()).isEqualTo(200);
+        String disabledLoginBody = signedKeyLoginBody(username, thirdKeyId, keyPair.getPrivate(), null);
+        assertThat(send("POST", "/api/auth/keys/login", null, disabledLoginBody).statusCode()).isEqualTo(403);
+        assertThat(secondKeyId).isPositive();
+    }
+
+    private String signedKeyLoginBody(String username, long keyId, PrivateKey privateKey, String forcedSignature)
+            throws Exception {
+        HttpResponse<String> challengeResp = send("POST", "/api/auth/keys/challenge", null,
+                "{\"username\":\"" + username + "\",\"keyId\":" + keyId + "}");
+        assertThat(challengeResp.statusCode()).isEqualTo(200);
+        String challengeId = extractString(challengeResp.body(), "challengeId");
+        String challenge = extractString(challengeResp.body(), "challenge");
+        String signature;
+        if (forcedSignature != null) {
+            signature = forcedSignature;
+        } else {
+            Signature signer = Signature.getInstance("SHA256withECDSA");
+            signer.initSign(privateKey);
+            signer.update(AuthService.keyLoginPayload(challengeId, challenge));
+            signature = Base64.getEncoder().encodeToString(signer.sign());
+        }
+        return "{\"username\":\"" + username + "\",\"keyId\":" + keyId
+                + ",\"challengeId\":\"" + challengeId + "\",\"signature\":\"" + signature + "\"}";
+    }
+
     private String adminToken() throws Exception {
         return extractToken(login("admin", "admin-pass").body());
     }
@@ -286,6 +393,18 @@ class AuthApiTest {
         Matcher matcher = TOKEN_PATTERN.matcher(body);
         assertThat(matcher.find()).as("响应中应包含 token: " + body).isTrue();
         return matcher.group(1);
+    }
+
+    private static String extractString(String body, String field) {
+        Matcher matcher = Pattern.compile("\"" + Pattern.quote(field) + "\"\\s*:\\s*\"([^\"]+)\"").matcher(body);
+        assertThat(matcher.find()).as("响应中应包含字段 " + field + ": " + body).isTrue();
+        return matcher.group(1);
+    }
+
+    private static long extractLong(String body, String field) {
+        Matcher matcher = Pattern.compile("\"" + Pattern.quote(field) + "\"\\s*:\\s*(\\d+)").matcher(body);
+        assertThat(matcher.find()).as("响应中应包含数字字段 " + field + ": " + body).isTrue();
+        return Long.parseLong(matcher.group(1));
     }
 
     private static String extractCode(String body) {

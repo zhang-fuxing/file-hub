@@ -18,6 +18,21 @@ interface FileHubApi {
     @POST("api/auth/login")
     suspend fun login(@Body request: LoginRequest): LoginResponse
 
+    @GET("api/auth/keys")
+    suspend fun keys(): List<KeyInfo>
+
+    @POST("api/auth/keys")
+    suspend fun registerKey(@Body request: RegisterKeyRequest): KeyInfo
+
+    @DELETE("api/auth/keys/{id}")
+    suspend fun deleteKey(@Path("id") id: Long)
+
+    @POST("api/auth/keys/challenge")
+    suspend fun keyChallenge(@Body request: KeyChallengeRequest): KeyChallengeResponse
+
+    @POST("api/auth/keys/login")
+    suspend fun keyLogin(@Body request: KeyLoginRequest): LoginResponse
+
     @POST("api/auth/logout")
     suspend fun logout(): Response<Unit>
 

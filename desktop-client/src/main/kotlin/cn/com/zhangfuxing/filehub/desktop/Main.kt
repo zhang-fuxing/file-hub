@@ -130,6 +130,7 @@ fun main() = application {
                                 auth = auth,
                                 baseUrl = baseUrl,
                                 onLogin = { username, password -> appState.login(username, password) },
+                                onKeyLogin = { username -> appState.loginWithKey(username) },
                                 onClearError = { appState.clearAuthError() },
                                 onChangeServer = {
                                     showAppearance = false

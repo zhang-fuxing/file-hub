@@ -41,6 +41,10 @@ async function authRequest(path, options = {}) {
   return requestUrl(AUTH_ROOT + path, { credentials: 'same-origin', ...options }, false)
 }
 
+async function authSessionRequest(path, options = {}) {
+  return requestUrl(AUTH_ROOT + path, { credentials: 'same-origin', ...options })
+}
+
 function query(params) {
   const search = new URLSearchParams()
   Object.entries(params).forEach(([key, value]) => {
@@ -72,6 +76,14 @@ export const authApi = {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ currentPassword, newPassword })
     })
+  },
+
+  keys() {
+    return authSessionRequest('keys')
+  },
+
+  deleteKey(id) {
+    return authSessionRequest(`keys/${encodeURIComponent(id)}`, { method: 'DELETE' })
   }
 }
 
@@ -108,6 +120,10 @@ export const adminApi = {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ password })
     })
+  },
+
+  clearUserKeys(id) {
+    return request(`users/${id}/keys`, { method: 'DELETE' })
   },
 
   updateUserPermissions(id, permissions) {

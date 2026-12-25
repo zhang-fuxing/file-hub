@@ -43,6 +43,54 @@ data class LoginResponse(
 )
 
 @Serializable
+data class KeyInfo(
+    val id: Long = 0L,
+    val name: String = "",
+    val algorithm: String = "EC-P256-SHA256",
+    val fingerprint: String = "",
+    val createdAt: String? = null,
+    val lastUsedAt: String? = null
+)
+
+@Serializable
+data class RegisterKeyRequest(
+    val name: String,
+    val publicKey: String
+)
+
+@Serializable
+data class KeyChallengeRequest(
+    val username: String,
+    val keyId: Long
+)
+
+@Serializable
+data class KeyChallengeResponse(
+    val challengeId: String = "",
+    val challenge: String = "",
+    val expiresAt: String? = null
+)
+
+@Serializable
+data class KeyLoginRequest(
+    val username: String,
+    val keyId: Long,
+    val challengeId: String,
+    val signature: String
+)
+
+@Serializable
+data class LocalLoginKey(
+    val keyId: Long = 0L,
+    val username: String = "",
+    val serverUrl: String = "",
+    val deviceName: String = "",
+    val privateKeyPkcs8: String = "",
+    val publicKeyBase64: String = "",
+    val fingerprint: String = ""
+)
+
+@Serializable
 data class RootOptions(
     val dynamicEnabled: Boolean = false,
     val dynamicRootsFile: String = ""

@@ -76,6 +76,13 @@ public class AdminUserController {
         return ResponseEntity.noContent().build();
     }
 
+    @DeleteMapping("/{id}/keys")
+    public ResponseEntity<Void> clearKeys(@PathVariable long id) {
+        permissionService.requireAuthEnabledAdmin();
+        authService.clearUserKeys(id);
+        return ResponseEntity.noContent().build();
+    }
+
     @PutMapping("/{id}/permissions")
     public AuthService.UserView updatePermissions(@PathVariable long id,
                                                   @RequestBody(required = false) PermissionsRequest request) {

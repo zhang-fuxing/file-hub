@@ -83,6 +83,26 @@ class SettingsStoreTest {
     }
 
     @Test
+    fun persistsAndReloadsLoginKey() {
+        val dir = tempDir()
+        val store = SettingsStore(dir)
+        val key = LocalLoginKey(
+            keyId = 7L,
+            username = "alice",
+            serverUrl = "http://192.168.1.10:22222/",
+            deviceName = "ZFX-PC",
+            privateKeyPkcs8 = "cHJpdmF0ZQ==",
+            publicKeyBase64 = "cHVibGlj",
+            fingerprint = "abcdef"
+        )
+        store.loginKey = key
+        assertEquals(key, SettingsStore(dir).loginKey)
+
+        store.loginKey = null
+        assertEquals(null, SettingsStore(dir).loginKey)
+    }
+
+    @Test
     fun atomicWriteLeavesNoTempFile() {
         val dir = tempDir()
         val store = SettingsStore(dir)
