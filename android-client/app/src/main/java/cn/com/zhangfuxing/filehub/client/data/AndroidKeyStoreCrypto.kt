@@ -63,7 +63,7 @@ object AndroidKeyStoreCrypto {
     fun sign(alias: String, challengeId: String, challenge: String): String {
         val keyStore = keyStore()
         if (!keyStore.containsAlias(alias)) {
-            throw IllegalStateException("本机登录密钥已丢失，请使用密码登录后在「登录密钥」中重新绑定")
+            throw IllegalStateException("本机登录密钥已丢失，请使用密码登录后重新绑定")
         }
         val privateKey = keyStore.getKey(alias, null) as? PrivateKey
             ?: throw IllegalStateException("本机登录密钥不可用，请使用密码登录后重新绑定")

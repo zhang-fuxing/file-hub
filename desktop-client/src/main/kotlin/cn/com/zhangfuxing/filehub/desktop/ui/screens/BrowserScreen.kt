@@ -47,7 +47,6 @@ import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.GridView
-import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.Palette
@@ -146,8 +145,7 @@ fun BrowserScreen(
     }
 
     var showNewFolder by remember { mutableStateOf(false) }
-    var showLoginKeys by remember { mutableStateOf(false) }
-    var deleteTarget by remember { mutableStateOf<FileEntry?>(null) }
+        var deleteTarget by remember { mutableStateOf<FileEntry?>(null) }
     var coverTarget by remember { mutableStateOf<FileEntry?>(null) }
     var lastUploadDir by remember { mutableStateOf<String?>(null) }
 
@@ -318,9 +316,6 @@ fun BrowserScreen(
                             Icon(Icons.Default.Settings, contentDescription = "服务器设置")
                         }
                         if (auth.enabled && auth.user != null) {
-                            IconButton(onClick = { showLoginKeys = true }) {
-                                Icon(Icons.Default.Key, contentDescription = "登录密钥")
-                            }
                             IconButton(onClick = { state.logout() }) {
                                 Icon(Icons.AutoMirrored.Filled.Logout, contentDescription = "退出登录")
                             }
@@ -604,10 +599,7 @@ fun BrowserScreen(
         if (showNewFolder) {
             NewFolderDialog(state = state, onDismiss = { showNewFolder = false })
         }
-        if (showLoginKeys) {
-            KeyManageDialog(state = state, onDismiss = { showLoginKeys = false })
-        }
-        deleteTarget?.let { target ->
+                deleteTarget?.let { target ->
             DeleteConfirmDialog(state = state, entry = target, onDismiss = { deleteTarget = null })
         }
         coverTarget?.let { target ->

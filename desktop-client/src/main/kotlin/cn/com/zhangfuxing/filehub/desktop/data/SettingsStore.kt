@@ -19,6 +19,8 @@ data class PersistedSettings(
     val loginKeys: List<LocalLoginKey> = emptyList(),
     /** 旧版单密钥字段，仅用于兼容迁移；新代码统一使用 loginKeys。 */
     val loginKey: LocalLoginKey? = null,
+    val autoKeyBindSkippedList: List<String> = emptyList(),
+    /** 旧版单条跳过记录，仅用于兼容迁移；新代码使用 autoKeyBindSkippedList。 */
     val autoKeyBindSkipped: String = "",
     val downloadDirectory: String = ""
 )
@@ -110,12 +112,35 @@ class SettingsStore(val configDir: Path = defaultConfigDir()) {
             update { it.copy(loginKeys = value, loginKey = null) }
         }
 
-    /** 用户主动移除本机密钥后记录 "serverUrl|username"，后续密码登录不再自动生成密钥。 */
-    var autoKeyBindSkipped: String
-        get() = state.autoKeyBindSkipped
-        set(value) {
-            update { it.copy(autoKeyBindSkipped = value) }
+    /** 用户主动移除/清理本机密钥后记录需要跳过自动绑定的 "serverUrl|username" 列表。 */
+    var autoKeyBindSkippedList: List<String>
+        get() {
+            val current = state
+            val list = current.autoKeyBindSkippedList.toMutableList()
+            val legacy = current.autoKeyBindSkipped.trim()
+            if (legacy.isNotEmpty() && legacy !in list) list.add(legacy)
+            return list
         }
+        set(value) {
+            update {
+                it.copy(
+                    autoKeyBindSkippedList = value.map { item -> item.trim() }.filter { item -> item.isNotEmpty() }.distinct(),
+                    autoKeyBindSkipped = ""
+                )
+            }
+        }
+
+    fun isKeyBindSkipped(identity: String): Boolean = identity in autoKeyBindSkippedList
+
+    fun markKeyBindSkipped(identity: String) {
+        val current = autoKeyBindSkippedList
+        if (identity !in current) autoKeyBindSkippedList = current + identity
+    }
+
+    fun unmarkKeyBindSkipped(identity: String) {
+        val current = autoKeyBindSkippedList
+        if (identity in current) autoKeyBindSkippedList = current - identity
+    }
 
     fun loadServerHistory(): List<String> = state.serverHistory
 

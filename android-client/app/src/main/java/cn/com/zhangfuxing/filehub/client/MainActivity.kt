@@ -90,7 +90,11 @@ class MainActivity : ComponentActivity() {
                                 },
                                 onTest = { url, callback -> viewModel.testServer(url, callback) },
                                 history = serverHistory,
-                                onRemoveHistory = { viewModel.removeServerFromHistory(it) }
+                                onRemoveHistory = { viewModel.removeServerFromHistory(it) },
+                                authEnabled = auth.enabled,
+                                authAuthenticated = auth.authenticated,
+                                clearingLoginKeys = auth.keyBusy,
+                                onClearLoginKeys = { viewModel.clearAllLoginKeys() }
                             )
                         }
                         showAppearance -> {

@@ -24,6 +24,7 @@ import androidx.compose.material.icons.filled.Cloud
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Link
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -50,6 +51,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import cn.com.zhangfuxing.filehub.desktop.app.AppState
+import cn.com.zhangfuxing.filehub.desktop.ui.components.ConfirmDialog
 import cn.com.zhangfuxing.filehub.desktop.util.ServerUrls
 import kotlinx.coroutines.launch
 
@@ -63,10 +65,12 @@ fun ServerConfigScreen(
 ) {
     val scope = rememberCoroutineScope()
     val history by state.serverHistory.collectAsState()
+    val auth by state.auth.collectAsState()
     var url by remember(initialUrl) { mutableStateOf(initialUrl.trimEnd('/')) }
     var testing by remember { mutableStateOf(false) }
     var testMessage by remember { mutableStateOf<String?>(null) }
     var testSuccess by remember { mutableStateOf(false) }
+    var showClearKeysConfirm by remember { mutableStateOf(false) }
     val normalizedInitial = ServerUrls.normalize(initialUrl)
 
     val connect: (String) -> Unit = { target ->
@@ -314,12 +318,71 @@ fun ServerConfigScreen(
                     }
                 }
 
+                if (auth.enabled && auth.authenticated) {
+                    Card(
+                        colors = CardDefaults.cardColors(
+                            containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.86f)
+                        ),
+                        shape = RoundedCornerShape(16.dp)
+                    ) {
+                        Column(
+                            modifier = Modifier.fillMaxWidth().padding(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Text(
+                                "免密登录",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Medium
+                            )
+                            Text(
+                                "清除本机为当前服务器保存的全部免密密钥，并移除当前账号在服务端绑定的全部密钥。",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            OutlinedButton(
+                                onClick = { showClearKeysConfirm = true },
+                                enabled = !auth.keyBusy,
+                                colors = ButtonDefaults.outlinedButtonColors(
+                                    contentColor = MaterialTheme.colorScheme.error
+                                ),
+                                modifier = Modifier.fillMaxWidth().height(44.dp)
+                            ) {
+                                if (auth.keyBusy) {
+                                    CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                                    Spacer(Modifier.width(8.dp))
+                                    Text("正在清理…")
+                                } else {
+                                    Text("清理免密登录")
+                                }
+                            }
+                        }
+                    }
+                }
+
                 Text(
                     "提示：内网可使用 HTTP 明文地址；通过公网访问建议使用 HTTPS 与反向代理。所有设置与上传任务保存在本机用户配置目录。",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
+        }
+
+        if (showClearKeysConfirm) {
+            ConfirmDialog(
+                title = "清理免密登录",
+                message = "将清除本机为当前服务器保存的全部免密密钥，并移除当前账号在服务端绑定的全部密钥。清理后免密登录不可用，需要重新用密码登录。确定继续吗？",
+                confirmText = "清理",
+                danger = true,
+                busy = auth.keyBusy,
+                error = auth.keysError,
+                onConfirm = {
+                    showClearKeysConfirm = false
+                    state.clearAllLoginKeys()
+                },
+                onDismiss = {
+                    if (!auth.keyBusy) showClearKeysConfirm = false
+                }
+            )
         }
     }
 }

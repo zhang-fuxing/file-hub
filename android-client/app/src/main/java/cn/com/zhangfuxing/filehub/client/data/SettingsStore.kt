@@ -60,10 +60,21 @@ class SettingsStore(context: Context) {
         )
     }
 
-    /** 用户主动移除本机密钥后记录 "serverUrl|username"，后续密码登录不再自动生成密钥。 */
-    var autoKeyBindSkipped: String
-        get() = prefs.getString("login_key_auto_bind_skipped", "") ?: ""
-        set(value) = prefs.edit().putString("login_key_auto_bind_skipped", value).apply()
+    /** 用户主动移除/清理本机密钥后记录需要跳过自动绑定的 "serverUrl|username" 集合。 */
+    var autoKeyBindSkipped: Set<String>
+        get() {
+            val saved = prefs.getStringSet("login_key_auto_bind_skipped_set", emptySet())
+                ?.toMutableSet() ?: mutableSetOf()
+            val legacy = prefs.getString("login_key_auto_bind_skipped", "")?.trim().orEmpty()
+            if (legacy.isNotEmpty()) saved.add(legacy)
+            return saved
+        }
+        set(value) {
+            prefs.edit()
+                .putStringSet("login_key_auto_bind_skipped_set", value.toSet())
+                .remove("login_key_auto_bind_skipped")
+                .apply()
+        }
 
     fun loadServerHistory(): List<String> {
         return prefs.getString("server_history", "")

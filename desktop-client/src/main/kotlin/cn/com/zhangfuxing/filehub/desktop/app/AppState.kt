@@ -333,7 +333,7 @@ class AppState(
         if (!_auth.value.enabled || !_auth.value.authenticated) return
         val username = _auth.value.user?.username?.takeIf { it.isNotBlank() } ?: return
         if (findLocalKey(username) != null) return
-        if (!force && settingsStore.autoKeyBindSkipped == autoBindIdentity(baseUrl.value, username)) return
+        if (!force && settingsStore.isKeyBindSkipped(autoBindIdentity(baseUrl.value, username))) return
         registerLocalKey(auto = true)
     }
 
@@ -467,7 +467,7 @@ class AppState(
                     existing.username.equals(username, ignoreCase = true) &&
                         runCatching { ServerUrls.normalize(existing.serverUrl) == normalizedServer }.getOrDefault(false)
                 } + local
-                settingsStore.autoKeyBindSkipped = ""
+                settingsStore.unmarkKeyBindSkipped(autoBindIdentity(normalizedServer, username))
                 _auth.update {
                     it.copy(
                         keyBusy = false,
@@ -503,7 +503,7 @@ class AppState(
                 val local = settingsStore.loginKeys.firstOrNull { it.keyId == keyId }
                 if (local != null) {
                     settingsStore.loginKeys = settingsStore.loginKeys.filterNot { it.keyId == keyId }
-                    settingsStore.autoKeyBindSkipped = autoBindIdentity(local.serverUrl, local.username)
+                    settingsStore.markKeyBindSkipped(autoBindIdentity(local.serverUrl, local.username))
                 }
                 _auth.update {
                     it.copy(
@@ -527,10 +527,71 @@ class AppState(
 
     fun clearLocalLoginKeyRecord(keyId: Long) {
         val local = settingsStore.loginKeys.firstOrNull { it.keyId == keyId } ?: return
-        settingsStore.autoKeyBindSkipped = autoBindIdentity(local.serverUrl, local.username)
+        settingsStore.markKeyBindSkipped(autoBindIdentity(local.serverUrl, local.username))
         settingsStore.loginKeys = settingsStore.loginKeys.filterNot { it.keyId == keyId }
         _auth.update { it.copy(localKeys = localKeysForCurrentServer(), keysError = null) }
         postMessage("已清除本机登录密钥记录")
+    }
+
+    /** 清理当前服务器的免密登录：删除当前账号在服务端的全部密钥，并清除本机当前服务器保存的全部密钥。 */
+    fun clearAllLoginKeys() {
+        val current = _auth.value
+        if (current.keyBusy || !current.enabled || !current.authenticated) return
+        val url = baseUrl.value
+        if (url.isBlank()) return
+        val normalizedServer = runCatching { ServerUrls.normalize(url) }.getOrNull() ?: return
+        val currentUsername = current.user?.username?.trim()?.takeIf { it.isNotBlank() }
+        scope.launch {
+            _auth.update { it.copy(keyBusy = true, keysError = null) }
+            var failedCount = 0
+            var fetchFailed = false
+            var failureMessage: String? = null
+            try {
+                val serverKeys = apiCall { keys() }
+                for (key in serverKeys) {
+                    try {
+                        apiCall { deleteKey(key.id) }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        failedCount++
+                        failureMessage = errorMessage(mapFailure(e))
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                fetchFailed = true
+                failureMessage = errorMessage(mapFailure(e))
+            }
+            if (currentUsername != null) {
+                settingsStore.markKeyBindSkipped(autoBindIdentity(normalizedServer, currentUsername))
+            }
+            val clearedLocal = settingsStore.loginKeys.filter { key ->
+                runCatching { ServerUrls.normalize(key.serverUrl) == normalizedServer }.getOrDefault(false)
+            }
+            if (clearedLocal.isNotEmpty()) {
+                clearedLocal.forEach { key ->
+                    if (key.username.isNotBlank()) {
+                        settingsStore.markKeyBindSkipped(autoBindIdentity(key.serverUrl, key.username))
+                    }
+                }
+                settingsStore.loginKeys = settingsStore.loginKeys.filterNot { key -> clearedLocal.any { it.keyId == key.keyId } }
+            }
+            _auth.update {
+                it.copy(
+                    keyBusy = false,
+                    keys = emptyList(),
+                    keysError = null,
+                    localKeys = localKeysForCurrentServer()
+                )
+            }
+            when {
+                fetchFailed -> postMessage("本机免密密钥已清理，但读取服务端密钥失败：${failureMessage ?: "未知错误"}")
+                failedCount > 0 -> postMessage("本机免密密钥已清理，但服务端有 $failedCount 把密钥移除失败：${failureMessage ?: "未知错误"}")
+                else -> postMessage("已清理本机和服务器保存的登录密钥")
+            }
+        }
     }
 
     fun clearAuthError() {

@@ -301,7 +301,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         if (!_auth.value.enabled || !_auth.value.authenticated) return
         val username = _auth.value.user?.username?.takeIf { it.isNotBlank() } ?: return
         if (findLocalKey(username) != null) return
-        if (!force && graph.settingsStore.autoKeyBindSkipped == autoBindIdentity(baseUrl.value, username)) return
+        if (!force && autoBindIdentity(baseUrl.value, username) in graph.settingsStore.autoKeyBindSkipped) return
         registerLocalKey(auto = true)
     }
 
@@ -443,7 +443,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     existing.username.equals(username, ignoreCase = true) &&
                         runCatching { SettingsStore.normalizeBaseUrl(existing.serverUrl) == normalizedServer }.getOrDefault(false)
                 } + local
-                graph.settingsStore.autoKeyBindSkipped = ""
+                graph.settingsStore.autoKeyBindSkipped =
+                    graph.settingsStore.autoKeyBindSkipped - autoBindIdentity(normalizedServer, username)
                 if (!oldAlias.isNullOrBlank() && oldAlias != generated.alias) {
                     withContext(Dispatchers.IO) { AndroidKeyStoreCrypto.delete(oldAlias) }
                 }
@@ -486,7 +487,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     graph.settingsStore.loginKeys =
                         graph.settingsStore.loginKeys.filterNot { it.keyId == keyId }
                     graph.settingsStore.autoKeyBindSkipped =
-                        autoBindIdentity(local.serverUrl, local.username)
+                        graph.settingsStore.autoKeyBindSkipped + autoBindIdentity(local.serverUrl, local.username)
                     withContext(Dispatchers.IO) { AndroidKeyStoreCrypto.delete(local.keyAlias) }
                 }
                 _auth.update {
@@ -512,7 +513,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     fun clearLocalLoginKeyRecord(keyId: Long) {
         val local = graph.settingsStore.loginKeys.firstOrNull { it.keyId == keyId } ?: return
         graph.settingsStore.autoKeyBindSkipped =
-            autoBindIdentity(local.serverUrl, local.username)
+            graph.settingsStore.autoKeyBindSkipped + autoBindIdentity(local.serverUrl, local.username)
         graph.settingsStore.loginKeys = graph.settingsStore.loginKeys.filterNot { it.keyId == keyId }
         if (local.keyAlias.isNotBlank()) {
             AndroidKeyStoreCrypto.delete(local.keyAlias)
@@ -521,6 +522,79 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             it.copy(localKeys = localKeysForCurrentServer(), keysError = null)
         }
         postMessage("已清除本机登录密钥记录")
+    }
+
+    /** 清理当前服务器的免密登录：删除当前账号在服务端的全部密钥，并清除本机当前服务器保存的全部密钥。 */
+    fun clearAllLoginKeys() {
+        val current = _auth.value
+        if (current.keyBusy || !current.enabled || !current.authenticated) return
+        val url = baseUrl.value
+        if (url.isBlank()) return
+        val normalizedServer = runCatching { SettingsStore.normalizeBaseUrl(url) }.getOrNull() ?: return
+        val currentUsername = current.user?.username?.trim()?.takeIf { it.isNotBlank() }
+        viewModelScope.launch {
+            _auth.update { it.copy(keyBusy = true, keysError = null) }
+            var failedCount = 0
+            var fetchFailed = false
+            var failureMessage: String? = null
+            try {
+                val serverKeys = apiCall { keys() }
+                for (key in serverKeys) {
+                    try {
+                        apiCall { deleteKey(key.id) }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        failedCount++
+                        failureMessage = errorMessage(mapFailure(e))
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                fetchFailed = true
+                failureMessage = errorMessage(mapFailure(e))
+            }
+            if (currentUsername != null) {
+                graph.settingsStore.autoKeyBindSkipped =
+                    graph.settingsStore.autoKeyBindSkipped + autoBindIdentity(normalizedServer, currentUsername)
+            }
+            val clearedLocal = graph.settingsStore.loginKeys.filter { key ->
+                runCatching { SettingsStore.normalizeBaseUrl(key.serverUrl) == normalizedServer }.getOrDefault(false)
+            }
+            if (clearedLocal.isNotEmpty()) {
+                var skipped = graph.settingsStore.autoKeyBindSkipped
+                clearedLocal.forEach { key ->
+                    if (key.username.isNotBlank()) {
+                        skipped = skipped + autoBindIdentity(key.serverUrl, key.username)
+                    }
+                }
+                graph.settingsStore.autoKeyBindSkipped = skipped
+                graph.settingsStore.loginKeys = graph.settingsStore.loginKeys.filterNot { key ->
+                    clearedLocal.any { it.keyId == key.keyId }
+                }
+                withContext(Dispatchers.IO) {
+                    clearedLocal.forEach { key ->
+                        if (key.keyAlias.isNotBlank()) {
+                            runCatching { AndroidKeyStoreCrypto.delete(key.keyAlias) }
+                        }
+                    }
+                }
+            }
+            _auth.update {
+                it.copy(
+                    keyBusy = false,
+                    keys = emptyList(),
+                    keysError = null,
+                    localKeys = localKeysForCurrentServer()
+                )
+            }
+            when {
+                fetchFailed -> postMessage("本机免密密钥已清理，但读取服务端密钥失败：${failureMessage ?: "未知错误"}")
+                failedCount > 0 -> postMessage("本机免密密钥已清理，但服务端有 $failedCount 把密钥移除失败：${failureMessage ?: "未知错误"}")
+                else -> postMessage("已清理本机和服务器保存的登录密钥")
+            }
+        }
     }
 
     fun clearAuthError() {

@@ -140,6 +140,24 @@ class SettingsStoreTest {
     )
 
     @Test
+    fun persistsMultipleAutoKeyBindSkippedIdentities() {
+        val dir = tempDir()
+        val store = SettingsStore(dir)
+        val alice = "http://192.168.1.10:22222/|alice"
+        val bob = "http://192.168.1.10:22222/|bob"
+        store.markKeyBindSkipped(alice)
+        store.markKeyBindSkipped(bob)
+        val reloaded = SettingsStore(dir)
+        assertTrue(reloaded.isKeyBindSkipped(alice))
+        assertTrue(reloaded.isKeyBindSkipped(bob))
+
+        reloaded.unmarkKeyBindSkipped(alice)
+        val afterUnmark = SettingsStore(dir)
+        assertFalse(afterUnmark.isKeyBindSkipped(alice))
+        assertTrue(afterUnmark.isKeyBindSkipped(bob))
+    }
+
+    @Test
     fun atomicWriteLeavesNoTempFile() {
         val dir = tempDir()
         val store = SettingsStore(dir)
