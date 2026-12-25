@@ -18,6 +18,7 @@ class ApiClient(private val settingsStore: SettingsStore) {
     private val gson = Gson()
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
     private val apiCache = ConcurrentHashMap<String, FileHubApi>()
+    private val probeApiCache = ConcurrentHashMap<String, FileHubApi>()
 
     private val authInterceptor = Interceptor { chain ->
         val token = settingsStore.authToken
@@ -38,6 +39,14 @@ class ApiClient(private val settingsStore: SettingsStore) {
         .addInterceptor(authInterceptor)
         .build()
 
+    /** 启动连接检测、测试连接等探测场景使用：整个请求最多等待 5 秒，避免服务掉线时长时间卡在加载中。 */
+    private val probeHttpClient: OkHttpClient = apiHttpClient.newBuilder()
+        .connectTimeout(5, TimeUnit.SECONDS)
+        .readTimeout(5, TimeUnit.SECONDS)
+        .writeTimeout(5, TimeUnit.SECONDS)
+        .callTimeout(5, TimeUnit.SECONDS)
+        .build()
+
     val transferHttpClient: OkHttpClient = OkHttpClient.Builder()
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(0, TimeUnit.SECONDS)
@@ -51,6 +60,18 @@ class ApiClient(private val settingsStore: SettingsStore) {
             Retrofit.Builder()
                 .baseUrl(normalized)
                 .client(apiHttpClient)
+                .addConverterFactory(GsonConverterFactory.create(gson))
+                .build()
+                .create(FileHubApi::class.java)
+        }
+    }
+
+    fun probeApi(baseUrl: String): FileHubApi {
+        val normalized = SettingsStore.normalizeBaseUrl(baseUrl)
+        return probeApiCache.getOrPut(normalized) {
+            Retrofit.Builder()
+                .baseUrl(normalized)
+                .client(probeHttpClient)
                 .addConverterFactory(GsonConverterFactory.create(gson))
                 .build()
                 .create(FileHubApi::class.java)

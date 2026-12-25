@@ -450,7 +450,7 @@ fun BrowserScreen(
                             color = MaterialTheme.colorScheme.onErrorContainer,
                             modifier = Modifier.weight(1f)
                         )
-                        TextButton(onClick = { viewModel.reload() }) { Text("重试") }
+                        TextButton(onClick = { viewModel.retryConnection() }) { Text("重试") }
                     }
                 }
             }
@@ -492,6 +492,7 @@ fun BrowserScreen(
                                     Spacer(Modifier.height(10.dp))
                                     Text(
                                         when {
+                                            state.error != null -> "无法连接服务器，请点击上方重试"
                                             state.roots.isEmpty() && state.initialized -> "暂无可用共享目录"
                                             state.keyword.isNotBlank() -> "没有找到匹配的文件"
                                             !state.initialized -> "正在加载…"

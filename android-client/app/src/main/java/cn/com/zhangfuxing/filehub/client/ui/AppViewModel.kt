@@ -192,7 +192,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             _auth.update { it.copy(checking = true, error = null) }
             try {
-                val status = graph.apiClient.api(url).authStatus()
+                val status = graph.apiClient.probeApi(url).authStatus()
                 when {
                     status.enabled && status.authenticated -> {
                         _auth.value = AuthState(
@@ -225,8 +225,20 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 }
             } catch (e: CancellationException) {
                 throw e
+            } catch (e: IOException) {
+                // 服务掉线或网络不可达：5 秒探测超时后直接展示连接错误，不再发起第二次可能长时间等待的浏览请求。
+                _auth.value = AuthState(
+                    checking = false,
+                    enabled = false,
+                    authenticated = true
+                )
+                _browser.value = BrowserState(
+                    loading = false,
+                    initialized = true,
+                    error = connectionErrorMessage(e)
+                )
             } catch (e: Exception) {
-                // 旧版服务端没有认证接口或网络暂不可用时按无认证处理，让浏览页展示连接错误
+                // 旧版服务端没有认证接口等 HTTP 异常按无认证处理，让浏览页展示具体错误
                 _auth.value = AuthState(
                     checking = false,
                     enabled = false,
@@ -604,6 +616,18 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    /** 浏览页连接失败后的重试入口：未通过认证检查时重新走 5 秒探测，避免直接发起长超时的业务请求。 */
+    fun retryConnection() {
+        when {
+            _auth.value.checking -> Unit
+            _auth.value.enabled && _auth.value.authenticated -> refreshRootsAndBrowse()
+            else -> {
+                _auth.value = AuthState(checking = true)
+                checkAuth()
+            }
+        }
+    }
+
     fun logout() {
         val api = api()
         viewModelScope.launch {
@@ -679,6 +703,20 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    private fun connectionErrorMessage(error: Throwable): String {
+        val isTimeout = error is java.net.SocketTimeoutException ||
+            (error is java.io.InterruptedIOException &&
+                error.message?.contains("timeout", ignoreCase = true) == true)
+        return if (isTimeout) {
+            "连接服务器超时（5 秒），请检查服务是否在线或网络是否正常"
+        } else {
+            "无法连接服务器，请检查服务是否在线或网络是否正常"
+        }
+    }
+
+    private fun networkAwareErrorMessage(error: Throwable): String =
+        if (error is IOException) connectionErrorMessage(error) else errorMessage(error)
+
     private fun mapFailure(error: Throwable, baseUrlUsed: String = baseUrl.value): Throwable {
         if (error is HttpException) {
             val mapped = graph.apiClient.parseError(error)
@@ -698,8 +736,13 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         val normalized = SettingsStore.normalizeBaseUrl(input)
         viewModelScope.launch {
             val result = runCatching {
-                val api = graph.apiClient.api(normalized)
-                val status = runCatching { api.authStatus() }.getOrNull()
+                val api = graph.apiClient.probeApi(normalized)
+                val status = try {
+                    api.authStatus()
+                } catch (_: HttpException) {
+                    // 旧版服务端没有认证状态接口时继续用共享目录接口探测连接
+                    null
+                }
                 if (status?.enabled == true && !status.authenticated) {
                     rememberServer(normalized)
                     return@runCatching "连接成功，该服务已开启访问认证，保存地址后请登录"
@@ -721,7 +764,12 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     rememberServer(normalized)
                     Result.success(it)
                 },
-                onFailure = { Result.failure(mapFailure(it, normalized)) }
+                onFailure = {
+                    val mapped = mapFailure(it, normalized)
+                    Result.failure(
+                        if (mapped is IOException) IOException(connectionErrorMessage(mapped)) else mapped
+                    )
+                }
             )
             onResult(result)
         }
@@ -850,7 +898,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     it.copy(
                         loading = false,
                         initialized = true,
-                        error = errorMessage(e),
+                        error = networkAwareErrorMessage(e),
                         entries = emptyList(),
                         hasMore = false
                     )

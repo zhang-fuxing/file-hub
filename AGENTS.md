@@ -2,7 +2,7 @@
 
 > 面向后续接手本仓库的 AI / 开发者。**请先读完本文，再按“按任务找文件”只读相关文件，不要先全仓库扫描。**
 >
-> 本文以 2026-12-25 的代码状态为准：后端 `0.0.1`（Spring Boot `4.2.1` / Java 21），Android 客户端 `1.13.0`（versionCode `17`）。
+> 本文以 2026-12-25 的代码状态为准：后端 `0.0.1`（Spring Boot `4.2.1` / Java 21），Android 客户端 `1.18.0`（versionCode `22`）。
 
 ---
 
@@ -306,6 +306,7 @@ Android 客户端（用户对交互有明确要求）：
 - 列表/卡片视图自适应列宽（约 132dp），切换保留首个可见条目位置，选择持久化；目录卡片/列表、图片/视频缩略图、加载占位与失败回退都要保持。
 - 允许明文 HTTP（内网自用），`usesCleartextTraffic="true"`，不要随意移除；后端地址支持带路径前缀。
 - 包名/数据隔离：当前包名 `cn.com.zhangfuxing.filehub.client`，SharedPreferences 文件名仍为 `file_hub_client_*`。从旧包 `cn.com.kingshine.filehub.client` 切换过来是全新应用，旧设置/任务不会继承。
+- **启动连接检测固定 5 秒超时**：`ApiClient.probeApi(...)` 使用独立 OkHttp 客户端（connect/read/write/callTimeout 均为 5 秒），`checkAuth()` 启动探测和 `testServer()` 测试连接必须走 `probeApi`，不要改回 `api()`（普通业务请求 15s connect / 60s read 是为大文件与慢网络准备）。`checkAuth()` 遇到 `IOException`（掉线/超时）时直接置 `BrowserState(error=连接错误, initialized=true, loading=false)`，不能再调用 `refreshRootsAndBrowse()` 触发第二轮等待；HTTP 异常（如旧服务的 404）仍按无认证回退浏览。浏览页错误条「重试」调用 `retryConnection()`，未认证/离线回退状态重新走 5 秒 `checkAuth()` 探测。
 
 ### 6.9 日志与 Windows 服务
 
