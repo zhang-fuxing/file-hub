@@ -237,7 +237,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun login(username: String, password: String) {
+    fun login(username: String, password: String, forceAutoBind: Boolean = false) {
         if (_auth.value.submitting) return
         val trimmedUsername = username.trim()
         if (trimmedUsername.isEmpty() || password.isEmpty()) {
@@ -264,7 +264,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 )
                 _browser.value = BrowserState()
                 refreshRootsAndBrowse()
-                autoBindLocalKeyIfNeeded()
+                autoBindLocalKeyIfNeeded(force = forceAutoBind)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -297,11 +297,11 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         return localKeysForCurrentServer().firstOrNull { it.username.equals(trimmed, ignoreCase = true) }
     }
 
-    private fun autoBindLocalKeyIfNeeded() {
+    private fun autoBindLocalKeyIfNeeded(force: Boolean = false) {
         if (!_auth.value.enabled || !_auth.value.authenticated) return
         val username = _auth.value.user?.username?.takeIf { it.isNotBlank() } ?: return
         if (findLocalKey(username) != null) return
-        if (graph.settingsStore.autoKeyBindSkipped == autoBindIdentity(baseUrl.value, username)) return
+        if (!force && graph.settingsStore.autoKeyBindSkipped == autoBindIdentity(baseUrl.value, username)) return
         registerLocalKey(auto = true)
     }
 

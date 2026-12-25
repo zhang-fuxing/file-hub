@@ -1,11 +1,9 @@
 package cn.com.zhangfuxing.filehub.desktop.ui.screens
 
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -14,7 +12,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Cloud
@@ -29,7 +26,6 @@ import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
@@ -42,7 +38,13 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
@@ -54,7 +56,7 @@ import cn.com.zhangfuxing.filehub.desktop.util.ServerUrls
 fun LoginScreen(
     auth: AuthState,
     baseUrl: String,
-    onLogin: (String, String) -> Unit,
+    onLogin: (String, String, Boolean) -> Unit,
     onKeyLogin: (String) -> Unit,
     onClearError: () -> Unit,
     onChangeServer: () -> Unit
@@ -62,14 +64,34 @@ fun LoginScreen(
     val localKeys = auth.localKeys
     var username by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
-    // 默认不勾选：只有用户明确勾选“免密登录”时才走本机密钥签名登录
+    // 默认不勾选：只有用户明确勾选“免密登录”时才优先使用本机密钥
     var useKeyLogin by remember { mutableStateOf(false) }
+    val passwordFocusRequester = remember { FocusRequester() }
     val displayServer = ServerUrls.normalize(baseUrl).trimEnd('/')
     val trimmedUsername = username.trim()
     val matchedKey = if (trimmedUsername.isNotEmpty()) {
         localKeys.firstOrNull { it.username.equals(trimmedUsername, ignoreCase = true) }
     } else {
         null
+    }
+    val keyAvailable = useKeyLogin && matchedKey != null
+    val submitLogin: () -> Unit = {
+        if (!auth.submitting) {
+            if (keyAvailable) {
+                onKeyLogin(username)
+            } else {
+                // 勾选免密但本机没有该用户的密钥时，退回密码登录并在成功后强制记录密钥
+                onLogin(username, password, useKeyLogin)
+            }
+        }
+    }
+    val keySubtitle = when {
+        !useKeyLogin -> "勾选后优先使用本机密钥登录；无密钥时用密码登录并自动记录"
+        trimmedUsername.isEmpty() && localKeys.isNotEmpty() ->
+            "本机已保存 ${localKeys.joinToString("、") { it.username }}，输入用户名可直接免密登录"
+        trimmedUsername.isEmpty() -> "本机暂无密钥，输入用户名和密码登录后会自动记录密钥"
+        matchedKey != null -> "已检测到本机密钥，可直接免密登录，无需输入密码"
+        else -> "本机未找到该用户的密钥，将使用密码登录并在成功后自动记录密钥"
     }
 
     Box(
@@ -149,7 +171,15 @@ fun LoginScreen(
                                 username = it
                                 if (auth.error != null) onClearError()
                             },
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .onEnterKey(!auth.submitting) {
+                                    if (!keyAvailable && password.isEmpty()) {
+                                        passwordFocusRequester.requestFocus()
+                                    } else {
+                                        submitLogin()
+                                    }
+                                },
                             label = { Text("用户名") },
                             leadingIcon = { Icon(Icons.Default.Person, contentDescription = null) },
                             singleLine = true,
@@ -159,23 +189,42 @@ fun LoginScreen(
                                 unfocusedContainerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.88f)
                             )
                         )
-                        Surface(
-                            shape = RoundedCornerShape(12.dp),
-                            color = if (useKeyLogin) {
-                                MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
-                            } else {
-                                MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f)
+                        OutlinedTextField(
+                            value = password,
+                            onValueChange = {
+                                password = it
+                                if (auth.error != null) onClearError()
                             },
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clickable(enabled = !auth.submitting) {
-                                    useKeyLogin = !useKeyLogin
-                                    if (auth.error != null) onClearError()
-                                }
+                                .focusRequester(passwordFocusRequester)
+                                .onEnterKey(!auth.submitting) { submitLogin() },
+                            label = { Text("密码") },
+                            leadingIcon = { Icon(Icons.Default.Lock, contentDescription = null) },
+                            singleLine = true,
+                            enabled = !auth.submitting,
+                            visualTransformation = PasswordVisualTransformation(),
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedContainerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.92f),
+                                unfocusedContainerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.88f)
+                            )
+                        )
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = if (useKeyLogin) {
+                                MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.42f)
+                            } else {
+                                MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.32f)
+                            },
+                            modifier = Modifier.fillMaxWidth()
                         ) {
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
+                                    .clickable(enabled = !auth.submitting) {
+                                        useKeyLogin = !useKeyLogin
+                                        if (auth.error != null) onClearError()
+                                    }
                                     .padding(horizontal = 10.dp, vertical = 6.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -192,136 +241,12 @@ fun LoginScreen(
                                         fontWeight = FontWeight.Medium
                                     )
                                     Text(
-                                        if (useKeyLogin) {
-                                            "使用本机密钥签名登录，无需输入密码"
-                                        } else if (localKeys.isEmpty()) {
-                                            "勾选后使用本机密钥登录；本机暂未绑定账号密钥"
-                                        } else {
-                                            "本机已绑定 ${localKeys.size} 个账号（${localKeys.joinToString("、") { it.username }}），勾选后免密登录"
-                                        },
+                                        keySubtitle,
                                         style = MaterialTheme.typography.labelSmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
                                 }
                             }
-                        }
-                        if (useKeyLogin) {
-                            when {
-                                localKeys.isEmpty() -> {
-                                    Surface(
-                                        shape = RoundedCornerShape(12.dp),
-                                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
-                                    ) {
-                                        Text(
-                                            "本机尚未保存任何登录密钥。请取消勾选免密登录，先用密码登录；登录后会自动为当前账号绑定本机密钥。",
-                                            modifier = Modifier.fillMaxWidth().padding(12.dp),
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
-                                    }
-                                }
-
-                                trimmedUsername.isEmpty() -> {
-                                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                        Text(
-                                            "请输入或选择已绑定本机密钥的用户名：",
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
-                                        Row(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .horizontalScroll(rememberScrollState()),
-                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                        ) {
-                                            localKeys.forEach { key ->
-                                                OutlinedButton(
-                                                    onClick = {
-                                                        username = key.username
-                                                        if (auth.error != null) onClearError()
-                                                    },
-                                                    enabled = !auth.submitting,
-                                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
-                                                    modifier = Modifier.height(34.dp)
-                                                ) {
-                                                    Text(key.username)
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-
-                                matchedKey != null -> {
-                                    Surface(
-                                        shape = RoundedCornerShape(12.dp),
-                                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
-                                    ) {
-                                        Column(
-                                            modifier = Modifier.fillMaxWidth().padding(12.dp),
-                                            verticalArrangement = Arrangement.spacedBy(4.dp)
-                                        ) {
-                                            Row(
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                            ) {
-                                                Icon(
-                                                    Icons.Default.Key,
-                                                    contentDescription = null,
-                                                    tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                                                    modifier = Modifier.size(20.dp)
-                                                )
-                                                Text(
-                                                    "将使用本机密钥登录：${matchedKey.deviceName.ifBlank { "本机设备" }} · ${matchedKey.username}",
-                                                    style = MaterialTheme.typography.labelLarge,
-                                                    fontWeight = FontWeight.SemiBold,
-                                                    maxLines = 2,
-                                                    overflow = TextOverflow.Ellipsis
-                                                )
-                                            }
-                                            Text(
-                                                "指纹：${formatFingerprint(matchedKey.fingerprint)}",
-                                                style = MaterialTheme.typography.labelSmall,
-                                                fontFamily = FontFamily.Monospace,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                maxLines = 2,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
-                                        }
-                                    }
-                                }
-
-                                else -> {
-                                    Surface(
-                                        shape = RoundedCornerShape(12.dp),
-                                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
-                                    ) {
-                                        Text(
-                                            "用户「$trimmedUsername」在本机没有绑定登录密钥。请更换用户名，或取消勾选免密登录后使用密码登录。",
-                                            modifier = Modifier.fillMaxWidth().padding(12.dp),
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
-                                    }
-                                }
-                            }
-                        } else {
-                            OutlinedTextField(
-                                value = password,
-                                onValueChange = {
-                                    password = it
-                                    if (auth.error != null) onClearError()
-                                },
-                                modifier = Modifier.fillMaxWidth(),
-                                label = { Text("密码") },
-                                leadingIcon = { Icon(Icons.Default.Lock, contentDescription = null) },
-                                singleLine = true,
-                                enabled = !auth.submitting,
-                                visualTransformation = PasswordVisualTransformation(),
-                                colors = OutlinedTextFieldDefaults.colors(
-                                    focusedContainerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.92f),
-                                    unfocusedContainerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.88f)
-                                )
-                            )
                         }
                         auth.error?.let { message ->
                             Card(
@@ -339,47 +264,27 @@ fun LoginScreen(
                                 )
                             }
                         }
-                        if (useKeyLogin) {
-                            Button(
-                                onClick = { onKeyLogin(username) },
-                                enabled = !auth.submitting && matchedKey != null,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(46.dp)
-                            ) {
-                                if (auth.submitting) {
-                                    CircularProgressIndicator(
-                                        modifier = Modifier.size(18.dp),
-                                        strokeWidth = 2.dp,
-                                        color = MaterialTheme.colorScheme.onPrimary
-                                    )
-                                    Spacer(Modifier.width(8.dp))
-                                    Text("验证中…")
-                                } else {
-                                    Icon(Icons.Default.Key, contentDescription = null, modifier = Modifier.size(18.dp))
-                                    Spacer(Modifier.width(8.dp))
-                                    Text("免密登录")
-                                }
-                            }
-                        } else {
-                            Button(
-                                onClick = { onLogin(username, password) },
-                                enabled = !auth.submitting,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(46.dp)
-                            ) {
-                                if (auth.submitting) {
-                                    CircularProgressIndicator(
-                                        modifier = Modifier.size(18.dp),
-                                        strokeWidth = 2.dp,
-                                        color = MaterialTheme.colorScheme.onPrimary
-                                    )
-                                    Spacer(Modifier.width(8.dp))
-                                    Text("登录中…")
-                                } else {
-                                    Text("登录")
-                                }
+                        Button(
+                            onClick = submitLogin,
+                            enabled = !auth.submitting,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(46.dp)
+                        ) {
+                            if (auth.submitting) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(18.dp),
+                                    strokeWidth = 2.dp,
+                                    color = MaterialTheme.colorScheme.onPrimary
+                                )
+                                Spacer(Modifier.width(8.dp))
+                                Text(if (keyAvailable) "免密登录中…" else "登录中…")
+                            } else if (keyAvailable) {
+                                Icon(Icons.Default.Key, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(8.dp))
+                                Text("免密登录")
+                            } else {
+                                Text("登录")
                             }
                         }
                     }
@@ -391,5 +296,17 @@ fun LoginScreen(
                 }
             }
         }
+    }
+}
+
+private fun Modifier.onEnterKey(enabled: Boolean, onSubmit: () -> Unit): Modifier = onPreviewKeyEvent { event ->
+    if (event.key != Key.Enter && event.key != Key.NumPadEnter) return@onPreviewKeyEvent false
+    when (event.type) {
+        KeyEventType.KeyDown -> {
+            if (enabled) onSubmit()
+            true
+        }
+        KeyEventType.KeyUp -> true
+        else -> false
     }
 }

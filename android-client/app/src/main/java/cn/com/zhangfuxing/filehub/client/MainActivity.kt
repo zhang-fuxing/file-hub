@@ -103,7 +103,7 @@ class MainActivity : ComponentActivity() {
                             LoginScreen(
                                 auth = auth,
                                 baseUrl = baseUrl,
-                                onLogin = { username, password -> viewModel.login(username, password) },
+                                onLogin = { username, password, ensureKey -> viewModel.login(username, password, ensureKey) },
                                 onKeyLogin = { username -> viewModel.loginWithKey(username) },
                                 onClearError = { viewModel.clearAuthError() },
                                 onChangeServer = { showSettings = true }

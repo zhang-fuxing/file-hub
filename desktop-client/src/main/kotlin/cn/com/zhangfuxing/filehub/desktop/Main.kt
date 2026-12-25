@@ -129,7 +129,7 @@ fun main() = application {
                             LoginScreen(
                                 auth = auth,
                                 baseUrl = baseUrl,
-                                onLogin = { username, password -> appState.login(username, password) },
+                                onLogin = { username, password, ensureKey -> appState.login(username, password, ensureKey) },
                                 onKeyLogin = { username -> appState.loginWithKey(username) },
                                 onClearError = { appState.clearAuthError() },
                                 onChangeServer = {

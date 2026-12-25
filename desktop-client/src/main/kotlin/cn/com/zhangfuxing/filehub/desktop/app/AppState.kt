@@ -271,7 +271,7 @@ class AppState(
         }
     }
 
-    fun login(username: String, password: String) {
+    fun login(username: String, password: String, forceAutoBind: Boolean = false) {
         if (_auth.value.submitting) return
         val trimmedUsername = username.trim()
         if (trimmedUsername.isEmpty() || password.isEmpty()) {
@@ -298,7 +298,7 @@ class AppState(
                 )
                 _browser.value = BrowserState()
                 refreshRootsAndBrowse()
-                autoBindLocalKeyIfNeeded()
+                autoBindLocalKeyIfNeeded(force = forceAutoBind)
             } catch (e: Exception) {
                 val mapped = mapFailure(e)
                 _auth.update {
@@ -329,11 +329,11 @@ class AppState(
         return localKeysForCurrentServer().firstOrNull { it.username.equals(trimmed, ignoreCase = true) }
     }
 
-    private fun autoBindLocalKeyIfNeeded() {
+    private fun autoBindLocalKeyIfNeeded(force: Boolean = false) {
         if (!_auth.value.enabled || !_auth.value.authenticated) return
         val username = _auth.value.user?.username?.takeIf { it.isNotBlank() } ?: return
         if (findLocalKey(username) != null) return
-        if (settingsStore.autoKeyBindSkipped == autoBindIdentity(baseUrl.value, username)) return
+        if (!force && settingsStore.autoKeyBindSkipped == autoBindIdentity(baseUrl.value, username)) return
         registerLocalKey(auto = true)
     }
 
