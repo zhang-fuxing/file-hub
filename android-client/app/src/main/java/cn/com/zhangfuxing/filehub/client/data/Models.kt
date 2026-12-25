@@ -5,7 +5,77 @@ data class RootInfo(
     val path: String = "",
     val source: String = "static",
     val editable: Boolean = false,
-    val missingPolicy: String = "fail"
+    val missingPolicy: String = "fail",
+    val permissions: List<String> = emptyList()
+)
+
+data class AuthUser(
+    val id: Long = 0L,
+    val username: String = "",
+    val displayName: String = "",
+    val role: String = "USER",
+    val enabled: Boolean = true,
+    val mustChangePassword: Boolean = false
+)
+
+data class AuthStatus(
+    val enabled: Boolean = false,
+    val authenticated: Boolean = false,
+    val user: AuthUser? = null
+)
+
+data class LoginRequest(
+    val username: String,
+    val password: String
+)
+
+data class LoginResponse(
+    val token: String = "",
+    val expiresAt: String? = null,
+    val user: AuthUser? = null
+)
+
+data class KeyInfo(
+    val id: Long = 0L,
+    val name: String = "",
+    val algorithm: String = "EC-P256-SHA256",
+    val fingerprint: String = "",
+    val createdAt: String? = null,
+    val lastUsedAt: String? = null
+)
+
+data class RegisterKeyRequest(
+    val name: String,
+    val publicKey: String
+)
+
+data class KeyChallengeRequest(
+    val username: String,
+    val keyId: Long
+)
+
+data class KeyChallengeResponse(
+    val challengeId: String = "",
+    val challenge: String = "",
+    val expiresAt: String? = null
+)
+
+data class KeyLoginRequest(
+    val username: String,
+    val keyId: Long,
+    val challengeId: String,
+    val signature: String
+)
+
+/** 仅记录本机密钥的公开信息；私钥不可导出，由 Android Keystore 通过 keyAlias 引用。 */
+data class LocalLoginKey(
+    val keyId: Long = 0L,
+    val username: String = "",
+    val serverUrl: String = "",
+    val deviceName: String = "",
+    val publicKeyBase64: String = "",
+    val fingerprint: String = "",
+    val keyAlias: String = ""
 )
 
 data class RootOptions(

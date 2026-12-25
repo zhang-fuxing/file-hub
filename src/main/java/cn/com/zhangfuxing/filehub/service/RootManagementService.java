@@ -1,5 +1,6 @@
 package cn.com.zhangfuxing.filehub.service;
 
+import cn.com.zhangfuxing.filehub.auth.AuthService;
 import cn.com.zhangfuxing.filehub.config.DynamicRootFileStore;
 import cn.com.zhangfuxing.filehub.config.DynamicRootSpec;
 import cn.com.zhangfuxing.filehub.config.RootPathRegistry;
@@ -31,15 +32,18 @@ public class RootManagementService {
     private final DownloadLinkStore downloadLinkStore;
     private final UploadService uploadService;
     private final VideoThumbnailService videoThumbnailService;
+    private final AuthService authService;
 
     public RootManagementService(RootPathRegistry rootPathRegistry,
                                  DownloadLinkStore downloadLinkStore,
                                  UploadService uploadService,
-                                 VideoThumbnailService videoThumbnailService) {
+                                 VideoThumbnailService videoThumbnailService,
+                                 AuthService authService) {
         this.rootPathRegistry = rootPathRegistry;
         this.downloadLinkStore = downloadLinkStore;
         this.uploadService = uploadService;
         this.videoThumbnailService = videoThumbnailService;
+        this.authService = authService;
     }
 
     public RootOptions options() {
@@ -128,6 +132,7 @@ public class RootManagementService {
 
             saveConfig(plan);
             rootPathRegistry.applyDynamicRoots(plan);
+            authService.removeRootPermissions(rootName);
             int removedThumbnails = videoThumbnailService.deleteByRoot(rootName);
 
             log.info("动态共享目录删除成功: root={}, path={}, invalidatedLinks={}, removedUploadSessions={}, removedThumbnails={}",

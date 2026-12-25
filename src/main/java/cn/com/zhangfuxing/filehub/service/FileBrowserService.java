@@ -60,12 +60,22 @@ public class FileBrowserService {
 
     public BrowseResponse browse(String root, String path, String keyword, String scope,
                                  String sort, String order, int page, int size) {
+        return browse(root, path, keyword, scope, sort, order, page, size, null);
+    }
+
+    /**
+     * allowedRoots 为 null 表示不限制共享目录；否则仅在这些共享目录内浏览/全局搜索。
+     */
+    public BrowseResponse browse(String root, String path, String keyword, String scope,
+                                 String sort, String order, int page, int size,
+                                 java.util.Set<String> allowedRoots) {
         return rootPathRegistry.withReadLock(
-                () -> browseLocked(root, path, keyword, scope, sort, order, page, size));
+                () -> browseLocked(root, path, keyword, scope, sort, order, page, size, allowedRoots));
     }
 
     private BrowseResponse browseLocked(String root, String path, String keyword, String scope,
-                                        String sort, String order, int page, int size) {
+                                        String sort, String order, int page, int size,
+                                        java.util.Set<String> allowedRoots) {
         String normalizedScope = normalizeScope(scope);
         String normalizedSort = normalizeSort(sort);
         String normalizedOrder = normalizeOrder(order);
@@ -86,6 +96,9 @@ public class FileBrowserService {
             responseRoot = "";
             responsePath = "";
             for (String rootName : rootPathRegistry.rootNames()) {
+                if (allowedRoots != null && !allowedRoots.contains(rootName)) {
+                    continue;
+                }
                 Path rootPath = rootPathRegistry.rootPath(rootName);
                 collectRecursive(rootName, rootPath, rootPath, keywordLower, entries);
             }

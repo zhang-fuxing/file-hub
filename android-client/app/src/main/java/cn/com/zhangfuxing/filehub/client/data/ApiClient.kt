@@ -2,6 +2,7 @@ package cn.com.zhangfuxing.filehub.client.data
 
 import android.net.Uri
 import com.google.gson.Gson
+import okhttp3.Interceptor
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import retrofit2.HttpException
@@ -12,22 +13,45 @@ import java.util.concurrent.TimeUnit
 
 class ApiException(val statusCode: Int, override val message: String) : Exception(message)
 
-class ApiClient {
+class ApiClient(private val settingsStore: SettingsStore) {
 
     private val gson = Gson()
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
     private val apiCache = ConcurrentHashMap<String, FileHubApi>()
+    private val probeApiCache = ConcurrentHashMap<String, FileHubApi>()
+
+    private val authInterceptor = Interceptor { chain ->
+        val token = settingsStore.authToken
+        val request = if (token.isNotBlank()) {
+            chain.request().newBuilder()
+                .header("Authorization", "Bearer $token")
+                .build()
+        } else {
+            chain.request()
+        }
+        chain.proceed(request)
+    }
 
     val apiHttpClient: OkHttpClient = OkHttpClient.Builder()
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(60, TimeUnit.SECONDS)
         .writeTimeout(120, TimeUnit.SECONDS)
+        .addInterceptor(authInterceptor)
+        .build()
+
+    /** 启动连接检测、测试连接等探测场景使用：整个请求最多等待 5 秒，避免服务掉线时长时间卡在加载中。 */
+    private val probeHttpClient: OkHttpClient = apiHttpClient.newBuilder()
+        .connectTimeout(5, TimeUnit.SECONDS)
+        .readTimeout(5, TimeUnit.SECONDS)
+        .writeTimeout(5, TimeUnit.SECONDS)
+        .callTimeout(5, TimeUnit.SECONDS)
         .build()
 
     val transferHttpClient: OkHttpClient = OkHttpClient.Builder()
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(0, TimeUnit.SECONDS)
         .writeTimeout(0, TimeUnit.SECONDS)
+        .addInterceptor(authInterceptor)
         .build()
 
     fun api(baseUrl: String): FileHubApi {
@@ -36,6 +60,18 @@ class ApiClient {
             Retrofit.Builder()
                 .baseUrl(normalized)
                 .client(apiHttpClient)
+                .addConverterFactory(GsonConverterFactory.create(gson))
+                .build()
+                .create(FileHubApi::class.java)
+        }
+    }
+
+    fun probeApi(baseUrl: String): FileHubApi {
+        val normalized = SettingsStore.normalizeBaseUrl(baseUrl)
+        return probeApiCache.getOrPut(normalized) {
+            Retrofit.Builder()
+                .baseUrl(normalized)
+                .client(probeHttpClient)
                 .addConverterFactory(GsonConverterFactory.create(gson))
                 .build()
                 .create(FileHubApi::class.java)

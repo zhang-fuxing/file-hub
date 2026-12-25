@@ -1,5 +1,7 @@
 package cn.com.zhangfuxing.filehub.web;
 
+import cn.com.zhangfuxing.filehub.auth.PermissionService;
+import cn.com.zhangfuxing.filehub.auth.RootPermission;
 import cn.com.zhangfuxing.filehub.config.RootPathRegistry;
 import cn.com.zhangfuxing.filehub.exception.DownloadLinkNotFoundException;
 import cn.com.zhangfuxing.filehub.exception.InvalidDownloadRequestException;
@@ -50,7 +52,8 @@ import java.util.Map;
 import java.util.Set;
 
 /**
- * 管理页面的共享目录浏览、目录创建/删除与直接文件下载（无认证，仅用于内网/受信任环境）。
+ * 管理页面的共享目录浏览、目录创建/删除、媒体访问与直接文件下载。
+ * 认证关闭时保持开放；认证开启时按共享目录 READ/WRITE/DELETE 权限校验。
  */
 @RestController
 @RequestMapping("/api/admin")
@@ -74,17 +77,20 @@ public class AdminFileController {
     private final DownloadStreamer streamer;
     private final VideoThumbnailService videoThumbnailService;
     private final FolderThumbnailService folderThumbnailService;
+    private final PermissionService permissionService;
 
     public AdminFileController(RootPathRegistry rootPathRegistry,
                                FileBrowserService fileBrowserService,
                                DownloadStreamer streamer,
                                VideoThumbnailService videoThumbnailService,
-                               FolderThumbnailService folderThumbnailService) {
+                               FolderThumbnailService folderThumbnailService,
+                               PermissionService permissionService) {
         this.rootPathRegistry = rootPathRegistry;
         this.fileBrowserService = fileBrowserService;
         this.streamer = streamer;
         this.videoThumbnailService = videoThumbnailService;
         this.folderThumbnailService = folderThumbnailService;
+        this.permissionService = permissionService;
     }
 
     @GetMapping("/files")
@@ -97,7 +103,12 @@ public class AdminFileController {
             @RequestParam(required = false, defaultValue = "asc") String order,
             @RequestParam(required = false, defaultValue = "0") int page,
             @RequestParam(required = false, defaultValue = "200") int size) {
-        return fileBrowserService.browse(root, path, keyword, scope, sort, order, page, size);
+        boolean allRoots = "all".equalsIgnoreCase(scope == null ? "" : scope.trim());
+        Set<String> allowedRoots = allRoots ? permissionService.rootsWithPermission(RootPermission.READ) : null;
+        if (!allRoots) {
+            permissionService.requireRoot(root, RootPermission.READ);
+        }
+        return fileBrowserService.browse(root, path, keyword, scope, sort, order, page, size, allowedRoots);
     }
 
     @PostMapping("/directories")
@@ -105,12 +116,14 @@ public class AdminFileController {
         if (request == null) {
             throw new cn.com.zhangfuxing.filehub.exception.InvalidDownloadRequestException("请求体不能为空");
         }
+        permissionService.requireRoot(request.root(), RootPermission.WRITE);
         FileBrowserService.FileEntry entry = fileBrowserService.createDirectory(request.root(), request.path());
         return ResponseEntity.status(HttpStatus.CREATED).body(entry);
     }
 
     @DeleteMapping("/files")
     public ResponseEntity<Void> delete(@RequestParam String root, @RequestParam String path) {
+        permissionService.requireRoot(root, RootPermission.DELETE);
         fileBrowserService.delete(root, path);
         return ResponseEntity.noContent().build();
     }
@@ -149,6 +162,7 @@ public class AdminFileController {
     }
 
     private ResponseEntity<Void> buildHeadResponse(String root, String path, boolean download) {
+        permissionService.requireRoot(root, RootPermission.READ);
         RootPathRegistry.ResolvedFile file = rootPathRegistry.resolve(root, path);
         try {
             HttpHeaders headers = buildBaseHeaders(file, download);
@@ -161,6 +175,7 @@ public class AdminFileController {
 
     private void streamFile(String root, String path, String rangeHeader, String ifRangeHeader,
                             HttpServletResponse response, boolean download) throws IOException {
+        permissionService.requireRoot(root, RootPermission.READ);
         RootPathRegistry.ResolvedFile file = rootPathRegistry.resolve(root, path);
         long totalSize;
         Instant lastModified;
@@ -202,6 +217,7 @@ public class AdminFileController {
         if (!StringUtils.hasText(rootName) || !StringUtils.hasText(path)) {
             throw new InvalidDownloadRequestException("root 和 path 不能为空");
         }
+        permissionService.requireRoot(rootName, RootPermission.READ);
         Path rootPath = rootPathRegistry.rootPath(rootName);
         Path realPath = rootPathRegistry.resolveExisting(rootName, path);
         int target = Math.max(64, Math.min(size, 1024));
@@ -294,6 +310,7 @@ public class AdminFileController {
     public ThumbnailInfoResponse thumbnailMeta(
             @RequestParam String root,
             @RequestParam String path) {
+        permissionService.requireRoot(root, RootPermission.READ);
         RootPathRegistry.ResolvedFile file = resolveVideoFile(root, path);
         return toThumbnailInfoResponse(
                 videoThumbnailService.getInfo(root.trim(), file.relativePath()));
@@ -308,6 +325,7 @@ public class AdminFileController {
         if (request == null || !StringUtils.hasText(request.root()) || !StringUtils.hasText(request.path())) {
             throw new InvalidDownloadRequestException("root 和 path 不能为空");
         }
+        permissionService.requireRoot(request.root(), RootPermission.WRITE);
         RootPathRegistry.ResolvedFile file = resolveVideoFile(request.root(), request.path());
         VideoThumbnailService.ThumbnailInfo info = videoThumbnailService.refresh(
                 request.root().trim(), file.relativePath(), file.realPath(), request.timeSeconds());

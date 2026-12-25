@@ -1,7 +1,14 @@
 const API_ROOT = new URL('../api/admin/', document.baseURI).toString().replace(/\/?$/, '/')
+const AUTH_ROOT = new URL('../api/auth/', document.baseURI).toString().replace(/\/?$/, '/')
 
-async function request(path, options = {}) {
-  const response = await fetch(API_ROOT + path, options)
+let unauthorizedHandler = null
+
+export function setUnauthorizedHandler(handler) {
+  unauthorizedHandler = handler
+}
+
+async function requestUrl(url, options = {}, notifyUnauthorized = true) {
+  const response = await fetch(url, { credentials: 'same-origin', ...options })
   if (response.status === 204) {
     return null
   }
@@ -18,9 +25,24 @@ async function request(path, options = {}) {
     const message = body?.message || `请求失败 (${response.status})`
     const error = new Error(message)
     error.status = response.status
+    if (response.status === 401 && notifyUnauthorized && unauthorizedHandler) {
+      unauthorizedHandler()
+    }
     throw error
   }
   return body
+}
+
+async function request(path, options = {}) {
+  return requestUrl(API_ROOT + path, options)
+}
+
+async function authRequest(path, options = {}) {
+  return requestUrl(AUTH_ROOT + path, { credentials: 'same-origin', ...options }, false)
+}
+
+async function authSessionRequest(path, options = {}) {
+  return requestUrl(AUTH_ROOT + path, { credentials: 'same-origin', ...options })
 }
 
 function query(params) {
@@ -31,8 +53,86 @@ function query(params) {
   return search.toString()
 }
 
+export const authApi = {
+  status() {
+    return authRequest('status')
+  },
+
+  login(username, password) {
+    return authRequest('login', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username, password })
+    })
+  },
+
+  logout() {
+    return authRequest('logout', { method: 'POST' })
+  },
+
+  changePassword(currentPassword, newPassword) {
+    return authRequest('change-password', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ currentPassword, newPassword })
+    })
+  },
+
+  keys() {
+    return authSessionRequest('keys')
+  },
+
+  deleteKey(id) {
+    return authSessionRequest(`keys/${encodeURIComponent(id)}`, { method: 'DELETE' })
+  }
+}
+
 export const adminApi = {
   apiRoot: API_ROOT,
+
+  users() {
+    return request('users')
+  },
+
+  createUser(payload) {
+    return request('users', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    })
+  },
+
+  updateUser(id, payload) {
+    return request(`users/${id}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    })
+  },
+
+  deleteUser(id) {
+    return request(`users/${id}`, { method: 'DELETE' })
+  },
+
+  resetUserPassword(id, password) {
+    return request(`users/${id}/reset-password`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ password })
+    })
+  },
+
+  clearUserKeys(id) {
+    return request(`users/${id}/keys`, { method: 'DELETE' })
+  },
+
+  updateUserPermissions(id, permissions) {
+    return request(`users/${id}/permissions`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ permissions })
+    })
+  },
 
   roots() {
     return request('roots')

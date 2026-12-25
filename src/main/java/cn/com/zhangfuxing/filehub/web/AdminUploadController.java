@@ -1,5 +1,7 @@
 package cn.com.zhangfuxing.filehub.web;
 
+import cn.com.zhangfuxing.filehub.auth.PermissionService;
+import cn.com.zhangfuxing.filehub.auth.RootPermission;
 import cn.com.zhangfuxing.filehub.exception.InvalidDownloadRequestException;
 import cn.com.zhangfuxing.filehub.service.UploadService;
 import jakarta.servlet.http.HttpServletRequest;
@@ -25,9 +27,11 @@ import java.io.InputStream;
 public class AdminUploadController {
 
     private final UploadService uploadService;
+    private final PermissionService permissionService;
 
-    public AdminUploadController(UploadService uploadService) {
+    public AdminUploadController(UploadService uploadService, PermissionService permissionService) {
         this.uploadService = uploadService;
+        this.permissionService = permissionService;
     }
 
     @PostMapping
@@ -35,6 +39,7 @@ public class AdminUploadController {
         if (request == null) {
             throw new InvalidDownloadRequestException("请求体不能为空");
         }
+        permissionService.requireRoot(request.root(), RootPermission.WRITE);
         UploadService.UploadSessionInfo info = uploadService.init(
                 request.root(), request.targetPath(), request.fileName(), request.size(), request.overwrite());
         return ResponseEntity.status(HttpStatus.CREATED).body(info);
@@ -42,13 +47,16 @@ public class AdminUploadController {
 
     @GetMapping("/{uploadId}")
     public UploadService.UploadSessionInfo get(@PathVariable String uploadId) {
-        return uploadService.getSession(uploadId);
+        UploadService.UploadSessionInfo info = uploadService.getSession(uploadId);
+        permissionService.requireRoot(info.root(), RootPermission.WRITE);
+        return info;
     }
 
     @PutMapping("/{uploadId}/parts/{partNumber}")
     public UploadService.UploadPartResult uploadPart(@PathVariable String uploadId,
                                                      @PathVariable int partNumber,
                                                      HttpServletRequest request) {
+        requireUploadWrite(uploadId);
         try (InputStream inputStream = request.getInputStream()) {
             return uploadService.writePart(uploadId, partNumber, inputStream);
         } catch (IOException e) {
@@ -58,13 +66,20 @@ public class AdminUploadController {
 
     @PostMapping("/{uploadId}/complete")
     public UploadService.UploadedFileInfo complete(@PathVariable String uploadId) {
+        requireUploadWrite(uploadId);
         return uploadService.complete(uploadId);
     }
 
     @DeleteMapping("/{uploadId}")
     public ResponseEntity<Void> cancel(@PathVariable String uploadId) {
+        requireUploadWrite(uploadId);
         uploadService.cancel(uploadId);
         return ResponseEntity.noContent().build();
+    }
+
+    private void requireUploadWrite(String uploadId) {
+        UploadService.UploadSessionInfo info = uploadService.getSession(uploadId);
+        permissionService.requireRoot(info.root(), RootPermission.WRITE);
     }
 
     public record InitUploadRequest(String root, String targetPath, String fileName, Long size, Boolean overwrite) {

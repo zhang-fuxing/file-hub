@@ -19,7 +19,9 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Cloud
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Link
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -60,12 +62,17 @@ fun ServerConfigScreen(
     onTest: (String, (Result<String>) -> Unit) -> Unit,
     onSaved: () -> Unit = {},
     history: List<String> = emptyList(),
-    onRemoveHistory: (String) -> Unit = {}
+    onRemoveHistory: (String) -> Unit = {},
+    authEnabled: Boolean = false,
+    authAuthenticated: Boolean = false,
+    clearingLoginKeys: Boolean = false,
+    onClearLoginKeys: (() -> Unit)? = null
 ) {
     var url by remember(initialUrl) { mutableStateOf(initialUrl.trimEnd('/')) }
     var testing by remember { mutableStateOf(false) }
     var testMessage by remember { mutableStateOf<String?>(null) }
     var testSuccess by remember { mutableStateOf(false) }
+    var showClearKeysConfirm by remember { mutableStateOf(false) }
     val normalizedInitial = SettingsStore.normalizeBaseUrl(initialUrl)
     val connect: (String) -> Unit = { target ->
         url = SettingsStore.displayBaseUrl(target)
@@ -291,6 +298,50 @@ fun ServerConfigScreen(
                 }
             )
 
+            if (showCancel && authEnabled && authAuthenticated && onClearLoginKeys != null) {
+                Card(
+                    colors = CardDefaults.cardColors(
+                        containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.88f)
+                    )
+                ) {
+                    Column(
+                        modifier = Modifier.fillMaxWidth().padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Text(
+                            "免密登录",
+                            style = MaterialTheme.typography.titleSmall
+                        )
+                        Text(
+                            "清除本机为当前服务器保存的全部免密密钥，并移除当前账号在服务端绑定的全部密钥。",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        OutlinedButton(
+                            onClick = { showClearKeysConfirm = true },
+                            enabled = !clearingLoginKeys,
+                            colors = ButtonDefaults.outlinedButtonColors(
+                                contentColor = MaterialTheme.colorScheme.error
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp)
+                        ) {
+                            if (clearingLoginKeys) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(18.dp),
+                                    strokeWidth = 2.dp
+                                )
+                                Spacer(Modifier.size(8.dp))
+                                Text("正在清理…")
+                            } else {
+                                Text("清理免密登录")
+                            }
+                        }
+                    }
+                }
+            }
+
             Spacer(Modifier.height(4.dp))
             Text(
                 "提示：服务端默认使用 HTTP 内网地址时，客户端已允许明文连接；如通过公网访问建议使用 HTTPS 与反向代理。",
@@ -298,6 +349,35 @@ fun ServerConfigScreen(
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
         }
+    }
+
+    if (showClearKeysConfirm && onClearLoginKeys != null) {
+        AlertDialog(
+            onDismissRequest = { if (!clearingLoginKeys) showClearKeysConfirm = false },
+            title = { Text("清理免密登录") },
+            text = {
+                Text("将清除本机为当前服务器保存的全部免密密钥，并移除当前账号在服务端绑定的全部密钥。清理后免密登录不可用，需要重新用密码登录。确定继续吗？")
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showClearKeysConfirm = false
+                        onClearLoginKeys()
+                    },
+                    enabled = !clearingLoginKeys
+                ) {
+                    Text("清理", color = MaterialTheme.colorScheme.error)
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { showClearKeysConfirm = false },
+                    enabled = !clearingLoginKeys
+                ) {
+                    Text("取消")
+                }
+            }
+        )
     }
 }
 

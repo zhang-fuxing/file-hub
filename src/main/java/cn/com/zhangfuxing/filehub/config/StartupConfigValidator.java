@@ -104,6 +104,31 @@ public class StartupConfigValidator implements InitializingBean {
             throw new IllegalStateException("file-hub.cleanup.cron 不是合法的 cron 表达式: " + properties.getCleanup().getCron());
         }
 
+        if (properties.getAuth().isEnabled()) {
+            FileHubProperties.Auth auth = properties.getAuth();
+            if (!StringUtils.hasText(auth.getBootstrapAdminUsername())) {
+                throw new IllegalStateException("file-hub.auth.bootstrap-admin-username 不能为空");
+            }
+            if (!StringUtils.hasText(auth.getBootstrapAdminPassword())) {
+                throw new IllegalStateException("开启认证时必须配置 file-hub.auth.bootstrap-admin-password（建议通过 FILE_HUB_ADMIN_PASSWORD 环境变量提供）");
+            }
+            Duration authSessionTtl = auth.getSessionTtl();
+            if (authSessionTtl == null || authSessionTtl.isZero() || authSessionTtl.isNegative()) {
+                throw new IllegalStateException("file-hub.auth.session-ttl 必须大于 0");
+            }
+            if (!StringUtils.hasText(auth.getDbPath())) {
+                throw new IllegalStateException("file-hub.auth.db-path 不能为空");
+            }
+            try {
+                Path path = Path.of(auth.getDbPath().trim()).toAbsolutePath().normalize();
+                if (Files.isDirectory(path)) {
+                    throw new IllegalStateException("file-hub.auth.db-path 不能是目录: " + path);
+                }
+            } catch (InvalidPathException e) {
+                throw new IllegalStateException("file-hub.auth.db-path 路径非法: " + auth.getDbPath());
+            }
+        }
+
         if (!StringUtils.hasText(properties.getApiToken())) {
             log.warn("file-hub.api-token 未配置，注册接口将拒绝所有请求");
         }

@@ -38,15 +38,24 @@ file-hub:
   # 注册接口鉴权，请求头 X-API-Key
   api-token: ${FILE_HUB_API_TOKEN:change-me}
 
+  # 认证与权限：false 时保持原有开放行为；开启后需要登录并按共享目录权限访问
+  auth:
+    enabled: ${FILE_HUB_AUTH_ENABLED:true}
+    db-path: ${FILE_HUB_AUTH_DB_PATH:./metadata/auth.db}
+    session-ttl: 7d
+    bootstrap-admin-username: ${FILE_HUB_ADMIN_USERNAME:admin}
+    # 开启认证时必须设置，建议通过环境变量提供
+    bootstrap-admin-password: ${FILE_HUB_ADMIN_PASSWORD:admin@test}
+
   store:
     # redis | sqlite | h2
-    type: ${FILE_HUB_STORE_TYPE:redis}
+    type: ${FILE_HUB_STORE_TYPE:sqlite}
     redis:
-      key-prefix: ${FILE_HUB_REDIS_KEY_PREFIX:file-hub:link:}
+      key-prefix: ${FILE_HUB_REDIS_KEY_PREFIX:ds:link:}
     sqlite:
-      path: ${FILE_HUB_SQLITE_PATH:./data/file-hub.db}
+      path: ${FILE_HUB_SQLITE_PATH:./metadata/ds-link.db}
     h2:
-      path: ${FILE_HUB_H2_PATH:./data/file-hub}
+      path: ${FILE_HUB_H2_PATH:./metadata/ds-link}
 
   # 共享目录，可配置多个；name 唯一，path 为绝对/相对目录路径
   # 每个目录可单独配置 missing-policy 覆盖全局 roots-missing-policy；不配置则继承全局
@@ -101,7 +110,7 @@ file-hub:
     # 启动时是否启动后台线程扫描所有共享目录，预生成封面并清理无效元数据
     scan-on-startup: ${FILE_HUB_THUMBNAIL_SCAN_ON_STARTUP:true}
     # 封面目录；相对路径相对于进程工作目录，默认当前目录下 data/thumbnails
-    directory: ${FILE_HUB_THUMBNAIL_DIR:./data/thumbnails}
+    directory: ${FILE_HUB_THUMBNAIL_DIR:./metadata/thumbnails}
     # 持久化封面的最大边长，请求更小尺寸时由已保存封面缩放，不重新抽帧
     size: 320
     # 文件夹缩略图（可选）：默认关闭；启用后管理页/安卓客户端会请求文件夹缩略图，

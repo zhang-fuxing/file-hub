@@ -81,10 +81,22 @@ public class FolderThumbnailService {
         }
     }
 
+    /**
+     * 统一使用真实路径，避免 Windows 8.3 短路径与 toRealPath() 长路径比较失效。
+     */
+    private static Path realOrNormalized(Path path) {
+        try {
+            return path.toRealPath();
+        } catch (IOException e) {
+            return path.toAbsolutePath().normalize();
+        }
+    }
+
     private Optional<Path> search(Path rootPath, Path folderPath, boolean recursive) {
         if (!folderPath.startsWith(rootPath)) {
             return Optional.empty();
         }
+        Path realRoot = realOrNormalized(rootPath);
         List<Path> children = listChildren(folderPath);
         for (Path child : children) {
             if (Files.isRegularFile(child, LinkOption.NOFOLLOW_LINKS) && isSupportedImage(child)) {
@@ -99,7 +111,7 @@ public class FolderThumbnailService {
                 continue;
             }
             try {
-                if (!child.toRealPath().startsWith(rootPath)) {
+                if (!child.toRealPath().startsWith(realRoot)) {
                     continue;
                 }
             } catch (IOException e) {

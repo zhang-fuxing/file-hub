@@ -139,7 +139,7 @@ mvn clean package # 把新的管理页面打进 jar
 - 在 `android-client/local.properties` 中写入 `sdk.dir=...`（Windows 示例：`sdk.dir=D\:\\env\\android-sdk`）；
 - 用 Android Studio 打开 `android-client/` 目录并同步 SDK。
 
-`android-client/local.properties`、`.gradle/`、`build/`、`app/build/`、`.kotlin/` 均为本机文件，不纳入 Git；`android-client/keystore.properties` 与 `android-client/keystore/` 为 release 签名密钥与口令，已随仓库纳入 Git 管理，仅供本人本地构建使用，请保持仓库私有并做好备份（丢失后无法覆盖安装升级）。
+`android-client/local.properties`、`.gradle/`、`build/`、`app/build/`、`.kotlin/` 均为本机文件，不纳入 Git；`android-client/keystore.properties` 与 `android-client/keystore/file-hub-release.jks` 为 release 签名密钥与口令，已纳入 Git 管理以便各机器构建可直接复现同一签名（请勿公开仓库或泄露口令；丢失后无法覆盖安装升级）。
 
 **Windows PowerShell 构建：**
 
@@ -163,7 +163,7 @@ export ANDROID_HOME=/path/to/android-sdk
 - 版本号在 `android-client/app/build.gradle.kts` 的 `appVersionName` / `appVersionCode` 中修改，APK 文件名自动带版本号；
 - 真机安装：开启 USB 调试后执行 `adb install -r android-client\app\build\outputs\apk\release\file-hub-client-v1.12.0-release.apk`；
 - 如需通过共享目录分发 APK：把 APK 复制到 `data/files/`（例如 `Copy-Item ... D:\workspace\kingshine\file-hub\data\files\`），`data/` 不纳入 Git；
-- release 签名：`android-client/app/build.gradle.kts` 会在构建 release 时读取 `android-client/keystore.properties`（`storeFile`/`storePassword`/`keyAlias`/`keyPassword`），使用固定的 4096 位 RSA 密钥（`keystore/file-hub-release.jks`，别名 `file-hub`，有效期 30 年）签名并启用 v1/v2/v3 签名；缺少密钥文件时 release 构建会直接报错；以后发布新版本只需递增 `appVersionCode` 并执行 `:app:assembleRelease`；从早期 debug 签名版本切换过来时需先卸载旧应用（签名不同无法覆盖安装），之后同一密钥签名的版本可直接覆盖升级；
+- release 签名：`android-client/app/build.gradle.kts` 会在构建 release 时读取 `android-client/keystore.properties`（`storeFile`/`storePassword`/`keyAlias`/`keyPassword`），使用固定的 4096 位 RSA 密钥（`keystore/file-hub-release.jks`，别名 `file-hub`，有效期 30 年，已纳入 Git）签名并启用 v1/v2/v3 签名；缺少密钥文件时 release 构建会直接报错；以后发布新版本只需递增 `appVersionCode` 并执行 `:app:assembleRelease`；从早期 debug 签名版本切换过来时需先卸载旧应用（签名不同无法覆盖安装），之后同一密钥签名的版本可直接覆盖升级；
 - 客户端图片/视频播放依赖后端 `/api/admin/files/content`（inline + Range）、`/api/admin/files/thumbnail`，以及视频封面调整使用的 `/api/admin/files/thumbnail/meta` 与 `/api/admin/files/thumbnail/refresh` 接口，当前仓库后端代码已包含。
 
 ### 服务端安装包与 Windows 服务（可选）
@@ -190,7 +190,12 @@ export ANDROID_HOME=/path/to/android-sdk
 | `file-hub.code.length` | 短码长度（Base62 随机） | `10` |
 | `file-hub.stream.buffer-size` | 流式输出缓冲区 | `64KB` |
 | `file-hub.stream.enable-speed-limit` / `bytes-per-second` | 单连接限速开关与速率（字节/秒，0 表示不限速） | `false` / `0` |
-| `file-hub.api-token` | 注册接口鉴权 token，请求头 `X-API-Key` | `change-me` |
+| `file-hub.api-token` | 注册接口鉴权 token，请求头 `X-API-Key`；认证开启时仍可作为可信上游免登录登记 | `change-me` |
+| `file-hub.auth.enabled` | 是否开启访问认证；`false` 时行为与旧版完全一致（管理页与接口无需登录） | `false` |
+| `file-hub.auth.db-path` | 认证数据 SQLite 文件（用户/权限/会话），独立于 `file-hub.store.type` | `./data/auth.db` |
+| `file-hub.auth.session-ttl` | 登录 Token / Cookie 有效期 | `7d` |
+| `file-hub.auth.bootstrap-admin-username` | 首次启动（无用户时）自动创建的管理员用户名 | `admin` |
+| `file-hub.auth.bootstrap-admin-password` | 首次启动管理员密码；开启认证且未配置时启动失败 | 空 |
 | `file-hub.base-url` | 对外短链前缀（含 Nginx 路径前缀，如 `https://host:8443/file-hub`）；为空时按当前请求与 `X-Forwarded-*` 自动生成 | 空 |
 | `file-hub.upload.enabled` | 是否启用上传接口（上传清理任务也受 `file-hub.cleanup.enabled` 控制） | `true` |
 | `file-hub.upload.chunk-size` | 上传分片大小，范围 1MB–256MB；Nginx `client_max_body_size` 必须大于该值 | `32MB` |
@@ -257,6 +262,39 @@ $env:FILE_HUB_STORE_TYPE = "h2"
 
 > 多实例部署请使用 Redis；SQLite / H2 仅适合单实例部署（SQLite 连接池固定为 1，H2 为内嵌文件库）。
 > 多实例部署时动态共享目录配置文件应放在各实例都能访问的共享存储上，或只在一个实例开启动态目录管理；页面修改只刷新当前实例内存，不会通知其它实例。
+
+### 认证与权限控制
+
+`file-hub.auth.enabled` 默认 `false`：不注册认证过滤器，管理页面、API、桌面与安卓客户端保持原有开放行为。设为 `true` 后：
+
+```yaml
+file-hub:
+  auth:
+    enabled: true
+    db-path: ./data/auth.db
+    session-ttl: 7d
+    bootstrap-admin-username: admin
+    bootstrap-admin-password: ${FILE_HUB_ADMIN_PASSWORD:}
+```
+
+- **首次启动**：认证库中没有任何用户时，按 `bootstrap-admin-username` / `bootstrap-admin-password` 创建初始管理员（密码使用 PBKDF2-HMAC-SHA256 加盐哈希存储）。开启认证但未提供初始管理员密码会启动失败。
+- **登录方式**：`POST /api/auth/login` 返回不透明随机 Token（数据库仅保存 SHA-256）并同时写入 `HttpOnly`、`SameSite=Lax` 的 `FILE_HUB_SESSION` Cookie。Web 管理页同源请求自动使用 Cookie；桌面与安卓客户端使用 `Authorization: Bearer <token>`。`GET /api/auth/status` 为公开接口，客户端据此判断是否需要展示登录页。
+- **公钥登录（类 SSH，桌面/安卓客户端免密）**：不使用 SSH 协议，而是复用现有 HTTP API 做公钥 challenge-response：
+  - **算法与格式**：`EC-P256-SHA256`（ECDSA P-256 + SHA-256）；公钥为 X.509 SubjectPublicKeyInfo DER 的标准 Base64，指纹为公钥 DER 字节的 SHA-256 小写十六进制；签名为 `SHA256withECDSA` ASN.1 DER 的标准 Base64；签名原文固定为 UTF-8 字符串 `file-hub-key-login-v1\n<challengeId>\n<challenge>`（无末尾换行）。
+  - **绑定与管理**：公钥必须由已登录会话上传（`POST /api/auth/keys`，请求 `{name?, publicKey}`）；`GET /api/auth/keys` 列出当前用户密钥（不回显公钥），`DELETE /api/auth/keys/{id}` 移除自己的密钥。每用户最多 20 把密钥，名称默认“未命名设备”、最长 64 字符；公钥指纹全局唯一，同一公钥不能被其他用户重复绑定（409）。
+  - **挑战登录**：`POST /api/auth/keys/challenge`（`{username, keyId}`）返回 `{challengeId, challenge, expiresAt}`，挑战 120 秒有效、一次性消费、每用户名最多保留 5 个待验证挑战；未知用户名或密钥也返回随机挑战以避免账号探测。客户端本地用私钥签名后调用 `POST /api/auth/keys/login`（`{username, keyId, challengeId, signature}`），成功返回与密码登录相同的 `{token, expiresAt, user}` 并写 `FILE_HUB_SESSION` Cookie，服务端会话记录 `auth_method=KEY` 与 `key_id`。密码登录始终保留作为兜底。
+  - **密钥失效**：移除某把密钥会立即使通过该密钥登录的会话失效，密码登录的会话不受影响；管理员在用户管理中「清除密钥」（`DELETE /api/admin/users/{id}/keys`）可清除指定用户的全部密钥及其密钥会话；禁用用户后即使签名有效也会被拒绝（403）。
+  - **客户端**：同一台桌面端或安卓端会在本机静默保存同一服务器下多个用户的登录密钥（每个用户在客户端保留当前一把；旧版单密钥配置会自动迁移，不会丢失已有绑定）。首次用密码登录成功后会自动为当前账号生成并上传本机密钥，切换账号用密码登录时各自绑定、互不覆盖；客户端不展示密钥明细列表，如需停用免密登录，可在「服务器设置」中点击「清理免密登录」，确认后会清除本机当前服务器保存的全部免密密钥，并移除当前账号在服务端绑定的全部密钥（清理后普通密码登录不会自动重建密钥；若勾选免密登录并用密码登录，仍会重新绑定）。登录页在密码框下方提供「免密登录」勾选（默认不勾选）：不勾选时始终走用户名+密码登录；勾选后会检查当前输入用户名的本机密钥，已有密钥时可直接用用户名免密登录（无需输入密码），没有密钥时退回密码登录并在成功后自动生成、记录该用户的本机密钥。桌面端用户名/密码框按回车即可登录，安卓端软键盘支持 Next 切换密码框、Done 登录。密钥登录发现密钥已失效时只清除对应用户的本机失效记录并提示使用密码登录。桌面端私钥以 PKCS#8 Base64 保存在本机配置文件 `settings.json`（仅本机使用，不上传），安卓端私钥在 Android Keystore 中生成且不可导出、SharedPreferences 只保存 keyId/别名/指纹等元数据。Web 端仍在账号菜单「密钥」中查看/移除自己的登录密钥，管理员在用户管理中清除指定用户密钥；Web 登录仍使用用户名+密码。
+- **权限模型**：用户直接绑定共享目录权限，角色分 `ADMIN` / `USER`。每个用户对每个共享目录可分配 `READ` / `WRITE` / `DELETE`：
+  - `READ`：浏览、搜索、缩略图、预览、下载、登记短链；
+  - `WRITE`：上传/分片/完成/取消、创建目录、覆盖上传、重新抽帧调整视频封面；
+  - `DELETE`：删除文件/空目录。
+  - 管理员拥有所有共享目录的全部权限，并额外拥有用户管理、动态共享目录管理、查看根目录完整路径的权限。开启认证后普通用户调用 `GET /api/admin/roots` 只返回有 `READ` 权限的目录（隐藏真实路径，`permissions` 为权限名数组）；全盘搜索也只返回其有权限目录的结果。
+- **管理员能力**：Web 顶栏「用户与权限」页面可新增/编辑/启用禁用/删除用户、重置密码、按目录勾选权限矩阵；规则上禁止删除、禁用或降级当前登录用户，禁止移除最后一个启用的管理员；禁用用户或重置密码会使其旧 Token 立即失效。
+- **短链**：`/d/{code}` 始终免登录，便于外部系统下载；`POST /api/download-links` 在认证开启时允许有效 `X-API-Key` 可信上游免登录登记，否则要求已登录且对目标共享目录有 `READ` 权限。
+- **动态共享目录**：开启认证后，目录选项、增删改接口仅管理员可用；删除动态目录时会同时清理所有用户对该目录的授权。
+- **登录态失效**：接口返回 401 时，Web 回到登录页；Android 与桌面客户端清除本地 Token 并展示登录页，重新登录后可继续使用。桌面端 VLC 与图片加载无法自定义请求头，因此后端仅对 `GET /api/admin/files/content` 与 `GET /api/admin/files/thumbnail` 额外允许 `?access_token=<token>` 查询参数，其它接口仍只接受 Bearer/Cookie。注意该查询参数可能出现在代理访问日志中，请避免在日志中记录完整 URL。
+- **修改密码**：登录用户可通过 `POST /api/auth/change-password` 校验当前密码后修改自己的密码，密码长度 4–128 位；管理员也可在用户管理中重置指定用户密码（重置后该用户旧 Token 立即失效）。
 
 ### 文件夹缩略图
 
@@ -468,9 +506,9 @@ npm run dev         # 可选：http://localhost:5173，/api 与 /d 代理到 127
 
 修改前端后重新执行 `npm run build`，再执行 Maven 打包即可将新页面打进 jar。
 
-### 管理接口（无认证）
+### 管理接口
 
-所有管理与上传接口位于 `/api/admin/**`，当前不校验身份，请仅在受信任网络使用。
+所有管理与上传接口位于 `/api/admin/**`。`file-hub.auth.enabled=false` 时不校验身份；开启认证后需要登录并按目录权限校验（见上文「认证与权限控制」），未登录返回 401，越权返回 403。
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
@@ -651,7 +689,7 @@ mvn test -Dfile-hub.test.redis=true -Dfile-hub.test.redis.port=6379 -Dfile-hub.t
 
 > 服务连接带密码的 Redis 时，通过环境变量 `SPRING_DATA_REDIS_PASSWORD` 传入密码（Spring Boot 标准配置），可选 `SPRING_DATA_REDIS_DATABASE` 指定数据库编号。
 
-测试覆盖：三种存储下的注册/下载、HEAD、Range（首段/中段/末尾/开放区间/后缀/越界 416/非法 Range/多段/If-Range）、多共享目录、共享目录缺失策略（全局策略、单目录覆盖、非法策略与副作用顺序）、鉴权与路径越界校验、TTL 默认值/上限/过期 404、文件变化 410、过期记录物理清理、`ForwardedUrlApiTest` 验证单端口代理场景下按 `X-Forwarded-*` 生成外部短链、`SyncFileHubApiTest` 验证慢速下载超过异步超时配置时不会被截断、`AdminFileUploadApiTest` 验证目录浏览/创建/删除/越界拦截、管理下载 Range、分片断点上传（乱序、重复幂等、缺片 409、短分片 400）、覆盖写入冲突 409 与 `overwrite=true` 覆盖、取消会话、视频上传完成后自动抽帧并持久化封面；`AdminFileBrowseSearchTest` 验证分页、三种搜索范围、大小写不敏感、目录匹配、跨共享目录结果、排序升降序、隐藏目录排除和非法参数 400；`NaturalSortBrowseTest` 验证名称自然排序 `c1,c2,c3,c12,c23,c33` 及降序；`NaturalOrderTest` 验证数字段/内嵌数字/大小写比较；`FolderThumbnailServiceTest` 验证文件夹封面开关、直接图片优先、自然名称顺序、递归开关、内部目录跳过与无图场景；`FolderThumbnailApiTest` 验证文件夹缩略图接口返回第一张图片、递归子目录、无图/仅内部目录返回 404 以及 `folderThumbnailsEnabled` 标记；`AdminMediaApiTest` 额外验证文件夹缩略图默认关闭返回 404；`AdminMediaApiTest` 验证安卓客户端依赖的 `/api/admin/files/content`（inline、HEAD、Range、ETag 缓存响应）与 `/api/admin/files/thumbnail`（图片 JPEG 缩略图、视频 H.264 抽帧封面持久化与复用、删除视频同步清理封面与元数据、参数校验、不支持的格式回退、损坏视频返回 400 并持久化失败状态），以及 `/api/admin/files/thumbnail/meta` 与 `/api/admin/files/thumbnail/refresh`（MISSING→READY 状态、指定 0 秒与 1 秒抽帧得到不同颜色帧并持久化 `frame_time_ms/custom_time`、恢复自动抽帧、非法时间/非视频/不存在文件校验、失败请求不破坏已有封面、损坏视频重抽记录 FAILED）；`VideoThumbnailMetadataStoreTest` 验证旧表结构自动迁移与抽帧时间/手动标记/抽帧方案持久化；`FfmpegFrameExtractorTest` 验证外部 ffmpeg 抽帧与异常输入（本机未安装 ffmpeg 时自动跳过）；`VideoThumbnailScanTest` 验证启动后台线程扫描多个共享目录预生成封面、记录失败视频、清理失效元数据与孤立封面文件；`DynamicRootStartupTest` 验证动态配置加载、缺失策略/损坏配置与启动行为，`DynamicRootDisabledTest` 验证关闭开关后的只读限制，`DynamicRootApiTest` 验证动态目录完整生命周期（静态只读、增删改落盘、旧链接与上传清理、业务文件保留、参数/冲突/失败回滚），以及三种存储下按目录删除映射（默认共 92 个测试，其中 11 个 Redis 测试跳过、81 个通过；启用 Redis 后全部执行）。
+测试覆盖：三种存储下的注册/下载、HEAD、Range（首段/中段/末尾/开放区间/后缀/越界 416/非法 Range/多段/If-Range）、多共享目录、共享目录缺失策略（全局策略、单目录覆盖、非法策略与副作用顺序）、鉴权与路径越界校验、TTL 默认值/上限/过期 404、文件变化 410、过期记录物理清理、`ForwardedUrlApiTest` 验证单端口代理场景下按 `X-Forwarded-*` 生成外部短链、`SyncFileHubApiTest` 验证慢速下载超过异步超时配置时不会被截断、`AdminFileUploadApiTest` 验证目录浏览/创建/删除/越界拦截、管理下载 Range、分片断点上传（乱序、重复幂等、缺片 409、短分片 400）、覆盖写入冲突 409 与 `overwrite=true` 覆盖、取消会话、视频上传完成后自动抽帧并持久化封面；`AdminFileBrowseSearchTest` 验证分页、三种搜索范围、大小写不敏感、目录匹配、跨共享目录结果、排序升降序、隐藏目录排除和非法参数 400；`NaturalSortBrowseTest` 验证名称自然排序 `c1,c2,c3,c12,c23,c33` 及降序；`NaturalOrderTest` 验证数字段/内嵌数字/大小写比较；`FolderThumbnailServiceTest` 验证文件夹封面开关、直接图片优先、自然名称顺序、递归开关、内部目录跳过与无图场景；`FolderThumbnailApiTest` 验证文件夹缩略图接口返回第一张图片、递归子目录、无图/仅内部目录返回 404 以及 `folderThumbnailsEnabled` 标记；`AdminMediaApiTest` 额外验证文件夹缩略图默认关闭返回 404；`AdminMediaApiTest` 验证安卓客户端依赖的 `/api/admin/files/content`（inline、HEAD、Range、ETag 缓存响应）与 `/api/admin/files/thumbnail`（图片 JPEG 缩略图、视频 H.264 抽帧封面持久化与复用、删除视频同步清理封面与元数据、参数校验、不支持的格式回退、损坏视频返回 400 并持久化失败状态），以及 `/api/admin/files/thumbnail/meta` 与 `/api/admin/files/thumbnail/refresh`（MISSING→READY 状态、指定 0 秒与 1 秒抽帧得到不同颜色帧并持久化 `frame_time_ms/custom_time`、恢复自动抽帧、非法时间/非视频/不存在文件校验、失败请求不破坏已有封面、损坏视频重抽记录 FAILED）；`VideoThumbnailMetadataStoreTest` 验证旧表结构自动迁移与抽帧时间/手动标记/抽帧方案持久化；`FfmpegFrameExtractorTest` 验证外部 ffmpeg 抽帧与异常输入（本机未安装 ffmpeg 时自动跳过）；`VideoThumbnailScanTest` 验证启动后台线程扫描多个共享目录预生成封面、记录失败视频、清理失效元数据与孤立封面文件；`DynamicRootStartupTest` 验证动态配置加载、缺失策略/损坏配置与启动行为，`DynamicRootDisabledTest` 验证关闭开关后的只读限制，`DynamicRootApiTest` 验证动态目录完整生命周期（静态只读、增删改落盘、旧链接与上传清理、业务文件保留、参数/冲突/失败回滚），以及三种存储下按目录删除映射；`AuthApiTest` 验证认证开关下的 401、登录/Cookie/Bearer、媒体端点 query token 限制、目录权限过滤、READ/WRITE/DELETE 越权 403、短链免登录、可信 API Key 登记、上传会话越权、权限即时生效、禁用后 Token 失效、最后一个管理员保护、重置/修改密码与用户管理校验，以及公钥绑定/列表/移除、重复与跨用户公钥冲突、未登录上传 401、非法公钥 400、挑战登录成功、错误签名 401、挑战重放 401、删除密钥后密钥会话失效而密码会话保留、管理员清除密钥及普通用户 403、禁用用户密钥登录 403（默认共 96 个测试，其中 12 个 Redis 测试跳过、84 个通过；启用 Redis 后 Redis 相关测试全部执行，本机未安装 ffmpeg 时 `FfmpegFrameExtractorTest` 自动跳过）。
 
 前端管理页构建校验（Vue 3 + Vite）：
 
@@ -663,13 +701,41 @@ npm run build
 
 构建成功后会生成 `src/main/resources/static/admin/index.html` 与 `assets/`，随后执行 `mvn package` 即可打包进可执行 jar。
 
+## 桌面客户端（Windows / Linux）
+
+工程位于 `desktop-client/`（Kotlin + Compose Multiplatform Desktop + VLCJ，复用现有 `/api/admin/**` 接口，不修改后端与安卓端代码）。功能与安卓客户端对齐：虚拟根目录与共享目录浏览/搜索/排序/列表与网格视图、分片断点上传（暂停/继续/取消/冲突覆盖/任务持久化）、Range 断点续传下载、图片查看器（缩放/拖动/循环切换/自动轮播）、VLC 视频播放（进度/倍速/音量/拖动快进/全屏/设为封面/上下一个循环）、动态共享目录管理、外观与背景、服务器历史等。
+
+```powershell
+cd desktop-client
+$env:JAVA_HOME = "D:\env\java\21"
+$env:FILE_HUB_VLC_HOME = "D:\env\vlc\vlc-3.0.21\vlc-3.0.21"  # 可选：指定 libVLC 所在目录；已安装 VLC 时可省略
+.\gradlew.bat run        # 运行桌面客户端
+.\gradlew.bat test       # 运行单元测试
+```
+
+- 运行环境：JDK 21+（JDK 17 也可运行）；播放视频需本机安装 VLC 3.x（提供 libVLC），未找到时视频页会提示安装/配置 `FILE_HUB_VLC_HOME` 或 `-Dfilehub.vlc.home`，其他功能不受影响；
+- 认证适配：服务器开启认证时启动后先展示登录页，登录 Token 保存在本地设置中并自动附加到 API、图片与视频流请求；401 时清除 Token 回登录页；按目录权限禁用上传/新建文件夹/封面调整/删除操作，普通用户隐藏共享目录管理入口，顶栏提供退出登录；首次密码登录成功后自动为当前账号生成并绑定本机 ECDSA P-256 密钥，同一设备可静默保存多个账号的密钥；不展示密钥明细列表，「服务器设置」中提供「清理免密登录」按钮，可一次清除本机当前服务器全部免密密钥并移除当前账号在服务端的全部密钥；退出后登录页密码框下方提供「免密登录」勾选，勾选后若本机已有该用户密钥则直接免密登录，没有则用密码登录并在成功后自动记录密钥；不勾选始终使用密码登录；用户名框和密码框均支持按回车键登录。
+- Linux 构建/运行：`cd desktop-client && ./gradlew run`（打包 `packageDeb` / `packageAppImage` 需在 Linux 上执行，且需 `dpkg-deb`、`fakeroot` 等工具；Windows 的 `packageMsi` 需 WiX）；
+- 配置保存在用户配置目录（Windows `%APPDATA%\file-hub-client\`，Linux `~/.config/file-hub-client/`，可用环境变量 `FILE_HUB_CLIENT_HOME` 或 `-Dfilehub.config.dir` 覆盖）；
+- 详细功能、快捷键、VLC 查找顺序与测试说明见 [desktop-client/README.md](desktop-client/README.md)。
+
+## 程序图标与品牌资源
+
+FileHub 已为 Web、桌面端与安卓端统一使用同一套定制图标（深蓝到靛蓝渐变底板 + 白色文件夹/枢纽节点标志）：
+
+- `branding/file-hub-icon-source.png`：1536×1536 原始母版；`branding/file-hub-icon.png`：1024×1024 标准母版。
+- 一键重新生成三端图标（需要 Pillow：`python -m pip install pillow`）：在项目根目录执行 `python branding/generate_icons.py`。脚本会生成：
+  - Web：`frontend/public/favicon.ico`、`favicon-32x32.png`、`apple-touch-icon.png`、`icons/icon-192.png`、`icons/icon-512.png`、`site.webmanifest`，以及页面顶栏/登录页使用的 `frontend/src/assets/file-hub-icon.png`；修改后需在 `frontend/` 执行 `npm run build` 重新生成 `src/main/resources/static/admin`。
+  - 桌面端：`desktop-client/icons/file-hub.ico`（Windows MSI/EXE 与快捷方式图标）、`desktop-client/icons/file-hub.png`（Linux 打包图标）、`desktop-client/src/main/resources/icons/file-hub.png`（窗口/任务栏运行时图标）。
+  - 安卓端：`mipmap-mdpi`~`mipmap-xxxhdpi` 传统圆角/圆形启动图标，`mipmap-anydpi-v26/ic_launcher.xml` 与 `ic_launcher_round.xml` 自适应图标，以及 `mipmap-xxxhdpi/ic_launcher_foreground.png` / `ic_launcher_background.png`（前景标志位于 66dp 安全区内）。
+
 ## Android 客户端
 
 项目新增独立安卓客户端目录 `android-client/`，采用 Kotlin + Jetpack Compose + Material 3，最低支持 Android 10（API 29），targetSdk / compileSdk 35。
 
 ### 已实现功能
 
-- 服务器连接配置：填写基础地址（支持单端口反向代理路径前缀，例如 `http://192.168.1.10:22222/file-hub`），支持测试连接与保存；自动记录最近保存或测试成功的服务器地址（去重、最近使用在前、最多 8 个），连接页可点击历史地址填入、点「连接」一键切换或删除记录；允许内网 HTTP 明文访问
+- 服务器连接配置：填写基础地址（支持单端口反向代理路径前缀，例如 `http://192.168.1.10:22222/file-hub`），支持测试连接与保存；自动记录最近保存或测试成功的服务器地址（去重、最近使用在前、最多 8 个），连接页可点击历史地址填入、点「连接」一键切换或删除记录；允许内网 HTTP 明文访问；启动时的登录状态探测与“测试连接”使用独立的 5 秒超时（连接/读写/整次调用均限制 5 秒），连接的服务掉线或网络不可达时约 5 秒内展示连接错误与重试，不会长时间停在“正在检查登录状态…”；从错误页点击重试会重新走 5 秒探测
 - 共享目录：以虚拟根目录 `/` 统一展示所有静态/动态共享目录（根目录下以文件夹形式列出，点击进入具体共享目录后才允许上传与新建文件夹）；固定面包屑从 `/` 开始；支持返回上级（共享目录根目录返回 `/`，在 `/` 再按返回才询问是否退出）与下拉刷新
 - 文件浏览：分页加载、虚拟滚动（`LazyColumn` 列表 / `LazyVerticalGrid` 卡片）、列表与卡片视图切换（按钮位于排序/升序工具区，切换时保留首个可见条目位置，选择持久化到本地设置，默认列表视图）、搜索（在具体共享目录内可选当前目录/当前目录及子目录/全部共享目录；在 `/` 下固定搜索所有共享目录）、排序（名称/大小/修改时间，升降序；名称使用自然排序如 `c1,c2,c3,c12`）；卡片视图自适应列宽约 132dp（手机约 2–3 列，平板/横屏更多列），目录使用文件夹渐变卡片（服务端启用 `file-hub.thumbnail.folder.enabled` 时显示文件夹缩略图，否则/失败时显示文件夹图标），图片/视频显示缩略图或封面（视频叠加播放角标），名称最多两行，右上角常驻更多操作菜单；列表项与卡片均加载缩略图/封面（视频封面走 `/api/admin/files/thumbnail`，加载中或无法抽帧时显示占位图标）；`/` 下的共享目录条目隐藏下载、删除、封面与更多操作菜单
 - 文件操作：新建文件夹、删除文件/空目录（需确认）、下载到系统下载目录；视频条目更多菜单提供「调整视频封面」，弹窗展示当前封面与状态，可输入抽帧秒数重新抽帧或恢复自动抽帧，成功后通过版本参数刷新列表/卡片封面缩略图
@@ -680,12 +746,13 @@ npm run build
 - 视频播放：Media3 ExoPlayer 直接通过服务端 `/api/admin/files/content` 的 Range 接口流式播放 MP4/WebM/MKV 等 Android 支持的格式；支持拖动进度条、播放/暂停、前进/后退 10 秒、音量滑块与静音、倍速（0.5x–2x）、全屏横屏切换、缓冲/错误重试；左右滑动屏幕快进/快退（右滑快进、左滑快退，按滑动距离相对屏幕宽度映射进度，拖动时显示快进/快退秒数与目标时间，松手即跳转）；控制栏提供上一个/下一个视频按钮，播放列表为当前目录中已加载的视频（按列表顺序），在最后一个点下一个会循环到第一个、在第一个点上一个会循环到最后一个，仅有一个视频时重新从头播放；顶部标题显示当前视频在列表中的序号；顶部控制栏提供「设为封面」按钮，把当前播放进度（秒）提交给封面重抽接口并立即刷新缩略图缓存版本；关闭后保留进入前的目录、搜索状态与滚动位置
 - 传输任务面板：集中查看上传/下载进度、状态与操作按钮；支持多选文件上传、清空已结束任务；传输完成不再弹出 Snackbar 提示，失败/冲突/下载失败任务在传输按钮上显示红色感叹号角标，打开面板时异常任务优先置顶展示；支持“自动清理已完成任务”开关（持久化保存，开启后完成的上传/下载任务直接静默移除，仅保留异常与进行中的任务）
 - 界面与交互：固定面包屑导航（从 `/` 开始，依次为共享目录名与子目录；`/` 下仅显示根目录）；折叠搜索面板（搜索入口在顶栏，默认不占空间）、排序与面包屑同行、多选文件上传、列表下拉刷新（顶栏不再放刷新按钮）；系统返回键优先关闭搜索/返回上一级目录，在共享目录根目录返回 `/`，位于 `/` 才弹出退出确认；图片/视频查看页作为全屏覆盖层显示，底层浏览界面保持组合，关闭媒体后保留目录、搜索与滚动位置；主界面透明 Scaffold + 半透明圆角卡片
+- 认证与权限：服务器开启认证时展示登录页，Token 持久化保存并自动附加到接口、缩略图与大图请求（ExoPlayer 视频流同样携带 Bearer）；401 自动清除登录态并回到登录页；按共享目录权限禁用上传/新建/封面调整/删除，普通用户隐藏共享目录管理入口，顶栏提供退出登录；切换服务器会清除旧 Token；首次密码登录成功后自动在 Android Keystore 中为当前账号生成不可导出的 ECDSA P-256 密钥并上传公钥绑定，同一设备可静默保存多个账号的密钥；不展示密钥明细列表，设置页提供「清理免密登录」按钮，可一次清除本机当前服务器全部免密密钥并移除当前账号在服务端的全部密钥；退出后登录页密码框下方提供「免密登录」勾选，勾选后若本机已有该用户密钥则直接免密登录，没有则用密码登录并在成功后自动记录密钥；不勾选始终使用密码登录；软键盘支持 Next 跳到密码框、Done 直接登录。
 - 外观与背景：顶栏调色板入口进入“外观与背景”，支持默认渐变背景、纯色背景（预设色板 + 色相/饱和度/亮度滑杆）、本地图片背景（系统文件选择器选择/更换/移除，并支持 0%–100% 透明度滑块）；设置持久化保存并实时生效
 
 ### 构建与安装
 
 Android 客户端所需 JDK 17 / Android SDK 35 / Gradle Wrapper 环境要求、命令行构建与测试命令、APK 输出路径及真机安装步骤见上文 [构建与运行](#构建与运行) 中的“Android 客户端”小节。
 
-- 发布 APK 输出：`android-client/app/build/outputs/apk/release/file-hub-client-v1.12.0-release.apk`（版本号由 `app/build.gradle.kts` 的 `appVersionName` / `appVersionCode` 控制，文件名自动带版本；使用固定的 release 签名密钥，`keystore.properties` 与 `keystore/` 已纳入 Git 管理，仅供本人本地构建使用，请保持仓库私有并做好备份）。
+- 发布 APK 输出：`android-client/app/build/outputs/apk/release/file-hub-client-v1.19.0-release.apk`（版本号由 `app/build.gradle.kts` 的 `appVersionName` / `appVersionCode` 控制，文件名自动带版本；使用固定的 release 签名密钥，`keystore.properties` 与 `keystore/file-hub-release.jks` 已纳入 Git，构建前无需额外配置）。
 - 运行单元测试与静态检查：`cd android-client` 后执行 `.\gradlew.bat :app:testDebugUnitTest :app:lintDebug`（Linux/macOS 使用 `./gradlew`）。
 - 当前验证环境无 Android 模拟器/真机，已完成 Gradle 构建、单元测试、Android Lint 以及后端接口契约联调；安装到真机后可直接在首次启动页填写服务地址使用。正式环境建议在服务端前加 HTTPS 反向代理，客户端默认允许 HTTP 仅用于内网联调。

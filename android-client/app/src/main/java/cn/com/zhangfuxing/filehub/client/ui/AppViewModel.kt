@@ -13,9 +13,11 @@ import androidx.documentfile.provider.DocumentFile
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import cn.com.zhangfuxing.filehub.client.FileHubApplication
+import cn.com.zhangfuxing.filehub.client.data.AndroidKeyStoreCrypto
 import cn.com.zhangfuxing.filehub.client.data.ApiClient
 import cn.com.zhangfuxing.filehub.client.data.ApiException
 import cn.com.zhangfuxing.filehub.client.data.AppearanceSettings
+import cn.com.zhangfuxing.filehub.client.data.AuthUser
 import cn.com.zhangfuxing.filehub.client.data.BackgroundMode
 import cn.com.zhangfuxing.filehub.client.data.BrowseResponse
 import cn.com.zhangfuxing.filehub.client.data.BrowserViewMode
@@ -25,6 +27,12 @@ import cn.com.zhangfuxing.filehub.client.data.DownloadStatus
 import cn.com.zhangfuxing.filehub.client.data.DownloadTask
 import cn.com.zhangfuxing.filehub.client.data.FileEntry
 import cn.com.zhangfuxing.filehub.client.data.InitUploadRequest
+import cn.com.zhangfuxing.filehub.client.data.KeyChallengeRequest
+import cn.com.zhangfuxing.filehub.client.data.KeyInfo
+import cn.com.zhangfuxing.filehub.client.data.KeyLoginRequest
+import cn.com.zhangfuxing.filehub.client.data.LocalLoginKey
+import cn.com.zhangfuxing.filehub.client.data.LoginRequest
+import cn.com.zhangfuxing.filehub.client.data.RegisterKeyRequest
 import cn.com.zhangfuxing.filehub.client.data.RootChangeResult
 import cn.com.zhangfuxing.filehub.client.data.RefreshThumbnailRequest
 import cn.com.zhangfuxing.filehub.client.data.RootInfo
@@ -92,6 +100,20 @@ data class BrowserState(
     val thumbnailRevisions: Map<String, Int> = emptyMap()
 )
 
+data class AuthState(
+    val checking: Boolean = true,
+    val enabled: Boolean = false,
+    val authenticated: Boolean = false,
+    val user: AuthUser? = null,
+    val submitting: Boolean = false,
+    val error: String? = null,
+    val localKeys: List<LocalLoginKey> = emptyList(),
+    val keys: List<KeyInfo> = emptyList(),
+    val keysLoading: Boolean = false,
+    val keyBusy: Boolean = false,
+    val keysError: String? = null
+)
+
 sealed interface MediaTarget {
     data class ImageViewer(val images: List<FileEntry>, val initialIndex: Int) : MediaTarget
     data class VideoPlayer(
@@ -110,6 +132,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         get() = app.graph
 
     val baseUrl = MutableStateFlow(graph.settingsStore.baseUrl)
+
+    private val _auth = MutableStateFlow(AuthState(checking = baseUrl.value.isNotBlank()))
+    val auth: StateFlow<AuthState> = _auth.asStateFlow()
 
     private val _serverHistory = MutableStateFlow(graph.settingsStore.loadServerHistory())
     val serverHistory: StateFlow<List<String>> = _serverHistory.asStateFlow()
@@ -150,8 +175,507 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         cleanupCompletedTransfersIfEnabled()
         if (baseUrl.value.isNotBlank()) {
             rememberServer(baseUrl.value)
-            refreshRootsAndBrowse()
+            checkAuth()
+        } else {
+            _auth.value = AuthState(checking = false)
         }
+    }
+
+    // ---------- 认证 ----------
+
+    private fun checkAuth() {
+        val url = baseUrl.value
+        if (url.isBlank()) {
+            _auth.value = AuthState(checking = false)
+            return
+        }
+        viewModelScope.launch {
+            _auth.update { it.copy(checking = true, error = null) }
+            try {
+                val status = graph.apiClient.probeApi(url).authStatus()
+                when {
+                    status.enabled && status.authenticated -> {
+                        _auth.value = AuthState(
+                            checking = false,
+                            enabled = true,
+                            authenticated = true,
+                            user = status.user,
+                            localKeys = localKeysForCurrentServer()
+                        )
+                        refreshRootsAndBrowse()
+                    }
+                    status.enabled -> {
+                        graph.settingsStore.authToken = ""
+                        _auth.value = AuthState(
+                            checking = false,
+                            enabled = true,
+                            authenticated = false,
+                            localKeys = localKeysForCurrentServer()
+                        )
+                    }
+                    else -> {
+                        graph.settingsStore.authToken = ""
+                        _auth.value = AuthState(
+                            checking = false,
+                            enabled = false,
+                            authenticated = true
+                        )
+                        refreshRootsAndBrowse()
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: IOException) {
+                // 服务掉线或网络不可达：5 秒探测超时后直接展示连接错误，不再发起第二次可能长时间等待的浏览请求。
+                _auth.value = AuthState(
+                    checking = false,
+                    enabled = false,
+                    authenticated = true
+                )
+                _browser.value = BrowserState(
+                    loading = false,
+                    initialized = true,
+                    error = connectionErrorMessage(e)
+                )
+            } catch (e: Exception) {
+                // 旧版服务端没有认证接口等 HTTP 异常按无认证处理，让浏览页展示具体错误
+                _auth.value = AuthState(
+                    checking = false,
+                    enabled = false,
+                    authenticated = true
+                )
+                refreshRootsAndBrowse()
+            }
+        }
+    }
+
+    fun login(username: String, password: String, forceAutoBind: Boolean = false) {
+        if (_auth.value.submitting) return
+        val trimmedUsername = username.trim()
+        if (trimmedUsername.isEmpty() || password.isEmpty()) {
+            _auth.update { it.copy(error = "请输入用户名和密码") }
+            return
+        }
+        val url = baseUrl.value
+        if (url.isBlank()) return
+        viewModelScope.launch {
+            _auth.update { it.copy(submitting = true, error = null) }
+            try {
+                val result = graph.apiClient.api(url).login(LoginRequest(trimmedUsername, password))
+                if (result.token.isBlank()) {
+                    throw IllegalStateException("服务端未返回登录凭证")
+                }
+                graph.settingsStore.authToken = result.token
+                _auth.value = AuthState(
+                    checking = false,
+                    enabled = true,
+                    authenticated = true,
+                    user = result.user,
+                    submitting = false,
+                    localKeys = localKeysForCurrentServer()
+                )
+                _browser.value = BrowserState()
+                refreshRootsAndBrowse()
+                autoBindLocalKeyIfNeeded(force = forceAutoBind)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                val mapped = mapFailure(e)
+                _auth.update {
+                    it.copy(
+                        submitting = false,
+                        error = errorMessage(mapped)
+                    )
+                }
+            }
+        }
+    }
+
+    private fun autoBindIdentity(serverUrl: String, username: String): String {
+        return SettingsStore.normalizeBaseUrl(serverUrl) + "|" + username.trim().lowercase()
+    }
+
+    private fun localKeysForCurrentServer(): List<LocalLoginKey> {
+        val currentServer = runCatching { SettingsStore.normalizeBaseUrl(baseUrl.value) }.getOrNull() ?: return emptyList()
+        return graph.settingsStore.loginKeys.filter { key ->
+            key.keyId > 0L && key.username.isNotBlank() && key.keyAlias.isNotBlank() &&
+                runCatching { SettingsStore.normalizeBaseUrl(key.serverUrl) == currentServer }.getOrDefault(false)
+        }.sortedBy { it.username.lowercase() }
+    }
+
+    private fun findLocalKey(username: String): LocalLoginKey? {
+        val trimmed = username.trim()
+        if (trimmed.isEmpty()) return null
+        return localKeysForCurrentServer().firstOrNull { it.username.equals(trimmed, ignoreCase = true) }
+    }
+
+    private fun autoBindLocalKeyIfNeeded(force: Boolean = false) {
+        if (!_auth.value.enabled || !_auth.value.authenticated) return
+        val username = _auth.value.user?.username?.takeIf { it.isNotBlank() } ?: return
+        if (findLocalKey(username) != null) return
+        if (!force && autoBindIdentity(baseUrl.value, username) in graph.settingsStore.autoKeyBindSkipped) return
+        registerLocalKey(auto = true)
+    }
+
+    fun loginWithKey(usernameInput: String = "") {
+        if (_auth.value.submitting) return
+        val username = usernameInput.trim()
+        if (username.isEmpty()) {
+            _auth.update { it.copy(error = "请输入用户名") }
+            return
+        }
+        val localKey = findLocalKey(username)
+        if (localKey == null) {
+            _auth.update { it.copy(error = "本机未保存用户「$username」的登录密钥，请取消勾选免密登录并使用密码登录") }
+            return
+        }
+        val url = baseUrl.value
+        if (url.isBlank()) return
+        viewModelScope.launch {
+            _auth.update { it.copy(submitting = true, error = null) }
+            try {
+                val api = graph.apiClient.api(url)
+                val challenge = api.keyChallenge(KeyChallengeRequest(localKey.username, localKey.keyId))
+                if (challenge.challengeId.isBlank() || challenge.challenge.isBlank()) {
+                    throw IllegalStateException("服务端未返回登录挑战")
+                }
+                val signature = withContext(Dispatchers.IO) {
+                    AndroidKeyStoreCrypto.sign(
+                        localKey.keyAlias, challenge.challengeId, challenge.challenge
+                    )
+                }
+                val result = api.keyLogin(
+                    KeyLoginRequest(
+                        username = localKey.username,
+                        keyId = localKey.keyId,
+                        challengeId = challenge.challengeId,
+                        signature = signature
+                    )
+                )
+                if (result.token.isBlank()) {
+                    throw IllegalStateException("服务端未返回登录凭证")
+                }
+                graph.settingsStore.authToken = result.token
+                _auth.value = AuthState(
+                    checking = false,
+                    enabled = true,
+                    authenticated = true,
+                    user = result.user,
+                    submitting = false,
+                    localKeys = localKeysForCurrentServer()
+                )
+                _browser.value = BrowserState()
+                refreshRootsAndBrowse()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                val mapped = mapFailure(e)
+                val invalidKey = mapped is ApiException && mapped.statusCode == 401 &&
+                    mapped.message.contains("密钥无效")
+                if (invalidKey) {
+                    graph.settingsStore.loginKeys =
+                        graph.settingsStore.loginKeys.filterNot { it.keyId == localKey.keyId }
+                    withContext(Dispatchers.IO) { AndroidKeyStoreCrypto.delete(localKey.keyAlias) }
+                    _auth.update {
+                        it.copy(
+                            submitting = false,
+                            error = "本机登录密钥已失效，已清除「${localKey.username}」的本机记录；请使用密码登录后重新绑定",
+                            localKeys = localKeysForCurrentServer(),
+                            keysError = null
+                        )
+                    }
+                } else {
+                    _auth.update {
+                        it.copy(
+                            submitting = false,
+                            error = errorMessage(mapped)
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    fun refreshLoginKeys() {
+        if (!_auth.value.enabled || !_auth.value.authenticated || _auth.value.keysLoading) return
+        viewModelScope.launch {
+            _auth.update { it.copy(keysLoading = true, keysError = null) }
+            try {
+                val list = apiCall { keys() }
+                _auth.update {
+                    it.copy(
+                        keysLoading = false,
+                        keys = list,
+                        keysError = null,
+                        localKeys = localKeysForCurrentServer()
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                val mapped = mapFailure(e)
+                _auth.update {
+                    it.copy(keysLoading = false, keysError = errorMessage(mapped))
+                }
+            }
+        }
+    }
+
+    fun registerLocalKey(deviceNameInput: String = "", auto: Boolean = false) {
+        val current = _auth.value
+        if (current.keyBusy || !current.enabled || !current.authenticated) return
+        val username = current.user?.username ?: return
+        val url = baseUrl.value
+        if (url.isBlank()) return
+        val normalizedServer = SettingsStore.normalizeBaseUrl(url)
+        viewModelScope.launch {
+            _auth.update { it.copy(keyBusy = true, keysError = null) }
+            val alias = AndroidKeyStoreCrypto.newAliasFor(normalizedServer, username)
+            try {
+                val generated = withContext(Dispatchers.IO) {
+                    AndroidKeyStoreCrypto.generate(alias)
+                }
+                val name = deviceNameInput.trim().ifBlank { AndroidKeyStoreCrypto.defaultDeviceName() }.take(64)
+                val created = apiCall { registerKey(RegisterKeyRequest(name, generated.publicKeyBase64)) }
+                val local = LocalLoginKey(
+                    keyId = created.id,
+                    username = username,
+                    serverUrl = normalizedServer,
+                    deviceName = created.name.ifBlank { name },
+                    publicKeyBase64 = generated.publicKeyBase64,
+                    fingerprint = created.fingerprint.ifBlank { generated.fingerprint },
+                    keyAlias = generated.alias
+                )
+                val existingKeys = graph.settingsStore.loginKeys
+                val oldAlias = existingKeys.firstOrNull { existing ->
+                    existing.username.equals(username, ignoreCase = true) &&
+                        runCatching { SettingsStore.normalizeBaseUrl(existing.serverUrl) == normalizedServer }.getOrDefault(false)
+                }?.keyAlias
+                graph.settingsStore.loginKeys = existingKeys.filterNot { existing ->
+                    existing.username.equals(username, ignoreCase = true) &&
+                        runCatching { SettingsStore.normalizeBaseUrl(existing.serverUrl) == normalizedServer }.getOrDefault(false)
+                } + local
+                graph.settingsStore.autoKeyBindSkipped =
+                    graph.settingsStore.autoKeyBindSkipped - autoBindIdentity(normalizedServer, username)
+                if (!oldAlias.isNullOrBlank() && oldAlias != generated.alias) {
+                    withContext(Dispatchers.IO) { AndroidKeyStoreCrypto.delete(oldAlias) }
+                }
+                _auth.update {
+                    it.copy(
+                        keyBusy = false,
+                        keys = it.keys.filterNot { key -> key.id == created.id } + created,
+                        keysError = null,
+                        localKeys = localKeysForCurrentServer()
+                    )
+                }
+                postMessage(
+                    if (auto) "已为本机自动绑定登录密钥：${local.deviceName}，之后可免密登录"
+                    else "已为本机绑定登录密钥：${local.deviceName}"
+                )
+            } catch (e: CancellationException) {
+                withContext(Dispatchers.IO) { AndroidKeyStoreCrypto.delete(alias) }
+                throw e
+            } catch (e: Exception) {
+                withContext(Dispatchers.IO) { AndroidKeyStoreCrypto.delete(alias) }
+                val mapped = mapFailure(e)
+                _auth.update {
+                    it.copy(keyBusy = false, keysError = errorMessage(mapped))
+                }
+                if (auto) {
+                    postMessage("本机登录密钥自动绑定失败：${errorMessage(mapped)}")
+                }
+            }
+        }
+    }
+
+    fun deleteLoginKey(keyId: Long) {
+        if (_auth.value.keyBusy) return
+        viewModelScope.launch {
+            _auth.update { it.copy(keyBusy = true, keysError = null) }
+            try {
+                apiCall { deleteKey(keyId) }
+                val local = graph.settingsStore.loginKeys.firstOrNull { it.keyId == keyId }
+                if (local != null) {
+                    graph.settingsStore.loginKeys =
+                        graph.settingsStore.loginKeys.filterNot { it.keyId == keyId }
+                    graph.settingsStore.autoKeyBindSkipped =
+                        graph.settingsStore.autoKeyBindSkipped + autoBindIdentity(local.serverUrl, local.username)
+                    withContext(Dispatchers.IO) { AndroidKeyStoreCrypto.delete(local.keyAlias) }
+                }
+                _auth.update {
+                    it.copy(
+                        keyBusy = false,
+                        keys = it.keys.filterNot { key -> key.id == keyId },
+                        keysError = null,
+                        localKeys = localKeysForCurrentServer()
+                    )
+                }
+                postMessage("已移除登录密钥")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                val mapped = mapFailure(e)
+                _auth.update {
+                    it.copy(keyBusy = false, keysError = errorMessage(mapped))
+                }
+            }
+        }
+    }
+
+    fun clearLocalLoginKeyRecord(keyId: Long) {
+        val local = graph.settingsStore.loginKeys.firstOrNull { it.keyId == keyId } ?: return
+        graph.settingsStore.autoKeyBindSkipped =
+            graph.settingsStore.autoKeyBindSkipped + autoBindIdentity(local.serverUrl, local.username)
+        graph.settingsStore.loginKeys = graph.settingsStore.loginKeys.filterNot { it.keyId == keyId }
+        if (local.keyAlias.isNotBlank()) {
+            AndroidKeyStoreCrypto.delete(local.keyAlias)
+        }
+        _auth.update {
+            it.copy(localKeys = localKeysForCurrentServer(), keysError = null)
+        }
+        postMessage("已清除本机登录密钥记录")
+    }
+
+    /** 清理当前服务器的免密登录：删除当前账号在服务端的全部密钥，并清除本机当前服务器保存的全部密钥。 */
+    fun clearAllLoginKeys() {
+        val current = _auth.value
+        if (current.keyBusy || !current.enabled || !current.authenticated) return
+        val url = baseUrl.value
+        if (url.isBlank()) return
+        val normalizedServer = runCatching { SettingsStore.normalizeBaseUrl(url) }.getOrNull() ?: return
+        val currentUsername = current.user?.username?.trim()?.takeIf { it.isNotBlank() }
+        viewModelScope.launch {
+            _auth.update { it.copy(keyBusy = true, keysError = null) }
+            var failedCount = 0
+            var fetchFailed = false
+            var failureMessage: String? = null
+            try {
+                val serverKeys = apiCall { keys() }
+                for (key in serverKeys) {
+                    try {
+                        apiCall { deleteKey(key.id) }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        failedCount++
+                        failureMessage = errorMessage(mapFailure(e))
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                fetchFailed = true
+                failureMessage = errorMessage(mapFailure(e))
+            }
+            if (currentUsername != null) {
+                graph.settingsStore.autoKeyBindSkipped =
+                    graph.settingsStore.autoKeyBindSkipped + autoBindIdentity(normalizedServer, currentUsername)
+            }
+            val clearedLocal = graph.settingsStore.loginKeys.filter { key ->
+                runCatching { SettingsStore.normalizeBaseUrl(key.serverUrl) == normalizedServer }.getOrDefault(false)
+            }
+            if (clearedLocal.isNotEmpty()) {
+                var skipped = graph.settingsStore.autoKeyBindSkipped
+                clearedLocal.forEach { key ->
+                    if (key.username.isNotBlank()) {
+                        skipped = skipped + autoBindIdentity(key.serverUrl, key.username)
+                    }
+                }
+                graph.settingsStore.autoKeyBindSkipped = skipped
+                graph.settingsStore.loginKeys = graph.settingsStore.loginKeys.filterNot { key ->
+                    clearedLocal.any { it.keyId == key.keyId }
+                }
+                withContext(Dispatchers.IO) {
+                    clearedLocal.forEach { key ->
+                        if (key.keyAlias.isNotBlank()) {
+                            runCatching { AndroidKeyStoreCrypto.delete(key.keyAlias) }
+                        }
+                    }
+                }
+            }
+            _auth.update {
+                it.copy(
+                    keyBusy = false,
+                    keys = emptyList(),
+                    keysError = null,
+                    localKeys = localKeysForCurrentServer()
+                )
+            }
+            when {
+                fetchFailed -> postMessage("本机免密密钥已清理，但读取服务端密钥失败：${failureMessage ?: "未知错误"}")
+                failedCount > 0 -> postMessage("本机免密密钥已清理，但服务端有 $failedCount 把密钥移除失败：${failureMessage ?: "未知错误"}")
+                else -> postMessage("已清理本机和服务器保存的登录密钥")
+            }
+        }
+    }
+
+    fun clearAuthError() {
+        _auth.update { if (it.error != null) it.copy(error = null) else it }
+        if (_auth.value.keysError != null) {
+            _auth.update { it.copy(keysError = null) }
+        }
+    }
+
+    /** 浏览页连接失败后的重试入口：未通过认证检查时重新走 5 秒探测，避免直接发起长超时的业务请求。 */
+    fun retryConnection() {
+        when {
+            _auth.value.checking -> Unit
+            _auth.value.enabled && _auth.value.authenticated -> refreshRootsAndBrowse()
+            else -> {
+                _auth.value = AuthState(checking = true)
+                checkAuth()
+            }
+        }
+    }
+
+    fun logout() {
+        val api = api()
+        viewModelScope.launch {
+            runCatching { api.logout() }
+            graph.settingsStore.authToken = ""
+            uploadJobs.values.forEach { it.cancel() }
+            downloadJobs.values.forEach { it.cancel() }
+            _mediaTarget.value = null
+            _browser.value = BrowserState()
+            _auth.value = AuthState(
+                checking = false,
+                enabled = true,
+                authenticated = false,
+                localKeys = localKeysForCurrentServer()
+            )
+        }
+    }
+
+    private fun onSessionExpired() {
+        if (!_auth.value.enabled || _auth.value.submitting) return
+        if (!_auth.value.authenticated && _auth.value.user == null) return
+        graph.settingsStore.authToken = ""
+        _mediaTarget.value = null
+        _browser.value = BrowserState()
+        _auth.value = AuthState(
+            checking = false,
+            enabled = true,
+            authenticated = false,
+            error = "登录已失效，请重新登录",
+            localKeys = localKeysForCurrentServer()
+        )
+    }
+
+    fun isAdmin(): Boolean = !_auth.value.enabled || _auth.value.user?.role == "ADMIN"
+
+    fun rootPermissions(rootName: String?): List<String> {
+        if (!_auth.value.enabled) return listOf("READ", "WRITE", "DELETE")
+        val root = _browser.value.roots.firstOrNull { it.name == rootName } ?: return emptyList()
+        return root.permissions
+    }
+
+    fun canWriteRoot(rootName: String?): Boolean = rootPermissions(rootName).contains("WRITE")
+
+    fun canDeleteEntry(entry: FileEntry): Boolean = rootPermissions(entry.root).contains("DELETE")
+
+    fun canWriteCurrentRoot(): Boolean {
+        val state = _browser.value
+        return state.selectedRoot != null && canWriteRoot(state.selectedRoot)
     }
 
     private fun postMessage(message: String) {
@@ -165,7 +689,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         return try {
             api().block()
         } catch (e: HttpException) {
-            throw graph.apiClient.parseError(e)
+            val mapped = graph.apiClient.parseError(e)
+            if (mapped.statusCode == 401) onSessionExpired()
+            throw mapped
         }
     }
 
@@ -177,8 +703,26 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    private fun connectionErrorMessage(error: Throwable): String {
+        val isTimeout = error is java.net.SocketTimeoutException ||
+            (error is java.io.InterruptedIOException &&
+                error.message?.contains("timeout", ignoreCase = true) == true)
+        return if (isTimeout) {
+            "连接服务器超时（5 秒），请检查服务是否在线或网络是否正常"
+        } else {
+            "无法连接服务器，请检查服务是否在线或网络是否正常"
+        }
+    }
+
+    private fun networkAwareErrorMessage(error: Throwable): String =
+        if (error is IOException) connectionErrorMessage(error) else errorMessage(error)
+
     private fun mapFailure(error: Throwable, baseUrlUsed: String = baseUrl.value): Throwable {
-        if (error is HttpException) return graph.apiClient.parseError(error)
+        if (error is HttpException) {
+            val mapped = graph.apiClient.parseError(error)
+            if (mapped.statusCode == 401) onSessionExpired()
+            return mapped
+        }
         return error
     }
 
@@ -192,7 +736,17 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         val normalized = SettingsStore.normalizeBaseUrl(input)
         viewModelScope.launch {
             val result = runCatching {
-                val api = graph.apiClient.api(normalized)
+                val api = graph.apiClient.probeApi(normalized)
+                val status = try {
+                    api.authStatus()
+                } catch (_: HttpException) {
+                    // 旧版服务端没有认证状态接口时继续用共享目录接口探测连接
+                    null
+                }
+                if (status?.enabled == true && !status.authenticated) {
+                    rememberServer(normalized)
+                    return@runCatching "连接成功，该服务已开启访问认证，保存地址后请登录"
+                }
                 val roots = api.roots()
                 val options = try {
                     api.rootOptions()
@@ -210,7 +764,12 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     rememberServer(normalized)
                     Result.success(it)
                 },
-                onFailure = { Result.failure(mapFailure(it, normalized)) }
+                onFailure = {
+                    val mapped = mapFailure(it, normalized)
+                    Result.failure(
+                        if (mapped is IOException) IOException(connectionErrorMessage(mapped)) else mapped
+                    )
+                }
             )
             onResult(result)
         }
@@ -223,10 +782,18 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
         val normalized = SettingsStore.normalizeBaseUrl(input)
         rememberServer(normalized)
+        val changed = graph.settingsStore.baseUrl != normalized
         graph.settingsStore.baseUrl = normalized
+        if (changed) {
+            graph.settingsStore.authToken = ""
+            uploadJobs.values.forEach { it.cancel() }
+            downloadJobs.values.forEach { it.cancel() }
+            _mediaTarget.value = null
+        }
         baseUrl.value = normalized
         _browser.value = BrowserState()
-        refreshRootsAndBrowse()
+        _auth.value = AuthState(checking = true)
+        checkAuth()
         return true
     }
 
@@ -331,7 +898,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     it.copy(
                         loading = false,
                         initialized = true,
-                        error = errorMessage(e),
+                        error = networkAwareErrorMessage(e),
                         entries = emptyList(),
                         hasMore = false
                     )
@@ -629,6 +1196,15 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             onResult(Result.failure(IllegalArgumentException("文件夹名称不能为空，且不能包含斜杠")))
             return
         }
+        val selectedRoot = _browser.value.selectedRoot
+        if (selectedRoot == null) {
+            onResult(Result.failure(IllegalStateException("请先进入一个共享目录")))
+            return
+        }
+        if (!canWriteRoot(selectedRoot)) {
+            onResult(Result.failure(ApiException(403, "当前共享目录没有写入权限")))
+            return
+        }
         viewModelScope.launch {
             val result = runCatching {
                 val state = _browser.value
@@ -650,6 +1226,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun deleteFile(entry: FileEntry, onResult: (Result<Unit>) -> Unit) {
+        if (!canDeleteEntry(entry)) {
+            onResult(Result.failure(ApiException(403, "当前共享目录没有删除权限")))
+            return
+        }
         viewModelScope.launch {
             val result = runCatching {
                 val response = api().deleteFile(entry.root, entry.path)
@@ -858,6 +1438,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     fun mediaUrl(entry: FileEntry): String =
         graph.apiClient.mediaUrl(baseUrl.value, entry.root, entry.path)
 
+    fun currentAuthToken(): String = graph.settingsStore.authToken
+
     fun thumbnailUrl(entry: FileEntry): String {
         val version = _browser.value.thumbnailRevisions[thumbnailKey(entry)] ?: 0
         return graph.apiClient.thumbnailUrl(baseUrl.value, entry.root, entry.path, version = version)
@@ -880,6 +1462,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         timeSeconds: Double?,
         onResult: (Result<ThumbnailInfo>) -> Unit
     ) {
+        if (!canWriteRoot(entry.root)) {
+            onResult(Result.failure(ApiException(403, "当前共享目录没有修改封面权限")))
+            return
+        }
         viewModelScope.launch {
             val result = runCatching {
                 apiCall { refreshThumbnail(RefreshThumbnailRequest(entry.root, entry.path, timeSeconds)) }
@@ -939,6 +1525,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             postMessage("请先进入一个共享目录再上传")
             return
         }
+        if (!canWriteRoot(root)) {
+            postMessage("当前共享目录只有只读权限，无法上传")
+            return
+        }
         try {
             context.contentResolver.takePersistableUriPermission(
                 uri,
@@ -972,6 +1562,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         val state = _browser.value
         val root = state.selectedRoot ?: run {
             postMessage("请先进入一个共享目录再上传")
+            return
+        }
+        if (!canWriteRoot(root)) {
+            postMessage("当前共享目录只有只读权限，无法上传")
             return
         }
         try {
@@ -1293,6 +1887,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     graph.apiClient.transferHttpClient.newCall(requestBuilder.build()).execute().use { response ->
                         if (response.code == 416) {
                             // 可能已完整下载，交由后续复制处理
+                        } else if (response.code == 401) {
+                            onSessionExpired()
+                            throw IOException("未登录或登录已失效")
                         } else if (!response.isSuccessful) {
                             throw IOException("下载失败：HTTP ${response.code}")
                         } else {
