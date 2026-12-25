@@ -139,7 +139,7 @@ mvn clean package # 把新的管理页面打进 jar
 - 在 `android-client/local.properties` 中写入 `sdk.dir=...`（Windows 示例：`sdk.dir=D\:\\env\\android-sdk`）；
 - 用 Android Studio 打开 `android-client/` 目录并同步 SDK。
 
-`android-client/local.properties`、`.gradle/`、`build/`、`app/build/`、`.kotlin/` 均为本机文件，不纳入 Git；`android-client/keystore.properties` 与 `android-client/keystore/` 为 release 签名密钥与口令，同样不纳入 Git，请自行备份（丢失后无法覆盖安装升级）。
+`android-client/local.properties`、`.gradle/`、`build/`、`app/build/`、`.kotlin/` 均为本机文件，不纳入 Git；`android-client/keystore.properties` 与 `android-client/keystore/` 为 release 签名密钥与口令，已随仓库纳入 Git 管理，仅供本人本地构建使用，请保持仓库私有并做好备份（丢失后无法覆盖安装升级）。
 
 **Windows PowerShell 构建：**
 
@@ -686,6 +686,6 @@ npm run build
 
 Android 客户端所需 JDK 17 / Android SDK 35 / Gradle Wrapper 环境要求、命令行构建与测试命令、APK 输出路径及真机安装步骤见上文 [构建与运行](#构建与运行) 中的“Android 客户端”小节。
 
-- 发布 APK 输出：`android-client/app/build/outputs/apk/release/file-hub-client-v1.12.0-release.apk`（版本号由 `app/build.gradle.kts` 的 `appVersionName` / `appVersionCode` 控制，文件名自动带版本；使用固定的 release 签名密钥，`keystore.properties` 与 `keystore/` 不纳入 Git，需备份保存）。
+- 发布 APK 输出：`android-client/app/build/outputs/apk/release/file-hub-client-v1.12.0-release.apk`（版本号由 `app/build.gradle.kts` 的 `appVersionName` / `appVersionCode` 控制，文件名自动带版本；使用固定的 release 签名密钥，`keystore.properties` 与 `keystore/` 已纳入 Git 管理，仅供本人本地构建使用，请保持仓库私有并做好备份）。
 - 运行单元测试与静态检查：`cd android-client` 后执行 `.\gradlew.bat :app:testDebugUnitTest :app:lintDebug`（Linux/macOS 使用 `./gradlew`）。
 - 当前验证环境无 Android 模拟器/真机，已完成 Gradle 构建、单元测试、Android Lint 以及后端接口契约联调；安装到真机后可直接在首次启动页填写服务地址使用。正式环境建议在服务端前加 HTTPS 反向代理，客户端默认允许 HTTP 仅用于内网联调。
