@@ -236,5 +236,155 @@ export const adminApi = {
 
   cancelUpload(uploadId) {
     return request(`uploads/${encodeURIComponent(uploadId)}`, { method: 'DELETE' })
+  },
+
+  renameEntry(root, path, newName) {
+    return request('files/rename', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ root, path, newName })
+    })
+  },
+
+  moveEntries(items, targetRoot, targetPath) {
+    return request('files/move', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ items, targetRoot, targetPath })
+    })
+  },
+
+  copyEntries(items, targetRoot, targetPath) {
+    return request('files/copy', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ items, targetRoot, targetPath })
+    })
+  },
+
+  async archiveEntries(items) {
+    const response = await fetch(`${API_ROOT}files/archive`, {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ items })
+    })
+    if (!response.ok) {
+      let message = `打包下载失败 (${response.status})`
+      try {
+        const body = await response.json()
+        if (body?.message) message = body.message
+      } catch {
+        // 忽略非 JSON 错误体
+      }
+      if (response.status === 401 && unauthorizedHandler) unauthorizedHandler()
+      throw new Error(message)
+    }
+    const disposition = response.headers.get('Content-Disposition') || ''
+    let fileName = `filehub-${Date.now()}.zip`
+    const match = /filename\*=UTF-8''([^;]+)/i.exec(disposition) || /filename="?([^";]+)"?/i.exec(disposition)
+    if (match) {
+      try {
+        fileName = decodeURIComponent(match[1].trim())
+      } catch {
+        fileName = match[1].trim()
+      }
+    }
+    return { blob: await response.blob(), fileName }
+  },
+
+  favorites() {
+    return request('favorites')
+  },
+
+  addFavorite(root, path) {
+    return request('favorites', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ root, path })
+    })
+  },
+
+  removeFavorite(root, path) {
+    return request(`favorites?${query({ root, path })}`, { method: 'DELETE' })
+  },
+
+  shares() {
+    return request('shares')
+  },
+
+  createShare(root, path, ttlSeconds) {
+    return request('shares', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ root, path, ttlSeconds })
+    })
+  },
+
+  revokeShare(code) {
+    return request(`shares/${encodeURIComponent(code)}`, { method: 'DELETE' })
+  },
+
+  trash() {
+    return request('trash')
+  },
+
+  restoreTrash(id) {
+    return request(`trash/${encodeURIComponent(id)}/restore`, { method: 'POST' })
+  },
+
+  purgeTrash(id) {
+    return request(`trash/${encodeURIComponent(id)}`, { method: 'DELETE' })
+  },
+
+  emptyTrash(root) {
+    return request('trash/empty', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ root })
+    })
+  },
+
+  updates() {
+    return request('app-updates')
+  },
+
+  uploadUpdate(platform, file, meta = {}, onProgress) {
+    return new Promise((resolve, reject) => {
+      const params = new URLSearchParams()
+      params.set('versionName', meta.versionName || '')
+      params.set('versionCode', String(meta.versionCode ?? 0))
+      params.set('notes', meta.notes || '')
+      params.set('fileName', file.name)
+      const xhr = new XMLHttpRequest()
+      xhr.open('PUT', `${API_ROOT}app-updates/${encodeURIComponent(platform)}?${params.toString()}`)
+      xhr.withCredentials = true
+      xhr.setRequestHeader('Content-Type', 'application/octet-stream')
+      xhr.upload.onprogress = (event) => {
+        if (event.lengthComputable && onProgress) {
+          onProgress(Math.round((event.loaded / event.total) * 100))
+        }
+      }
+      xhr.onload = () => {
+        let body = null
+        try {
+          body = xhr.responseText ? JSON.parse(xhr.responseText) : null
+        } catch {
+          body = null
+        }
+        if (xhr.status >= 200 && xhr.status < 300) {
+          resolve(body)
+          return
+        }
+        if (xhr.status === 401 && unauthorizedHandler) unauthorizedHandler()
+        reject(new Error(body?.message || `上传失败 (${xhr.status})`))
+      }
+      xhr.onerror = () => reject(new Error('上传失败：网络错误'))
+      xhr.send(file)
+    })
+  },
+
+  deleteUpdate(platform) {
+    return request(`app-updates/${encodeURIComponent(platform)}`, { method: 'DELETE' })
   }
 }

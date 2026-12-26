@@ -1791,6 +1791,440 @@ function taskLocation(task) {
   return `${task.root}:/${task.targetPath ? task.targetPath + '/' : ''}${task.fileName}`
 }
 
+
+// ===== 文件管理增强：重命名 / 移动复制 / 打包下载 / 收藏 / 回收站 / 分享 / 更新 =====
+const favorites = ref([])
+const archiveBusy = ref(false)
+const updateFileInput = ref(null)
+const favoriteKeys = computed(() => new Set(
+  favorites.value.map((fav) => `${fav.root}:${(fav.path || '').toLowerCase()}`)
+))
+const isCurrentDirFavorite = computed(() => Boolean(currentRoot.value && currentPath.value)
+  && favoriteKeys.value.has(`${currentRoot.value}:${currentPath.value.toLowerCase()}`))
+
+function favoriteKeyOf(entry) {
+  return `${entryRoot(entry)}:${(entry.path || '').toLowerCase()}`
+}
+
+function isFavoriteEntry(entry) {
+  return !entry.isVirtualRootEntry && favoriteKeys.value.has(favoriteKeyOf(entry))
+}
+
+async function loadFavorites() {
+  try {
+    favorites.value = (await adminApi.favorites()) || []
+  } catch {
+    favorites.value = []
+  }
+}
+
+async function toggleFavoriteEntry(entry) {
+  if (entry.isVirtualRootEntry) return
+  try {
+    if (isFavoriteEntry(entry)) {
+      await adminApi.removeFavorite(entryRoot(entry), entry.path)
+      showToast(`已取消收藏：${entry.name}`, 'info')
+    } else {
+      await adminApi.addFavorite(entryRoot(entry), entry.path)
+      showToast(`已收藏：${entry.name}`, 'success')
+    }
+    await loadFavorites()
+  } catch (error) {
+    showToast(error.message || '收藏操作失败', 'error')
+  }
+}
+
+async function removeFavorite(fav) {
+  try {
+    await adminApi.removeFavorite(fav.root, fav.path)
+    showToast(`已移除收藏：${fav.name}`, 'info')
+    await loadFavorites()
+  } catch (error) {
+    showToast(error.message || '移除收藏失败', 'error')
+  }
+}
+
+function openFavorite(fav) {
+  if (fav.directory) {
+    navigateTo(fav.root, fav.path)
+  } else {
+    const parent = fav.path.split('/').slice(0, -1).join('/')
+    navigateTo(fav.root, parent)
+  }
+}
+
+async function toggleCurrentFavorite() {
+  if (!currentRoot.value || !currentPath.value) return
+  const path = currentPath.value
+  const key = `${currentRoot.value}:${path.toLowerCase()}`
+  try {
+    if (favoriteKeys.value.has(key)) {
+      await adminApi.removeFavorite(currentRoot.value, path)
+      showToast('已取消收藏当前目录', 'info')
+    } else {
+      await adminApi.addFavorite(currentRoot.value, path)
+      showToast('已收藏当前目录', 'success')
+    }
+    await loadFavorites()
+  } catch (error) {
+    showToast(error.message || '收藏操作失败', 'error')
+  }
+}
+
+// 重命名
+const renameDialog = reactive({ visible: false, root: '', path: '', name: '', error: '', saving: false })
+
+function openRenameDialog(entry) {
+  renameDialog.visible = true
+  renameDialog.root = entryRoot(entry)
+  renameDialog.path = entry.path
+  renameDialog.name = entry.name
+  renameDialog.error = ''
+  renameDialog.saving = false
+}
+
+function closeRenameDialog() {
+  if (renameDialog.saving) return
+  renameDialog.visible = false
+}
+
+async function submitRename() {
+  const name = (renameDialog.name || '').trim()
+  if (!name) {
+    renameDialog.error = '名称不能为空'
+    return
+  }
+  renameDialog.saving = true
+  renameDialog.error = ''
+  try {
+    await adminApi.renameEntry(renameDialog.root, renameDialog.path, name)
+    renameDialog.visible = false
+    showToast(`已重命名为：${name}`, 'success')
+    clearSelection()
+    await loadFavorites()
+    await reloadEntries()
+  } catch (error) {
+    renameDialog.error = error.message || '重命名失败'
+  } finally {
+    renameDialog.saving = false
+  }
+}
+
+// 移动 / 复制
+const moveCopyDialog = reactive({
+  visible: false, mode: 'move', items: [], targetRoot: '', targetPath: '', busy: false, error: ''
+})
+
+function openMoveCopy(mode) {
+  if (!selectedEntries.value.length) return
+  moveCopyDialog.mode = mode
+  moveCopyDialog.items = selectedEntries.value.map((entry) => ({ root: entryRoot(entry), path: entry.path }))
+  moveCopyDialog.targetRoot = currentRoot.value || (roots.value[0]?.name || '')
+  moveCopyDialog.targetPath = ''
+  moveCopyDialog.busy = false
+  moveCopyDialog.error = ''
+  moveCopyDialog.visible = true
+}
+
+function closeMoveCopy() {
+  if (moveCopyDialog.busy) return
+  moveCopyDialog.visible = false
+}
+
+async function submitMoveCopy() {
+  if (!moveCopyDialog.targetRoot) {
+    moveCopyDialog.error = '请选择目标共享目录'
+    return
+  }
+  if (!moveCopyDialog.items.length) return
+  const modeLabel = moveCopyDialog.mode === 'move' ? '移动' : '复制'
+  moveCopyDialog.busy = true
+  moveCopyDialog.error = ''
+  try {
+    const api = moveCopyDialog.mode === 'move' ? adminApi.moveEntries : adminApi.copyEntries
+    const result = await api(moveCopyDialog.items, moveCopyDialog.targetRoot, (moveCopyDialog.targetPath || '').trim())
+    const ok = result?.completed?.length || 0
+    const failed = result?.failed || []
+    moveCopyDialog.visible = false
+    selectMode.value = false
+    clearSelection()
+    if (failed.length) {
+      showToast(`${modeLabel}完成 ${ok} 项，${failed.length} 项失败：${failed[0].message || '操作失败'}`, 'error')
+    } else {
+      showToast(`已${modeLabel} ${ok} 项`, 'success')
+    }
+    await loadFavorites()
+    await reloadEntries()
+  } catch (error) {
+    moveCopyDialog.error = error.message || `${modeLabel}失败`
+  } finally {
+    moveCopyDialog.busy = false
+  }
+}
+
+async function downloadSelectedArchive() {
+  const items = selectedEntries.value.map((entry) => ({ root: entryRoot(entry), path: entry.path }))
+  if (!items.length || archiveBusy.value) return
+  archiveBusy.value = true
+  try {
+    showToast(`正在打包 ${items.length} 项…`, 'info')
+    const { blob, fileName } = await adminApi.archiveEntries(items)
+    const url = URL.createObjectURL(blob)
+    const link = document.createElement('a')
+    link.href = url
+    link.download = fileName
+    document.body.appendChild(link)
+    link.click()
+    link.remove()
+    setTimeout(() => URL.revokeObjectURL(url), 30000)
+    showToast(`已开始下载打包文件：${fileName}`, 'success')
+  } catch (error) {
+    showToast(error.message || '打包下载失败', 'error')
+  } finally {
+    archiveBusy.value = false
+  }
+}
+
+// 分享链接
+const shareDialog = reactive({
+  visible: false, loading: false, shares: [], target: null, ttlSeconds: 86400,
+  creating: false, created: null, error: '', revokingCode: ''
+})
+
+async function openShareDialog(entry = null) {
+  shareDialog.visible = true
+  shareDialog.target = entry ? { root: entryRoot(entry), path: entry.path, name: entry.name } : null
+  shareDialog.ttlSeconds = 86400
+  shareDialog.created = null
+  shareDialog.error = ''
+  shareDialog.revokingCode = ''
+  await loadShares()
+}
+
+function closeShareDialog() {
+  if (shareDialog.creating) return
+  shareDialog.visible = false
+}
+
+async function loadShares() {
+  shareDialog.loading = true
+  try {
+    shareDialog.shares = (await adminApi.shares()) || []
+  } catch (error) {
+    shareDialog.error = error.message || '加载分享链接失败'
+  } finally {
+    shareDialog.loading = false
+  }
+}
+
+async function submitShare() {
+  const target = shareDialog.target
+  if (!target) return
+  shareDialog.creating = true
+  shareDialog.error = ''
+  shareDialog.created = null
+  try {
+    const created = await adminApi.createShare(target.root, target.path, Number(shareDialog.ttlSeconds))
+    shareDialog.created = created
+    showToast('分享链接已创建', 'success')
+    await loadShares()
+  } catch (error) {
+    shareDialog.error = error.message || '创建分享链接失败'
+  } finally {
+    shareDialog.creating = false
+  }
+}
+
+async function copyShareUrl(url) {
+  try {
+    await navigator.clipboard.writeText(url)
+    showToast('链接已复制到剪贴板', 'success')
+  } catch {
+    window.prompt('复制分享链接', url)
+  }
+}
+
+async function revokeShare(share) {
+  if (!window.confirm(`确定撤销「${share.fileName || share.path}」的分享链接？撤销后链接立即失效。`)) return
+  shareDialog.revokingCode = share.code
+  try {
+    await adminApi.revokeShare(share.code)
+    showToast('已撤销分享链接', 'success')
+    if (shareDialog.created && shareDialog.created.code === share.code) {
+      shareDialog.created = null
+    }
+    await loadShares()
+  } catch (error) {
+    showToast(error.message || '撤销分享链接失败', 'error')
+  } finally {
+    shareDialog.revokingCode = ''
+  }
+}
+
+// 回收站
+const trashDialog = reactive({ visible: false, loading: false, items: [], error: '', busyId: '', emptying: false })
+
+async function openTrashDialog() {
+  trashDialog.visible = true
+  trashDialog.error = ''
+  await loadTrash()
+}
+
+function closeTrashDialog() {
+  if (trashDialog.busyId || trashDialog.emptying) return
+  trashDialog.visible = false
+}
+
+async function loadTrash() {
+  trashDialog.loading = true
+  try {
+    trashDialog.items = (await adminApi.trash()) || []
+  } catch (error) {
+    trashDialog.error = error.message || '加载回收站失败'
+  } finally {
+    trashDialog.loading = false
+  }
+}
+
+async function restoreTrashItem(item) {
+  trashDialog.busyId = item.id
+  try {
+    await adminApi.restoreTrash(item.id)
+    showToast(`已还原：${item.name}`, 'success')
+    await loadTrash()
+    await reloadEntries()
+  } catch (error) {
+    showToast(error.message || '还原失败', 'error')
+    await loadTrash()
+  } finally {
+    trashDialog.busyId = ''
+  }
+}
+
+async function purgeTrashItem(item) {
+  if (!window.confirm(`永久删除「${item.name}」？删除后不可恢复。`)) return
+  trashDialog.busyId = item.id
+  try {
+    await adminApi.purgeTrash(item.id)
+    showToast(`已永久删除：${item.name}`, 'success')
+    await loadTrash()
+  } catch (error) {
+    showToast(error.message || '永久删除失败', 'error')
+  } finally {
+    trashDialog.busyId = ''
+  }
+}
+
+async function emptyTrashAll() {
+  const rootNames = [...new Set(trashDialog.items.map((item) => item.root))]
+  if (!rootNames.length) return
+  if (!window.confirm(`确定清空回收站中全部 ${trashDialog.items.length} 项？此操作不可恢复。`)) return
+  trashDialog.emptying = true
+  try {
+    let removed = 0
+    const failures = []
+    for (const rootName of rootNames) {
+      try {
+        const result = await adminApi.emptyTrash(rootName)
+        removed += Number(result?.removed) || 0
+      } catch (error) {
+        failures.push(`${rootName}：${error.message || '失败'}`)
+      }
+    }
+    if (failures.length) {
+      showToast(`已清空 ${removed} 项，部分共享目录失败（${failures[0]}）`, 'error')
+    } else {
+      showToast(`已清空回收站 ${removed} 项`, 'success')
+    }
+    await loadTrash()
+  } finally {
+    trashDialog.emptying = false
+  }
+}
+
+// 客户端更新管理
+const updateDialog = reactive({
+  visible: false, loading: false, items: [], error: '', uploading: false, progress: 0,
+  form: { platform: 'android', versionName: '', versionCode: '', notes: '' }
+})
+
+function openUpdateDialog() {
+  updateDialog.visible = true
+  updateDialog.error = ''
+  loadUpdates()
+}
+
+function closeUpdateDialog() {
+  if (updateDialog.uploading) return
+  updateDialog.visible = false
+}
+
+async function loadUpdates() {
+  updateDialog.loading = true
+  try {
+    updateDialog.items = (await adminApi.updates()) || []
+  } catch (error) {
+    updateDialog.error = error.message || '加载更新信息失败'
+  } finally {
+    updateDialog.loading = false
+  }
+}
+
+function onUpdateFileChange(event) {
+  updateDialog.file = event.target.files?.[0] || null
+}
+
+async function submitUpdate() {
+  const form = updateDialog.form
+  const platform = (form.platform || '').trim()
+  if (!/^[a-z0-9][a-z0-9_-]{0,31}$/.test(platform)) {
+    updateDialog.error = '平台标识只能包含小写字母、数字、- 和 _，例如 android / windows / linux'
+    return
+  }
+  if (!updateDialog.file) {
+    updateDialog.error = '请选择更新包文件'
+    return
+  }
+  if (!(form.versionName || '').trim()) {
+    updateDialog.error = '请填写版本名，例如 1.27.0'
+    return
+  }
+  updateDialog.uploading = true
+  updateDialog.error = ''
+  updateDialog.progress = 0
+  try {
+    await adminApi.uploadUpdate(platform, updateDialog.file, {
+      versionName: form.versionName.trim(),
+      versionCode: Number(form.versionCode) || 0,
+      notes: form.notes || ''
+    }, (percent) => {
+      updateDialog.progress = percent
+    })
+    showToast(`已发布 ${platform} ${form.versionName.trim()}`, 'success')
+    form.versionName = ''
+    form.versionCode = ''
+    form.notes = ''
+    updateDialog.file = null
+    if (updateFileInput.value) updateFileInput.value.value = ''
+    await loadUpdates()
+  } catch (error) {
+    updateDialog.error = error.message || '上传更新包失败'
+  } finally {
+    updateDialog.uploading = false
+  }
+}
+
+async function deleteUpdateItem(item) {
+  if (!window.confirm(`删除 ${item.platform} 的更新包 ${item.versionName}？删除后客户端将无法检查到该更新。`)) return
+  try {
+    await adminApi.deleteUpdate(item.platform)
+    showToast('已删除更新包', 'success')
+    await loadUpdates()
+  } catch (error) {
+    showToast(error.message || '删除更新包失败', 'error')
+  }
+}
+
 function closeDrawer() {
   uploadState.drawerOpen = false
 }
@@ -1802,6 +2236,11 @@ function handleKeydown(event) {
   else if (pendingDelete.value) closeDelete()
   else if (userManageModal.value) closeUserManage()
   else if (rootManageModal.value) closeRootManage()
+  else if (renameDialog.visible) closeRenameDialog()
+  else if (moveCopyDialog.visible) closeMoveCopy()
+  else if (shareDialog.visible) closeShareDialog()
+  else if (trashDialog.visible) closeTrashDialog()
+  else if (updateDialog.visible) closeUpdateDialog()
   else if (uploadState.drawerOpen) closeDrawer()
 }
 
@@ -1818,6 +2257,7 @@ onMounted(async () => {
   })
   await bootstrapAuth()
   await nextTick()
+  loadFavorites()
   if (typeof ResizeObserver !== 'undefined' && scrollContainer.value) {
     resizeObserver = new ResizeObserver(() => updateViewport())
     resizeObserver.observe(scrollContainer.value)
@@ -1916,6 +2356,18 @@ onBeforeUnmount(() => {
           <span class="btn-label">队列</span>
           <span v-if="activeTaskCount" class="badge">{{ activeTaskCount }}</span>
         </button>
+        <button class="btn ghost icon-only-mobile" title="回收站" @click="openTrashDialog">
+          <AppIcon name="restore" :size="18" />
+          <span class="btn-label">回收站</span>
+        </button>
+        <button class="btn ghost icon-only-mobile" title="分享链接" @click="openShareDialog()">
+          <AppIcon name="link" :size="18" />
+          <span class="btn-label">分享</span>
+        </button>
+        <button v-if="isAdmin" class="btn ghost icon-only-mobile" title="客户端更新管理" @click="openUpdateDialog">
+          <AppIcon name="refresh" :size="18" />
+          <span class="btn-label">更新</span>
+        </button>
         <div v-if="authState.enabled && authState.user" class="account-area">
           <span class="account-chip" :title="`${authState.user.username} · ${authState.user.role === 'ADMIN' ? '管理员' : '普通用户'}`">
             <span class="account-name">{{ authState.user.displayName || authState.user.username }}</span>
@@ -1969,6 +2421,20 @@ onBeforeUnmount(() => {
             </button>
           </div>
         </nav>
+        <template v-if="favorites.length">
+          <div class="sidebar-title">收藏</div>
+          <nav class="root-list favorite-list" aria-label="收藏目录">
+            <div v-for="fav in favorites" :key="fav.root + ':' + fav.path" class="favorite-row">
+              <button class="root-item favorite-open" :title="`${fav.root}:/${fav.path}`" @click="openFavorite(fav)">
+                <AppIcon :name="fav.directory ? 'folder' : 'file'" :size="17" />
+                <span class="root-item-name">{{ fav.name }}</span>
+              </button>
+              <button class="icon-action" title="移除收藏" :aria-label="`移除收藏 ${fav.name}`" @click="removeFavorite(fav)">
+                <AppIcon name="close" :size="14" />
+              </button>
+            </div>
+          </nav>
+        </template>
         <div class="sidebar-hint">
           <strong>提示</strong>
           <p>所有共享目录统一挂在根目录 / 下；根目录本身不能上传或新建文件夹，请先进入具体共享目录。</p>
@@ -2024,6 +2490,15 @@ onBeforeUnmount(() => {
             <button v-if="isAdmin" class="btn ghost" @click="openRootManage">
               <AppIcon name="server" :size="17" />
               <span>管理目录</span>
+            </button>
+            <button
+              v-if="currentRoot && currentPath"
+              class="btn ghost"
+              :title="isCurrentDirFavorite ? '取消收藏当前目录' : '收藏当前目录'"
+              @click="toggleCurrentFavorite"
+            >
+              <AppIcon name="star" :size="17" />
+              <span>{{ isCurrentDirFavorite ? '已收藏' : '收藏' }}</span>
             </button>
             <button
               v-if="selectMode || selectableEntries.length"
@@ -2137,6 +2612,16 @@ onBeforeUnmount(() => {
           <span class="selection-count">已选 {{ selectedEntries.length }} 项</span>
           <div class="selection-actions">
             <button class="btn ghost" @click="toggleSelectMode">退出多选</button>
+            <button class="btn ghost" :disabled="!selectedEntries.length" title="把所选项目移动到其它目录" @click="openMoveCopy('move')">
+              <span>移动到…</span>
+            </button>
+            <button class="btn ghost" :disabled="!selectedEntries.length" title="把所选项目复制到其它目录" @click="openMoveCopy('copy')">
+              <span>复制到…</span>
+            </button>
+            <button class="btn ghost" :disabled="!selectedEntries.length || archiveBusy" title="把所选文件/目录打包为 ZIP 下载" @click="downloadSelectedArchive">
+              <AppIcon name="archive" :size="16" />
+              <span>{{ archiveBusy ? '打包中…' : '打包下载' }}</span>
+            </button>
             <button class="btn danger" :disabled="!selectedEntries.length || batchDeleting" @click="askBatchDelete">
               <AppIcon name="trash" :size="16" />
               <span>删除所选</span>
@@ -2250,6 +2735,24 @@ onBeforeUnmount(() => {
                     <AppIcon v-else name="folder" :size="44" />
                     <div v-if="!card.entry.isVirtualRootEntry && !selectMode" class="card-actions" @click.stop @keyup.enter.stop>
                       <button
+                        v-if="viewportWidth > 900 && canRoot(entryRoot(card.entry), 'WRITE')"
+                        class="card-action-btn"
+                        :title="`重命名 ${card.entry.name}`"
+                        :aria-label="`重命名 ${card.entry.name}`"
+                        @click="openRenameDialog(card.entry)"
+                      >
+                        <AppIcon name="edit" :size="16" />
+                      </button>
+                      <button
+                        v-if="viewportWidth > 900 && card.entry.type === 'file'"
+                        class="card-action-btn"
+                        :title="`分享 ${card.entry.name}`"
+                        :aria-label="`分享 ${card.entry.name}`"
+                        @click="openShareDialog(card.entry)"
+                      >
+                        <AppIcon name="link" :size="16" />
+                      </button>
+                      <button
                         v-if="isVideoEntry(card.entry) && canRoot(entryRoot(card.entry), 'WRITE')"
                         class="card-action-btn"
                         :title="`调整视频封面 ${card.entry.name}`"
@@ -2333,6 +2836,24 @@ onBeforeUnmount(() => {
                   <div class="cell-size">{{ row.entry.type === 'directory' ? '—' : formatBytes(row.entry.size) }}</div>
                   <div class="cell-time">{{ formatTime(row.entry.lastModified) }}</div>
                   <div v-if="!row.entry.isVirtualRootEntry && !selectMode" class="cell-actions" @click.stop>
+                    <button
+                      v-if="canRoot(entryRoot(row.entry), 'WRITE')"
+                      class="icon-action"
+                      title="重命名"
+                      :aria-label="`重命名 ${row.entry.name}`"
+                      @click="openRenameDialog(row.entry)"
+                    >
+                      <AppIcon name="edit" :size="17" />
+                    </button>
+                    <button
+                      v-if="row.entry.type === 'file'"
+                      class="icon-action"
+                      title="分享"
+                      :aria-label="`分享 ${row.entry.name}`"
+                      @click="openShareDialog(row.entry)"
+                    >
+                      <AppIcon name="link" :size="17" />
+                    </button>
                     <button
                       v-if="isVideoEntry(row.entry) && canRoot(entryRoot(row.entry), 'WRITE')"
                       class="icon-action"
@@ -2904,14 +3425,14 @@ onBeforeUnmount(() => {
         </div>
         <div class="modal-body">
           <div class="danger-icon"><AppIcon name="trash" :size="22" /></div>
-          <p>确定删除「<strong>{{ pendingDelete.name }}</strong>」吗？</p>
+          <p>确定删除「<strong>{{ pendingDelete.name }}</strong>」吗？删除后可在顶部「回收站」还原。</p>
           <p class="form-hint">
             路径：{{ entryLocation(pendingDelete) }}
-            <template v-if="pendingDelete.type !== 'directory'">（删除后不可恢复）</template>
+            <template v-if="pendingDelete.type !== 'directory'">（将移入回收站，可在回收站还原）</template>
           </p>
           <label v-if="pendingDelete.type === 'directory'" class="danger-check">
             <input v-model="deleteRecursive" type="checkbox" />
-            <span>强制递归删除该文件夹及其中的全部内容（不可恢复）</span>
+            <span>强制递归删除该文件夹及其中的全部内容（将整体移入回收站，可还原）</span>
           </label>
           <p v-if="pendingDelete.type === 'directory' && !deleteRecursive" class="form-hint">
             不勾选时只能删除空文件夹，非空文件夹会被保留并提示错误。
@@ -2935,7 +3456,7 @@ onBeforeUnmount(() => {
         </div>
         <div class="modal-body">
           <div class="danger-icon"><AppIcon name="trash" :size="22" /></div>
-          <p>确定删除所选的 <strong>{{ selectedEntries.length }}</strong> 项吗？删除后不可恢复。</p>
+          <p>确定删除所选的 <strong>{{ selectedEntries.length }}</strong> 项吗？删除后将移入回收站，可在顶部「回收站」还原。</p>
           <ul class="batch-delete-list">
             <li v-for="entry in selectedEntries.slice(0, 8)" :key="entryKey(entry)">
               <AppIcon :name="entry.type === 'directory' ? 'folder' : 'file'" :size="15" />
@@ -2948,7 +3469,7 @@ onBeforeUnmount(() => {
           </ul>
           <label v-if="batchDeleteHasDirectory" class="danger-check">
             <input v-model="batchDeleteRecursive" type="checkbox" />
-            <span>强制递归删除所选文件夹及其中的全部内容（不可恢复）</span>
+            <span>强制递归删除所选文件夹及其中的全部内容（将整体移入回收站，可还原）</span>
           </label>
           <p v-if="batchDeleteHasDirectory && !batchDeleteRecursive" class="form-hint">
             未勾选递归删除时，非空文件夹会保留并作为失败项返回。
@@ -2960,6 +3481,252 @@ onBeforeUnmount(() => {
           <button class="btn danger" :disabled="batchDeleting || !selectedEntries.length" @click="confirmBatchDelete">
             {{ batchDeleting ? '删除中…' : (batchDeleteHasDirectory && batchDeleteRecursive ? `递归删除 ${selectedEntries.length} 项` : `删除 ${selectedEntries.length} 项`) }}
           </button>
+        </div>
+      </div>
+    </div>
+
+    <!-- 重命名 -->
+    <div v-if="renameDialog.visible" class="modal-backdrop" @click.self="closeRenameDialog">
+      <div class="modal-card" role="dialog" aria-modal="true" aria-label="重命名">
+        <div class="modal-head">
+          <h3>重命名</h3>
+          <button class="icon-btn" title="关闭" @click="closeRenameDialog"><AppIcon name="close" :size="18" /></button>
+        </div>
+        <div class="modal-body">
+          <label for="rename-input">新名称</label>
+          <input
+            id="rename-input"
+            v-model="renameDialog.name"
+            class="text-input"
+            type="text"
+            maxlength="255"
+            autocomplete="off"
+            :disabled="renameDialog.saving"
+            @keyup.enter="submitRename"
+          />
+          <p class="form-hint">当前位置：{{ renameDialog.root }}:/{{ renameDialog.path }}</p>
+          <p v-if="renameDialog.error" class="form-error">{{ renameDialog.error }}</p>
+        </div>
+        <div class="modal-actions">
+          <button class="btn ghost" :disabled="renameDialog.saving" @click="closeRenameDialog">取消</button>
+          <button class="btn primary" :disabled="renameDialog.saving" @click="submitRename">
+            {{ renameDialog.saving ? '保存中…' : '确定重命名' }}
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <!-- 移动 / 复制 -->
+    <div v-if="moveCopyDialog.visible" class="modal-backdrop" @click.self="closeMoveCopy">
+      <div class="modal-card" role="dialog" aria-modal="true" :aria-label="moveCopyDialog.mode === 'move' ? '移动到' : '复制到'">
+        <div class="modal-head">
+          <h3>{{ moveCopyDialog.mode === 'move' ? '移动到…' : '复制到…' }}</h3>
+          <button class="icon-btn" title="关闭" @click="closeMoveCopy"><AppIcon name="close" :size="18" /></button>
+        </div>
+        <div class="modal-body">
+          <p class="form-hint">已选择 {{ moveCopyDialog.items.length }} 项，将{{ moveCopyDialog.mode === 'move' ? '移动' : '复制' }}到以下共享目录的目标文件夹（目标文件夹需已存在）。</p>
+          <label for="move-target-root">目标共享目录</label>
+          <select id="move-target-root" v-model="moveCopyDialog.targetRoot" class="text-input" :disabled="moveCopyDialog.busy">
+            <option v-for="root in roots" :key="root.name" :value="root.name">{{ root.name }}</option>
+          </select>
+          <label for="move-target-path">目标文件夹（留空表示共享目录根目录）</label>
+          <input
+            id="move-target-path"
+            v-model="moveCopyDialog.targetPath"
+            class="text-input"
+            type="text"
+            placeholder="例如：docs/2026"
+            autocomplete="off"
+            :disabled="moveCopyDialog.busy"
+            @keyup.enter="submitMoveCopy"
+          />
+          <p v-if="moveCopyDialog.error" class="form-error">{{ moveCopyDialog.error }}</p>
+        </div>
+        <div class="modal-actions">
+          <button class="btn ghost" :disabled="moveCopyDialog.busy" @click="closeMoveCopy">取消</button>
+          <button class="btn primary" :disabled="moveCopyDialog.busy" @click="submitMoveCopy">
+            {{ moveCopyDialog.busy ? '处理中…' : (moveCopyDialog.mode === 'move' ? `移动 ${moveCopyDialog.items.length} 项` : `复制 ${moveCopyDialog.items.length} 项`) }}
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <!-- 分享链接 -->
+    <div v-if="shareDialog.visible" class="modal-backdrop" @click.self="closeShareDialog">
+      <div class="modal-card share-modal" role="dialog" aria-modal="true" aria-label="分享链接">
+        <div class="modal-head">
+          <h3>分享链接</h3>
+          <button class="icon-btn" title="关闭" @click="closeShareDialog"><AppIcon name="close" :size="18" /></button>
+        </div>
+        <div class="modal-body share-modal-body">
+          <template v-if="shareDialog.target">
+            <label for="share-ttl">有效期</label>
+            <select id="share-ttl" v-model.number="shareDialog.ttlSeconds" class="text-input" :disabled="shareDialog.creating">
+              <option :value="3600">1 小时</option>
+              <option :value="86400">1 天</option>
+              <option :value="604800">7 天（不超过服务端上限）</option>
+            </select>
+            <button class="btn primary share-create-btn" :disabled="shareDialog.creating" @click="submitShare">
+              <AppIcon name="link" :size="16" />
+              <span>{{ shareDialog.creating ? '创建中…' : `为「${shareDialog.target.name}」创建分享链接` }}</span>
+            </button>
+          </template>
+          <p v-else class="form-hint">分享链接针对单个文件创建（目录请使用多选「打包下载」）。可在文件行右侧点击分享图标创建。</p>
+
+          <div v-if="shareDialog.created" class="share-url-box">
+            <div class="share-url-title">分享链接已创建（{{ shareDialog.created.fileName }}）</div>
+            <div class="share-url-row">
+              <input class="text-input" type="text" readonly :value="shareDialog.created.url" @focus="$event.target.select()" />
+              <button class="btn ghost" @click="copyShareUrl(shareDialog.created.url)">复制</button>
+            </div>
+            <div class="form-hint">过期时间：{{ formatTime(shareDialog.created.expireAt) || '—' }}</div>
+          </div>
+          <p v-if="shareDialog.error" class="form-error">{{ shareDialog.error }}</p>
+
+          <div class="share-list-head">
+            <strong>已有分享</strong>
+            <button class="btn tiny ghost" :disabled="shareDialog.loading" @click="loadShares">刷新</button>
+          </div>
+          <div v-if="shareDialog.loading" class="form-hint">正在加载分享链接…</div>
+          <div v-else-if="!shareDialog.shares.length" class="form-hint">暂无分享链接</div>
+          <div v-else class="share-list">
+            <div v-for="share in shareDialog.shares" :key="share.code" class="share-item">
+              <div class="share-item-main">
+                <div class="share-item-name" :title="`${share.root}:/${share.path}`">
+                  {{ share.fileName || share.path }}
+                  <span v-if="share.expired" class="share-expired">已过期</span>
+                </div>
+                <div class="form-hint">
+                  {{ share.root }}:/{{ share.path }} · 过期：{{ formatTime(share.expireAt) || '—' }}
+                </div>
+              </div>
+              <div class="share-item-actions">
+                <button class="btn tiny ghost" @click="copyShareUrl(share.url)">复制链接</button>
+                <button class="btn tiny danger" :disabled="shareDialog.revokingCode === share.code" @click="revokeShare(share)">
+                  {{ shareDialog.revokingCode === share.code ? '撤销中…' : '撤销' }}
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+        <div class="modal-actions">
+          <button class="btn ghost" :disabled="shareDialog.creating" @click="closeShareDialog">关闭</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- 回收站 -->
+    <div v-if="trashDialog.visible" class="modal-backdrop" @click.self="closeTrashDialog">
+      <div class="modal-card trash-modal" role="dialog" aria-modal="true" aria-label="回收站">
+        <div class="modal-head">
+          <h3>回收站</h3>
+          <button class="icon-btn" title="关闭" @click="closeTrashDialog"><AppIcon name="close" :size="18" /></button>
+        </div>
+        <div class="modal-body trash-modal-body">
+          <div class="trash-toolbar">
+            <span class="form-hint">删除的文件/目录会先移入回收站，可在保留期内还原；过期后自动清理。</span>
+            <div class="trash-toolbar-actions">
+              <button class="btn tiny ghost" :disabled="trashDialog.loading" @click="loadTrash">刷新</button>
+              <button class="btn tiny danger" :disabled="!trashDialog.items.length || trashDialog.emptying" @click="emptyTrashAll">
+                {{ trashDialog.emptying ? '清空中…' : '清空回收站' }}
+              </button>
+            </div>
+          </div>
+          <p v-if="trashDialog.error" class="form-error">{{ trashDialog.error }}</p>
+          <div v-if="trashDialog.loading" class="form-hint">正在加载回收站…</div>
+          <div v-else-if="!trashDialog.items.length" class="form-hint">回收站是空的</div>
+          <div v-else class="trash-list">
+            <div v-for="item in trashDialog.items" :key="item.id" class="trash-item">
+              <div class="trash-item-icon">
+                <AppIcon :name="item.directory ? 'folder' : 'file'" :size="18" />
+              </div>
+              <div class="trash-item-main">
+                <div class="trash-item-name">{{ item.name }}</div>
+                <div class="form-hint">
+                  {{ item.root }}:/{{ item.originalPath }}
+                </div>
+                <div class="form-hint">
+                  删除时间：{{ formatTime(item.deletedAt) }}
+                  <template v-if="!item.directory"> · {{ formatBytes(item.size) }}</template>
+                  · 清理时间：{{ item.expiresAt ? formatTime(item.expiresAt) : '永久保留' }}
+                </div>
+              </div>
+              <div class="trash-item-actions">
+                <button class="btn tiny primary" :disabled="trashDialog.busyId === item.id" @click="restoreTrashItem(item)">
+                  {{ trashDialog.busyId === item.id ? '处理中…' : '还原' }}
+                </button>
+                <button class="btn tiny danger" :disabled="trashDialog.busyId === item.id" @click="purgeTrashItem(item)">永久删除</button>
+              </div>
+            </div>
+          </div>
+        </div>
+        <div class="modal-actions">
+          <button class="btn ghost" :disabled="Boolean(trashDialog.busyId) || trashDialog.emptying" @click="closeTrashDialog">关闭</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- 客户端更新管理 -->
+    <div v-if="updateDialog.visible" class="modal-backdrop" @click.self="closeUpdateDialog">
+      <div class="modal-card update-modal" role="dialog" aria-modal="true" aria-label="客户端更新管理">
+        <div class="modal-head">
+          <h3>客户端更新管理</h3>
+          <button class="icon-btn" title="关闭" @click="closeUpdateDialog"><AppIcon name="close" :size="18" /></button>
+        </div>
+        <div class="modal-body update-modal-body">
+          <p class="form-hint">
+            更新包与元数据保存在服务端 metadata/updates（可由 file-hub.updates.directory 配置）；安卓客户端按 versionCode 判断是否需要更新。
+          </p>
+          <div class="update-form">
+            <div class="update-form-row">
+              <div>
+                <label for="update-platform">平台标识</label>
+                <input id="update-platform" v-model="updateDialog.form.platform" class="text-input" type="text" placeholder="android" :disabled="updateDialog.uploading" />
+              </div>
+              <div>
+                <label for="update-version">版本名</label>
+                <input id="update-version" v-model="updateDialog.form.versionName" class="text-input" type="text" placeholder="例如 1.27.0" :disabled="updateDialog.uploading" />
+              </div>
+              <div>
+                <label for="update-code">versionCode</label>
+                <input id="update-code" v-model="updateDialog.form.versionCode" class="text-input" type="number" min="0" placeholder="例如 31" :disabled="updateDialog.uploading" />
+              </div>
+            </div>
+            <label for="update-file">更新包文件（安卓为 APK，桌面端为安装包）</label>
+            <input id="update-file" ref="updateFileInput" type="file" class="text-input" :disabled="updateDialog.uploading" @change="onUpdateFileChange" />
+            <label for="update-notes">更新说明</label>
+            <textarea id="update-notes" v-model="updateDialog.form.notes" class="text-input update-notes" rows="3" placeholder="本次更新内容（可选）" :disabled="updateDialog.uploading"></textarea>
+            <div v-if="updateDialog.uploading" class="update-progress">
+              <div class="update-progress-bar" :style="{ width: updateDialog.progress + '%' }"></div>
+              <span>上传中 {{ updateDialog.progress }}%</span>
+            </div>
+            <p v-if="updateDialog.error" class="form-error">{{ updateDialog.error }}</p>
+            <button class="btn primary" :disabled="updateDialog.uploading" @click="submitUpdate">
+              {{ updateDialog.uploading ? '上传中…' : '上传并发布更新' }}
+            </button>
+          </div>
+
+          <div class="share-list-head">
+            <strong>已发布更新</strong>
+            <button class="btn tiny ghost" :disabled="updateDialog.loading" @click="loadUpdates">刷新</button>
+          </div>
+          <div v-if="updateDialog.loading" class="form-hint">正在加载更新信息…</div>
+          <div v-else-if="!updateDialog.items.length" class="form-hint">还没有发布过更新</div>
+          <div v-else class="share-list">
+            <div v-for="update in updateDialog.items" :key="update.platform" class="share-item">
+              <div class="share-item-main">
+                <div class="share-item-name">{{ update.platform }} · {{ update.versionName }} <span class="form-hint">({{ update.versionCode }})</span></div>
+                <div class="form-hint">{{ update.fileName }} · {{ formatBytes(update.size) }} · 发布时间：{{ formatTime(update.publishedAt) }}</div>
+                <div v-if="update.notes" class="form-hint">{{ update.notes }}</div>
+              </div>
+              <div class="share-item-actions">
+                <button class="btn tiny danger" @click="deleteUpdateItem(update)">删除</button>
+              </div>
+            </div>
+          </div>
+        </div>
+        <div class="modal-actions">
+          <button class="btn ghost" :disabled="updateDialog.uploading" @click="closeUpdateDialog">关闭</button>
         </div>
       </div>
     </div>
