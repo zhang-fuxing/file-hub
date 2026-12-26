@@ -1,21 +1,31 @@
+# =============================================================================
+# FileHub 内置默认配置（jar 内）
+# -----------------------------------------------------------------------------
+# 生产部署请使用外部配置文件覆盖（优先级更高），本文件作为全量配置参考：
+# 每个属性都有简短说明；未出现在外部配置中的项沿用这里的默认值。
+# 支持 FILE_HUB_* / SERVER_ADDRESS / REDIS_* 等环境变量占位。
+# =============================================================================
+
 server:
-  # 默认监听所有网卡，便于局域网内的浏览器/手机直接体验或由同机 Nginx 代理；
-  # 生产环境建议设置 SERVER_ADDRESS=127.0.0.1 只由同机 Nginx 的唯一对外端口转发；
-  # 如果 Nginx 在其他机器上，保持 0.0.0.0 并用防火墙限制来源
+  # 监听地址：0.0.0.0 = 所有网卡（局域网可直接访问）；127.0.0.1 = 仅本机（配合同机 Nginx）
   address: ${SERVER_ADDRESS:0.0.0.0}
+  # HTTP 监听端口
   port: 22222
-  # 解析 X-Forwarded-For / Proto / Host / Prefix，代理后 RemoteAddr、生成的 URL 才正确
+  # 请求头的读取超时，防止慢连接长期占用线程
+  tomcat:
+    connection-timeout: 30s
+  # 反向代理（Nginx）头解析：
   request:
     header:
       forwarded:
+        # 解析 X-Forwarded-For / Proto / Host，代理后 RemoteAddr 与生成的 URL 才正确
         strategy: framework
-        # 启用 X-Forwarded-Prefix（否则 contextPath 不会带上 /file-hub，自动生成的短链会缺前缀）
+        # 启用 X-Forwarded-Prefix（否则代理带路径前缀时，自动生成的短链会缺前缀）
         use-prefix: true
-  tomcat:
-    connection-timeout: 30s
 
 spring:
   application:
+    # 应用名（日志标识）
     name: file-hub
   servlet:
     multipart:
@@ -23,172 +33,228 @@ spring:
       enabled: false
   threads:
     virtual:
-      # 下载接口同步写出，阻塞在 socket 写时虚拟线程自动让出载体线程；
-      # 不走 Spring MVC 异步请求，因此没有 spring.mvc.async.request-timeout 总时长限制
+      # 虚拟线程：下载接口同步写出阻塞在 socket 时自动让出载体线程，高并发更省资源
       enabled: true
   data:
     redis:
+      # Redis 连接（仅 file-hub.store.type=redis 时使用）
       host: ${REDIS_HOST:localhost}
       port: ${REDIS_PORT:6379}
 
 file-hub:
-  # 对外访问的完整前缀（含 Nginx 的路径前缀），如 https://files.example.com:8443/file-hub
-  # 为空时按当前请求与 X-Forwarded-Proto/Host/Prefix 自动生成
+
+  # ----------------------------------------------------------------------------
+  # 基础
+  # ----------------------------------------------------------------------------
+
+  # 对外访问的完整前缀（含代理的路径前缀），如 https://files.example.com:8443/file-hub；
+  # 留空时按当前请求与 X-Forwarded-* 头自动生成
   base-url: ${FILE_HUB_BASE_URL:}
-  # 注册接口鉴权，请求头 X-API-Key
+  # 下载登记接口 /api/download-links 的鉴权头 X-API-Key；对外使用前务必修改
   api-token: ${FILE_HUB_API_TOKEN:change-me}
 
-  # 认证与权限：false 时保持原有开放行为；开启后需要登录并按共享目录权限访问
-  auth:
-    enabled: ${FILE_HUB_AUTH_ENABLED:true}
-    db-path: ${FILE_HUB_AUTH_DB_PATH:./metadata/auth.db}
-    session-ttl: 7d
-    bootstrap-admin-username: ${FILE_HUB_ADMIN_USERNAME:admin}
-    # 开启认证时必须设置，建议通过环境变量提供
-    bootstrap-admin-password: ${FILE_HUB_ADMIN_PASSWORD:admin@test}
+  # ----------------------------------------------------------------------------
+  # 统一元数据库：认证、下载记录、收藏、回收站、审计日志等都存这里（文件内容仍在共享目录）
+  # ----------------------------------------------------------------------------
 
-  # 统一元数据库：sqlite（默认，零配置）| postgresql（可选生产后端）
-  # 保存认证、下载记录、收藏、回收站等元数据；共享文件内容仍在文件系统
   database:
+    # sqlite（默认，零配置）| postgresql（可选生产后端）
     type: ${FILE_HUB_DATABASE_TYPE:sqlite}
-    # PostgreSQL 配置（type=postgresql 时生效）
+    # PostgreSQL JDBC URL（type=postgresql 时必填），如 jdbc:postgresql://127.0.0.1:5432/file_hub
     url: ${FILE_HUB_DATABASE_URL:}
+    # PostgreSQL 用户名
     username: ${FILE_HUB_DATABASE_USERNAME:}
+    # PostgreSQL 密码
     password: ${FILE_HUB_DATABASE_PASSWORD:}
+    # 数据库连接池最大连接数
     maximum-pool-size: ${FILE_HUB_DATABASE_POOL_SIZE:10}
     sqlite:
-      # 留空时兼容旧配置：store.type=default（旧值 sqlite/h2）沿用 store.sqlite.path，否则 ./metadata/file-hub-meta.db
+      # SQLite 元数据文件路径；留空时兼容旧配置：store.type=default（旧值 sqlite/h2）
+      # 沿用 store.sqlite.path，否则使用 ./metadata/file-hub-meta.db
       path: ${FILE_HUB_DATABASE_SQLITE_PATH:}
 
+  # ----------------------------------------------------------------------------
+  # 下载短链存储：与元数据库类型独立切换
+  # ----------------------------------------------------------------------------
+
   store:
-    # default | redis：default 表示下载链接与认证、收藏等一起存统一元数据库（推荐）；
-    # redis 表示下载链接存 Redis（连接见 spring.data.redis）。旧值 sqlite/h2 兼容接受，等价于 default（H2 独立存储已移除）
+    # default（默认）= 短链与元数据同库存储；redis = 短链存 Redis（连接见 spring.data.redis）；
+    # 旧值 sqlite / h2 兼容接受，等价于 default（H2 独立存储已移除）
     type: ${FILE_HUB_STORE_TYPE:default}
     redis:
+      # Redis 中短链 key 的统一前缀，多实例共用一个 Redis 时可区分
       key-prefix: ${FILE_HUB_REDIS_KEY_PREFIX:ds:link:}
     sqlite:
       # 旧版独立下载链接库文件路径，仅启动时一次性导入统一元数据库，平时不读写
       path: ${FILE_HUB_SQLITE_PATH:./metadata/ds-link.db}
 
-  # 共享目录，可配置多个；name 唯一，path 为绝对/相对目录路径
-  # 每个目录可单独配置 missing-policy 覆盖全局 roots-missing-policy；不配置则继承全局
+  # ----------------------------------------------------------------------------
+  # 认证与权限
+  # ----------------------------------------------------------------------------
+
+  auth:
+    # true = 需要登录并按共享目录权限访问；false = 开放访问（不推荐对外）
+    enabled: ${FILE_HUB_AUTH_ENABLED:true}
+    # 旧版独立认证库文件路径，仅启动时一次性导入统一元数据库，平时不读写
+    db-path: ${FILE_HUB_AUTH_DB_PATH:./metadata/auth.db}
+    # 登录会话有效期
+    session-ttl: 7d
+    # 首次启动自动创建的管理员用户名
+    bootstrap-admin-username: ${FILE_HUB_ADMIN_USERNAME:admin}
+    # 首次启动自动创建的管理员密码；开启认证时必须设置，建议用环境变量提供
+    bootstrap-admin-password: ${FILE_HUB_ADMIN_PASSWORD:admin@test}
+
+  # ----------------------------------------------------------------------------
+  # 共享目录
+  # ----------------------------------------------------------------------------
+
+  # 静态共享目录列表（name 唯一，path 为绝对/相对目录路径）；
+  # 每个目录可单独配置 missing-policy 覆盖全局 roots-missing-policy
   roots:
     - name: local
       path: ${FILE_HUB_ROOT_PATH:./data/files}
     #  missing-policy: create
-  # 共享目录不存在时的默认处理策略（未单独配置 missing-policy 的目录使用该值）：
-  # fail（默认，阻止启动）| create（启动时自动创建目录）| ignore（忽略该目录继续启动）
+  # 共享目录不存在时的默认处理策略（未单独配置的目录继承该值）：
+  # fail（默认，阻止启动）| create（自动创建目录）| ignore（忽略该目录继续启动）
   roots-missing-policy: ${FILE_HUB_ROOTS_MISSING_POLICY:fail}
 
-  # 动态共享目录：开启后可在管理页面新增、修改、删除共享目录（application.yml 中的 roots 始终只读）
-  # 关闭时不会读取或写入文件，管理接口拒绝新增/修改/删除
+  # 动态共享目录：开启后可在管理页面新增/修改/删除共享目录（上面 roots 始终只读）
   dynamic-roots:
+    # 是否启用动态目录管理
     enabled: ${FILE_HUB_DYNAMIC_ROOTS_ENABLED:false}
-    # 动态目录配置文件路径；相对路径相对于进程工作目录，默认当前目录下 config/dynamic-roots.yml
+    # 动态目录配置文件路径（相对路径相对于进程工作目录）
     file: ${FILE_HUB_DYNAMIC_ROOTS_FILE:./config/dynamic-roots.yml}
 
+  # ----------------------------------------------------------------------------
+  # 下载短链
+  # ----------------------------------------------------------------------------
+
   expire:
-    # 注册时未传 ttlSeconds 时的默认有效期
+    # 登记时未传 ttlSeconds 的默认有效期
     default-ttl: 24h
-    # 注册时 ttlSeconds 的上限，超过按上限截断
+    # 登记时 ttlSeconds 的上限，超过按上限截断
     max-ttl: 7d
 
   code:
     # 短码长度（Base62 随机字符）
     length: 10
 
+  # 分享链接密码保护：解锁令牌签发配置
+  share:
+    # 解锁令牌的 HMAC 密钥；留空时每次启动随机生成（重启后已解锁状态失效，需重新输密码）
+    token-secret: ${FILE_HUB_SHARE_TOKEN_SECRET:}
+    # 输入提取密码后的访问令牌有效期（不超过分享本身过期时间）
+    unlock-ttl: ${FILE_HUB_SHARE_UNLOCK_TTL:30m}
+
+  # ----------------------------------------------------------------------------
+  # 传输
+  # ----------------------------------------------------------------------------
+
+  # 下载流
   stream:
+    # 下载写出缓冲区大小
     buffer-size: 64KB
+    # 是否启用单连接限速
     enable-speed-limit: false
     # 单连接限速字节/秒，0 表示不限速
     bytes-per-second: 0
 
+  # 分片上传
   upload:
+    # 是否允许上传
     enabled: true
-    # 分片大小，范围 1MB 到 256MB；上行请求体大小按此值配置 Nginx client_max_body_size
+    # 分片大小（1MB–256MB）；反向代理时按此值配置 Nginx client_max_body_size
     chunk-size: 32MB
-    # 单文件大小上限，默认 1TB
+    # 单文件大小上限
     max-file-size: 1024GB
-    # 未完成上传会话的保留时间（从最后一次活动时间起算）
+    # 未完成上传会话保留时间（从最后一次活动起算，过期由清理任务删除）
     session-ttl: 7d
 
+  # ----------------------------------------------------------------------------
+  # 数据维护
+  # ----------------------------------------------------------------------------
+
+  # 定时清理：过期短链、过期上传会话等
   cleanup:
+    # 是否启用清理任务
     enabled: true
+    # 执行周期（Spring cron，6 段），默认每 10 分钟
     cron: "0 */10 * * * *"
 
-  # 回收站：删除的文件/目录移入各共享目录的 .file-hub/trash 下，可还原、可永久删除
+  # 回收站：删除的文件/目录先移入 <共享根>/.file-hub/trash，可还原或永久删除
   trash:
+    # 是否启用回收站（false 时直接删除）
     enabled: ${FILE_HUB_TRASH_ENABLED:true}
     # 保留天数，<=0 表示永久保留不自动清理
     retention-days: ${FILE_HUB_TRASH_RETENTION_DAYS:7}
 
-  # 客户端更新：更新包与元数据保存在 directory 下（<platform>.json + <platform>/<fileName>）
-  updates:
-    directory: ${FILE_HUB_UPDATES_DIR:./metadata/updates}
-
-  # 收藏 / 常用目录：按用户保存在 JSON 文件中
-  favorites:
-    file: ${FILE_HUB_FAVORITES_FILE:./metadata/favorites.json}
-
-  # 审计日志：记录登录、文件变更、回收站、分享、用户/权限与更新发布等关键操作（存元数据库 audit_log 表）
+  # 审计日志：记录登录、文件变更、分享、用户/权限、备份等关键操作（存元数据库 audit_log 表）
   audit:
+    # 是否启用审计
     enabled: ${FILE_HUB_AUDIT_ENABLED:true}
     # 保留天数，<=0 表示永久保留不自动清理
     retention-days: ${FILE_HUB_AUDIT_RETENTION_DAYS:90}
 
-  # 存储面板：统计结果缓存秒数（refresh=true 时强制重算）
+  # 元数据库备份：SQLite 用 VACUUM INTO、PostgreSQL 用 pg_dump 导出为压缩文件；也可在管理页手动触发
+  backup:
+    # 是否启用定时自动备份（管理页手动备份不受此开关限制）
+    enabled: ${FILE_HUB_BACKUP_ENABLED:false}
+    # 备份输出目录
+    directory: ${FILE_HUB_BACKUP_DIR:./metadata/backups}
+    # 自动备份执行周期（Spring cron），默认每天 03:30
+    cron: "${FILE_HUB_BACKUP_CRON:0 30 3 * * *}"
+    # 保留最近多少份备份，<=0 表示不自动清理
+    retention-count: ${FILE_HUB_BACKUP_RETENTION_COUNT:7}
+    # PostgreSQL 模式下 pg_dump 可执行文件路径；留空按系统 PATH 查找
+    pg-dump-executable: ${FILE_HUB_BACKUP_PG_DUMP:}
+
+  # ----------------------------------------------------------------------------
+  # 客户端与展示
+  # ----------------------------------------------------------------------------
+
+  # 客户端自动更新包：元数据 <directory>/<platform>.json，更新包 <directory>/<platform>/<fileName>
+  updates:
+    directory: ${FILE_HUB_UPDATES_DIR:./metadata/updates}
+
+  # 收藏 / 常用目录：旧 JSON 文件仅启动时一次性导入元数据库 favorite 表，平时不读写
+  favorites:
+    file: ${FILE_HUB_FAVORITES_FILE:./metadata/favorites.json}
+
+  # 存储面板：用量统计结果缓存秒数（请求 refresh=true 时强制重算）
   storage:
     cache-seconds: ${FILE_HUB_STORAGE_CACHE_SECONDS:60}
 
-  # 分享链接：密码保护分享解锁令牌的签发配置
-  share:
-    # HMAC 密钥；留空时每次启动随机生成（重启后已解锁的令牌失效，需重新输入密码）
-    token-secret: ${FILE_HUB_SHARE_TOKEN_SECRET:}
-    # 输入提取密码后访问令牌有效期，且不超过分享本身过期时间
-    unlock-ttl: ${FILE_HUB_SHARE_UNLOCK_TTL:30m}
-
-  # 自动备份：定时导出元数据库为压缩文件（SQLite 用 VACUUM INTO，PostgreSQL 用 pg_dump），可手动触发
-  backup:
-    enabled: ${FILE_HUB_BACKUP_ENABLED:false}
-    directory: ${FILE_HUB_BACKUP_DIR:./metadata/backups}
-    # 默认每天 03:30
-    cron: "${FILE_HUB_BACKUP_CRON:0 30 3 * * *}"
-    # 保留最近多少份备份，<=0 不自动清理
-    retention-count: ${FILE_HUB_BACKUP_RETENTION_COUNT:7}
-    # PostgreSQL 模式下 pg_dump 路径；留空按 PATH 查找
-    pg-dump-executable: ${FILE_HUB_BACKUP_PG_DUMP:}
-
-  # 缩略图/视频封面持久化：JPEG 文件与 SQLite 元数据保存在 directory 下：
-  # 图片缩略图 -> images/ + image-metadata.db；视频封面 -> covers/ + metadata.db；
-  # 与原文件大小/修改时间比对，未变化时不再重复生成
+  # 缩略图 / 视频封面：JPEG 文件与元数据保存在 directory 下
+  # （图片 -> images/ + image-metadata.db；视频封面 -> covers/ + metadata.db）；
+  # 与原文件大小/修改时间比对，未变化时不重复生成
   thumbnail:
+    # 是否启用缩略图/封面
     enabled: ${FILE_HUB_THUMBNAIL_ENABLED:true}
-    # 启动时是否启动后台线程扫描所有共享目录，预生成图片缩略图与视频封面并清理无效元数据
+    # 启动时是否后台扫描所有共享目录预生成，并清理无效元数据
     scan-on-startup: ${FILE_HUB_THUMBNAIL_SCAN_ON_STARTUP:true}
-    # 缩略图根目录；相对路径相对于进程工作目录，默认当前目录下 metadata/thumbnails
+    # 缩略图根目录（相对路径相对于进程工作目录）
     directory: ${FILE_HUB_THUMBNAIL_DIR:./metadata/thumbnails}
-    # 持久化封面/缩略图的最大边长，请求更小尺寸时由已保存文件缩放，不重新生成
+    # 持久化缩略图的最大边长；请求更小尺寸时由已保存文件缩放，不重新生成
     size: 320
-    # 文件夹缩略图（可选）：默认关闭；启用后管理页/安卓客户端会请求文件夹缩略图，
-    # 使用文件夹内按名称自然排序找到的第一张图片（jpg/jpeg/png/gif/bmp）作为封面，找不到时客户端回退文件夹图标
+    # 文件夹缩略图（可选）：用文件夹内第一张图片作为封面，找不到时客户端回退文件夹图标
     folder:
+      # 是否启用文件夹缩略图
       enabled: ${FILE_HUB_THUMBNAIL_FOLDER_ENABLED:false}
       # 是否递归在子目录中查找第一张图片；false 时只检查直接子文件
       recursive: ${FILE_HUB_THUMBNAIL_FOLDER_RECURSIVE:true}
-    # 外部 ffmpeg 抽帧（可选）：默认关闭，使用内置 JCodec（仅 H.264）
-    # 启用后按 priority 顺序依次调用抽帧工具，前一个失败自动尝试下一个；
-    # ffmpeg 安装与部署方法见 README「视频封面抽帧工具（ffmpeg）」章节
+    # 视频封面抽帧（可选）：默认内置 JCodec（仅 H.264）；启用 ffmpeg 后支持 HEVC/AV1 等
+    # 按 priority 顺序依次调用，前一个失败自动尝试下一个
     ffmpeg:
+      # 是否启用外部 ffmpeg 抽帧
       enabled: ${FILE_HUB_THUMBNAIL_FFMPEG_ENABLED:false}
-      # ffmpeg 可执行文件：Windows 如 D:/env/ffmpeg/bin/ffmpeg.exe，Linux 如 /usr/bin/ffmpeg；
-      # 留空时按系统 PATH 查找 ffmpeg
+      # ffmpeg 可执行文件路径；留空按系统 PATH 查找
       executable: ${FILE_HUB_THUMBNAIL_FFMPEG_EXECUTABLE:}
-      # 抽帧工具优先级（逗号分隔或 YAML 列表），可选值 ffmpeg、jcodec
+      # 抽帧工具优先级（YAML 列表或逗号分隔），可选值 ffmpeg、jcodec
       priority: ${FILE_HUB_THUMBNAIL_FFMPEG_PRIORITY:ffmpeg,jcodec}
-      # 单次 ffmpeg 抽帧超时，超时强制结束子进程并视为失败
+      # 单次抽帧超时，超时强制结束子进程并视为失败
       timeout: ${FILE_HUB_THUMBNAIL_FFMPEG_TIMEOUT:30s}
 
 logging:
   file:
-    # 日志输出目录；相对路径相对于进程工作目录，默认当前目录下 logs/
+    # 日志输出目录（相对路径相对于进程工作目录）
     path: ${FILE_HUB_LOG_PATH:./logs}
