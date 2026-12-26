@@ -17,6 +17,41 @@ fun FileEntry.isImage(): Boolean = !isDirectory() && extension() in IMAGE_EXTENS
 
 fun FileEntry.isVideo(): Boolean = !isDirectory() && extension() in VIDEO_EXTENSIONS
 
+val FILE_TYPE_LABELS = linkedMapOf(
+    "directory" to "文件夹",
+    "image" to "图片",
+    "video" to "视频",
+    "audio" to "音频",
+    "document" to "文档",
+    "archive" to "压缩包",
+    "other" to "其他"
+)
+
+val FILE_TYPE_FILTER_OPTIONS = listOf(
+    "" to "全部类型",
+    "directory" to "文件夹",
+    "image" to "图片",
+    "video" to "视频",
+    "audio" to "音频",
+    "document" to "文档",
+    "archive" to "压缩包",
+    "other" to "其他"
+)
+
+fun FileEntry.fileTypeCategory(): String =
+    if (isDirectory()) "directory" else fileType.ifBlank { "other" }
+
+/** 列表/网格显示用：文件夹 / PNG 图片 / 其他。 */
+fun FileEntry.fileTypeLabel(): String {
+    if (isDirectory()) return "文件夹"
+    val label = FILE_TYPE_LABELS[fileTypeCategory()] ?: "其他"
+    val ext = (extension.ifBlank { extension() }).uppercase(Locale.ROOT)
+    return if (ext.isEmpty()) label else "$ext $label"
+}
+
+fun fileTypeChipLabel(value: String): String =
+    FILE_TYPE_FILTER_OPTIONS.firstOrNull { it.first == value }?.second ?: "全部类型"
+
 fun formatSize(bytes: Long): String {
     if (bytes < 0) return "-"
     val units = arrayOf("B", "KB", "MB", "GB", "TB")

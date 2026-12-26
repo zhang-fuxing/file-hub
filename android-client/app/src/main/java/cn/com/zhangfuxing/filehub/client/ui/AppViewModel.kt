@@ -93,6 +93,7 @@ data class BrowserState(
     val scope: String = "directory",
     val sort: String = "name",
     val order: String = "asc",
+    val fileType: String = "",
     val page: Int = 0,
     val total: Long = 0L,
     val hasMore: Boolean = false,
@@ -898,6 +899,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                         path = path,
                         keyword = if (rootRemoved) "" else it.keyword,
                         scope = if (selected == null) "all" else it.scope,
+                        fileType = if (selected == null) "" else it.fileType,
                         entries = if (rootRemoved) emptyList() else it.entries,
                         page = if (rootRemoved) 0 else it.page,
                         total = if (rootRemoved) 0L else it.total,
@@ -934,6 +936,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 path = "",
                 keyword = "",
                 scope = "directory",
+                fileType = "",
                 entries = emptyList(),
                 page = 0,
                 total = 0,
@@ -946,7 +949,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     fun navigateToVirtualRoot() {
         val current = _browser.value
-        if (current.selectedRoot == null && current.path.isEmpty() && current.keyword.isEmpty() && current.scope == "all") {
+        if (current.selectedRoot == null && current.path.isEmpty() && current.keyword.isEmpty() &&
+            current.scope == "all" && current.fileType.isEmpty()
+        ) {
             return
         }
         _browser.update {
@@ -955,6 +960,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 path = "",
                 keyword = "",
                 scope = "all",
+                fileType = "",
                 entries = emptyList(),
                 page = 0,
                 total = 0,
@@ -973,6 +979,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 path = normalized,
                 keyword = "",
                 scope = "directory",
+                fileType = "",
                 entries = emptyList(),
                 page = 0,
                 total = 0,
@@ -990,6 +997,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 path = if (entry.isDirectory()) entry.path else it.path,
                 keyword = "",
                 scope = "directory",
+                fileType = "",
                 entries = emptyList(),
                 page = 0,
                 total = 0,
@@ -1007,6 +1015,12 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     fun updateSearchScope(scope: String) {
         val normalized = if (_browser.value.selectedRoot == null) "all" else scope
         _browser.update { it.copy(scope = normalized) }
+        reload()
+    }
+
+    fun updateFileType(fileType: String) {
+        val normalized = if (_browser.value.selectedRoot == null) "" else fileType
+        _browser.update { it.copy(fileType = normalized) }
         reload()
     }
 
@@ -1031,7 +1045,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         _browser.update {
             it.copy(
                 keyword = "",
-                scope = if (it.selectedRoot == null) "all" else "directory"
+                scope = if (it.selectedRoot == null) "all" else "directory",
+                fileType = ""
             )
         }
         reload()
@@ -1054,7 +1069,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 path = "",
                 type = "directory",
                 size = 0L,
-                lastModified = null
+                lastModified = null,
+                fileType = "directory",
+                extension = ""
             )
         }
     }
@@ -1075,7 +1092,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                         loading = false,
                         loadingMore = false,
                         error = null,
-                        scope = "all"
+                        scope = "all",
+                        fileType = ""
                     )
                 }
                 return
@@ -1090,6 +1108,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                         scope = "all",
                         sort = state.sort,
                         order = state.order,
+                        fileType = state.fileType,
                         page = 0,
                         size = PAGE_SIZE
                     )
@@ -1131,6 +1150,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     scope = state.scope,
                     sort = state.sort,
                     order = state.order,
+                    fileType = state.fileType,
                     page = 0,
                     size = PAGE_SIZE
                 )
@@ -1182,6 +1202,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                         scope = effectiveScope,
                         sort = state.sort,
                         order = state.order,
+                        fileType = state.fileType,
                         page = state.page + 1,
                         size = PAGE_SIZE
                     )
@@ -1330,6 +1351,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                         path = if (selected == null) "" else it.path,
                         keyword = if (rootRemoved) "" else it.keyword,
                         scope = if (selected == null) "all" else it.scope,
+                        fileType = if (selected == null) "" else it.fileType,
                         entries = entries,
                         total = when {
                             rootRemoved -> 0L
@@ -1377,6 +1399,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                         path = path,
                         keyword = keyword,
                         scope = scope,
+                        fileType = if (selected == null) "" else current.fileType,
                         entries = if (selected == current.selectedRoot && path == current.path) it.entries else emptyList()
                     )
                 }

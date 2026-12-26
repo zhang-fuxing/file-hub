@@ -2,7 +2,7 @@
 
 > 面向后续接手本仓库的 AI / 开发者。**请先读完本文，再按“按任务找文件”只读相关文件，不要先全仓库扫描。**
 >
-> 本文以 2026-12-25 的代码状态为准：后端 `0.0.1`（Spring Boot `4.2.1` / Java 21），Android 客户端 `1.22.0`（versionCode `26`）。
+> 本文以 2026-12-25 的代码状态为准：后端 `0.0.1`（Spring Boot `4.2.1` / Java 21），Android 客户端 `1.23.0`（versionCode `27`）。
 
 ---
 
@@ -51,6 +51,7 @@ FileHub（原名 `download-service`，已重命名并迁移）不是一个单纯
 | 认证与目录权限（开关控制） | ✅ | ✅ 登录页、用户与权限管理、按权限禁用操作、登录密钥管理 | ✅ 登录页、Token/401、媒体鉴权、按权限禁用操作、Keystore 密钥登录 |
 | 共享目录浏览/新建目录/删除 | ✅ | ✅ | ✅ |
 | 多选批量删除与强制递归删除文件夹 | ✅ | ✅ 多选模式 + 批量删除弹窗 | ✅ 多选模式 + 批量删除弹窗（桌面端同样支持） |
+| 文件类型列、按类型排序/筛选 | ✅ | ✅ 类型列 + 排序字段“文件类型” + 类型筛选下拉 | ✅ 列表/卡片显示类型 + 排序“文件类型” + 搜索面板类型筛选（桌面端同样支持） |
 | 虚拟根目录 `/` 统一挂载共享目录 | —（由 Web/Android 用 `GET /api/admin/roots` 组合，无额外后端接口） | ✅ 根目录下列出全部共享目录；根目录不可上传/新建；面包屑从 `/` 开始 | ✅ 根目录下列出全部共享目录；根目录不可上传/新建；返回键逐级回到 `/` |
 | 分页、虚拟滚动、搜索三范围、排序 | ✅ | ✅（列表/卡片） | ✅（LazyColumn/LazyVerticalGrid） |
 | 图片/视频缩略图 | ✅ | ✅ | ✅ |
@@ -244,6 +245,7 @@ Copy-Item 'app\build\outputs\apk\debug\file-hub-client-v1.9.0-debug.apk' `
 - 排序时目录永远排在文件前；名称比较大小写不敏感；搜索大小写不敏感，目录名也匹配；`all` 返回的 `root`/`path` 为空字符串。
 - 排除 `.file-hub` 内部目录、指向共享目录外的符号链接/目录联接；损坏链接跳过，权限错误继续搜索其他项而不是整体失败。
 - 递归搜索目前是把结果收集到内存后排序再分页；大目录很多时已知有内存/耗时压力，若要优化需保持返回结构与前端分页/虚拟滚动协议不变（或同步改 Web/Android），不要只改一边。
+- 文件类型由 `util/FileTypes` 统一分类：`directory`（文件夹）、`image`、`video`、`audio`、`document`、`archive`、`other`；`FileEntry` 返回 `fileType`（分类键）与 `extension`（小写扩展名，无则为空串），`BrowseResponse` 回显 `fileType` 筛选值。`sort=type`（别名 `fileType`）排序：目录永远最前，其后按固定分类顺序 `image→video→audio→document→archive→other`，同分类按扩展名再按自然名称；`fileType=` 为空或 `all` 表示不筛选，否则只保留该分类条目（先筛选再排序、分页），非法值返回 400；筛选可与关键字、`scope`、分页组合。
 - 删除文件时同步清理对应图片缩略图/视频封面元数据与磁盘文件；`DELETE /api/admin/files` 默认 `recursive=false`：文件直接删除、目录仅允许空目录（非空返回 409）；`recursive=true` 时用 `Files.walkFileTree` 递归删除文件夹及其中全部内容（不跟随符号链接，`postVisitDirectory` 删目录，`visitFile` 删文件并清理缩略图/封面元数据）。
 - 批量删除 `POST /api/admin/files/batch-delete`：请求体 `{items:[{root,path}], recursive?}`（`recursive` 必须为包装类型 `Boolean`，Jackson 3 缺失基本类型会 400），最多 1000 项；**先整体校验所有项的 root/path 非空与 `DELETE` 权限，任一项不满足整个请求 4xx 且不删除任何条目**；执行阶段逐项容错，返回 `{deleted:[{root,path}], failed:[{root,path,code,message}]}`，`code` 为 `CONFLICT`/`NOT_FOUND`/`BAD_REQUEST`/`FORBIDDEN`/`OPERATION_FAILED`；`recursive=true` 时按路径深度降序删除（先删深层），Web/Android/桌面端都在删除后仅保留失败项的选中状态。
 
@@ -338,7 +340,7 @@ Android 客户端（用户对交互有明确要求）：
 | `GET` | `/api/admin/roots` | 共享目录列表（含 `source=static/dynamic`、`editable`、`missingPolicy`） |
 | `GET` | `/api/admin/roots/options` | 动态开关与配置文件路径 |
 | `POST/PUT/DELETE` | `/api/admin/roots`、`/api/admin/roots/{name}` | 动态目录增/改/删；关闭开关时 403，静态目录 403；返回 `RootChangeResult`（含失效链接数、清理上传会话数、警告） |
-| `GET` | `/api/admin/files` | 浏览/搜索：`root, path, keyword, scope, sort, order, page, size` |
+| `GET` | `/api/admin/files` | 浏览/搜索：`root, path, keyword, scope, sort(name/size/lastModified/type), order, fileType, page, size` |
 | `POST` | `/api/admin/directories` | 新建目录；已存在 409 |
 | `DELETE` | `/api/admin/files` | 删除文件或空目录（`root, path, recursive?`，默认 `recursive=false`）；`recursive=true` 递归删除文件夹及内容；删除文件级联清理缩略图/封面元数据 |
 | `POST` | `/api/admin/files/batch-delete` | 批量删除 `{items:[{root,path}], recursive?}`，最多 1000 项；先整体校验权限（越权整体 403）再逐项删除，返回 `{deleted, failed}` |

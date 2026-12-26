@@ -3,6 +3,7 @@ package cn.com.zhangfuxing.filehub.service;
 import cn.com.zhangfuxing.filehub.config.RootPathRegistry;
 import cn.com.zhangfuxing.filehub.exception.ConflictException;
 import cn.com.zhangfuxing.filehub.exception.InvalidDownloadRequestException;
+import cn.com.zhangfuxing.filehub.util.FileTypes;
 import cn.com.zhangfuxing.filehub.util.NaturalOrder;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -36,7 +37,7 @@ public class FileBrowserService {
     public static final int MAX_PAGE_SIZE = 500;
 
     private static final Set<String> SCOPES = Set.of("directory", "subtree", "all");
-    private static final Set<String> SORTS = Set.of("name", "size", "lastModified");
+    private static final Set<String> SORTS = Set.of("name", "size", "lastModified", "type");
     private static final Set<String> ORDERS = Set.of("asc", "desc");
 
     private final RootPathRegistry rootPathRegistry;
@@ -72,16 +73,26 @@ public class FileBrowserService {
     public BrowseResponse browse(String root, String path, String keyword, String scope,
                                  String sort, String order, int page, int size,
                                  java.util.Set<String> allowedRoots) {
+        return browse(root, path, keyword, scope, sort, order, "", page, size, allowedRoots);
+    }
+
+    /**
+     * fileType 为空表示不按文件类型筛选；否则仅返回该类型（directory/image/video/audio/document/archive/other）的条目。
+     */
+    public BrowseResponse browse(String root, String path, String keyword, String scope,
+                                 String sort, String order, String fileType, int page, int size,
+                                 java.util.Set<String> allowedRoots) {
         return rootPathRegistry.withReadLock(
-                () -> browseLocked(root, path, keyword, scope, sort, order, page, size, allowedRoots));
+                () -> browseLocked(root, path, keyword, scope, sort, order, fileType, page, size, allowedRoots));
     }
 
     private BrowseResponse browseLocked(String root, String path, String keyword, String scope,
-                                        String sort, String order, int page, int size,
+                                        String sort, String order, String fileType, int page, int size,
                                         java.util.Set<String> allowedRoots) {
         String normalizedScope = normalizeScope(scope);
         String normalizedSort = normalizeSort(sort);
         String normalizedOrder = normalizeOrder(order);
+        String normalizedFileType = normalizeFileType(fileType);
         if (page < 0) {
             throw new InvalidDownloadRequestException("page 不能小于 0");
         }
@@ -120,6 +131,9 @@ public class FileBrowserService {
             }
         }
 
+        if (!normalizedFileType.isEmpty()) {
+            entries.removeIf(entry -> !normalizedFileType.equals(entry.fileType()));
+        }
         entries.sort(buildComparator(normalizedSort, normalizedOrder));
         long total = entries.size();
         long offset = (long) page * size;
@@ -129,7 +143,7 @@ public class FileBrowserService {
         boolean hasMore = to < entries.size();
 
         return new BrowseResponse(responseRoot, responsePath, paged, page, size, total, hasMore,
-                trimmedKeyword, normalizedScope, normalizedSort, normalizedOrder,
+                trimmedKeyword, normalizedScope, normalizedSort, normalizedOrder, normalizedFileType,
                 folderThumbnailService.isEnabled());
     }
 
@@ -164,7 +178,9 @@ public class FileBrowserService {
                     entries.add(new FileEntry(rootName, name, relativePath,
                             isDirectory ? "directory" : "file",
                             isDirectory ? 0L : attributes.size(),
-                            attributes.lastModifiedTime().toInstant()));
+                            attributes.lastModifiedTime().toInstant(),
+                            FileTypes.classify(name, isDirectory),
+                            isDirectory ? "" : FileTypes.extension(name)));
                 } catch (IOException e) {
                     // 跳过损坏的符号链接或读取失败的条目
                 }
@@ -199,7 +215,8 @@ public class FileBrowserService {
                     }
                     if (keywordLower.isEmpty() || name.toLowerCase(Locale.ROOT).contains(keywordLower)) {
                         entries.add(new FileEntry(rootName, name, rootPathRegistry.relativePath(rootPath, dir),
-                                "directory", 0L, attrs.lastModifiedTime().toInstant()));
+                                "directory", 0L, attrs.lastModifiedTime().toInstant(),
+                                FileTypes.DIRECTORY, ""));
                     }
                     return FileVisitResult.CONTINUE;
                 }
@@ -214,7 +231,8 @@ public class FileBrowserService {
                         return FileVisitResult.CONTINUE;
                     }
                     entries.add(new FileEntry(rootName, name, rootPathRegistry.relativePath(rootPath, file),
-                            "file", attrs.size(), attrs.lastModifiedTime().toInstant()));
+                            "file", attrs.size(), attrs.lastModifiedTime().toInstant(),
+                            FileTypes.classify(name, false), FileTypes.extension(name)));
                     return FileVisitResult.CONTINUE;
                 }
 
@@ -243,12 +261,24 @@ public class FileBrowserService {
             case "name" -> "name";
             case "size" -> "size";
             case "lastmodified", "modified", "time" -> "lastModified";
+            case "type", "filetype", "file-type", "file_type" -> "type";
             default -> null;
         };
         if (canonical == null || !SORTS.contains(canonical)) {
-            throw new InvalidDownloadRequestException("sort 仅支持 name、size、lastModified");
+            throw new InvalidDownloadRequestException("sort 仅支持 name、size、lastModified、type");
         }
         return canonical;
+    }
+
+    private static String normalizeFileType(String fileType) {
+        String value = fileType == null ? "" : fileType.trim().toLowerCase(Locale.ROOT);
+        if (value.isEmpty() || "all".equals(value)) {
+            return "";
+        }
+        if (!FileTypes.isValidFilter(value)) {
+            throw new InvalidDownloadRequestException("fileType 仅支持 " + String.join("、", FileTypes.ALL));
+        }
+        return value;
     }
 
     private static String normalizeOrder(String order) {
@@ -265,6 +295,10 @@ public class FileBrowserService {
         Comparator<FileEntry> primary = switch (sort) {
             case "size" -> Comparator.comparingLong(FileEntry::size);
             case "lastModified" -> Comparator.comparing(FileEntry::lastModified);
+            case "type" -> Comparator
+                    .comparingInt((FileEntry entry) -> FileTypes.sortRank(entry.fileType()))
+                    .thenComparing(FileEntry::extension)
+                    .thenComparing(FileEntry::name, NaturalOrder.COMPARATOR);
             // 按名称排序使用自然排序：c1, c2, c3, c12, c23, c33
             default -> Comparator.comparing(FileEntry::name, NaturalOrder.COMPARATOR);
         };
@@ -294,7 +328,8 @@ public class FileBrowserService {
             BasicFileAttributes attributes = Files.readAttributes(created, BasicFileAttributes.class);
             return new FileEntry(rootName, created.getFileName().toString(),
                     rootPathRegistry.relativePath(rootPath, created),
-                    "directory", 0L, attributes.lastModifiedTime().toInstant());
+                    "directory", 0L, attributes.lastModifiedTime().toInstant(),
+                    FileTypes.DIRECTORY, "");
         } catch (IOException e) {
             throw new IllegalStateException("读取目录信息失败: " + e.getMessage(), e);
         }
@@ -378,9 +413,10 @@ public class FileBrowserService {
     public record BrowseResponse(String root, String path, List<FileEntry> entries,
                                  int page, int size, long total, boolean hasMore,
                                  String keyword, String scope, String sort, String order,
-                                 boolean folderThumbnailsEnabled) {
+                                 String fileType, boolean folderThumbnailsEnabled) {
     }
 
-    public record FileEntry(String root, String name, String path, String type, long size, Instant lastModified) {
+    public record FileEntry(String root, String name, String path, String type, long size, Instant lastModified,
+                            String fileType, String extension) {
     }
 }

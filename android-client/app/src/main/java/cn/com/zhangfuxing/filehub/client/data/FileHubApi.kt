@@ -59,6 +59,7 @@ interface FileHubApi {
         @Query("scope") scope: String,
         @Query("sort") sort: String,
         @Query("order") order: String,
+        @Query("fileType") fileType: String = "",
         @Query("page") page: Int,
         @Query("size") size: Int = 100
     ): BrowseResponse

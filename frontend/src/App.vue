@@ -45,14 +45,36 @@ const folderInput = ref(null)
 
 const searchInput = ref('')
 const scopeInput = ref('directory')
+const fileTypeInput = ref('')
 const sortInput = ref('name')
 const orderInput = ref('asc')
 const activeQuery = reactive({
   keyword: '',
   scope: 'directory',
   sort: 'name',
-  order: 'asc'
+  order: 'asc',
+  fileType: ''
 })
+
+const FILE_TYPE_LABELS = {
+  directory: '文件夹',
+  image: '图片',
+  video: '视频',
+  audio: '音频',
+  document: '文档',
+  archive: '压缩包',
+  other: '其他'
+}
+const FILE_TYPE_OPTIONS = [
+  { value: '', label: '全部类型' },
+  { value: 'directory', label: '文件夹' },
+  { value: 'image', label: '图片' },
+  { value: 'video', label: '视频' },
+  { value: 'audio', label: '音频' },
+  { value: 'document', label: '文档' },
+  { value: 'archive', label: '压缩包' },
+  { value: 'other', label: '其他' }
+]
 
 const scrollContainer = ref(null)
 const listHead = ref(null)
@@ -202,17 +224,19 @@ const breadcrumbs = computed(() => {
 })
 
 const isSearchMode = computed(() => Boolean(activeQuery.keyword) || (Boolean(currentRoot.value) && activeQuery.scope !== 'directory'))
-const isFilteredView = computed(() => isSearchMode.value)
+const hasTypeFilter = computed(() => Boolean(activeQuery.fileType))
+const isFilteredView = computed(() => isSearchMode.value || hasTypeFilter.value)
 
 const resultSummaryText = computed(() => {
   const keywordLabel = activeQuery.keyword ? `“${activeQuery.keyword}”` : '全部条目'
+  const typeLabel = activeQuery.fileType ? ` · 类型：${FILE_TYPE_LABELS[activeQuery.fileType] || activeQuery.fileType}` : ''
   if (activeQuery.scope === 'all') {
-    return `所有共享目录及子目录 · ${keywordLabel} · 共 ${total.value} 项`
+    return `所有共享目录及子目录 · ${keywordLabel}${typeLabel} · 共 ${total.value} 项`
   }
   if (activeQuery.scope === 'subtree') {
-    return `当前目录及子目录 · ${keywordLabel} · 共 ${total.value} 项`
+    return `当前目录及子目录 · ${keywordLabel}${typeLabel} · 共 ${total.value} 项`
   }
-  return `当前目录 · ${keywordLabel} · 共 ${total.value} 项`
+  return `当前目录 · ${keywordLabel}${typeLabel} · 共 ${total.value} 项`
 })
 
 const activeTaskCount = computed(() => uploadState.tasks.filter((task) => task.status !== 'done').length)
@@ -487,6 +511,20 @@ function isVideoEntry(entry) {
   return VIDEO_EXTENSIONS.has(name.slice(index + 1).toLowerCase())
 }
 
+function entryFileTypeKey(entry) {
+  if (!entry) return 'other'
+  if (entry.type === 'directory') return 'directory'
+  return entry.fileType || 'other'
+}
+
+function fileTypeLabel(entry) {
+  if (!entry) return '—'
+  if (entry.type === 'directory') return '文件夹'
+  const label = FILE_TYPE_LABELS[entryFileTypeKey(entry)] || '其他'
+  const extension = String(entry.extension || '').toUpperCase()
+  return extension ? `${extension} ${label}` : label
+}
+
 function thumbnailKey(root, path) {
   return `${root || ''}\u0000${path || ''}`
 }
@@ -618,11 +656,16 @@ function mobileEntryMeta(entry) {
     return `${kind} · 点击进入`
   }
   const isDirectory = entry.type === 'directory'
+  const typeLabel = fileTypeLabel(entry)
   if (isSearchMode.value) {
     const location = entryLocation(entry)
-    return isDirectory ? location : `${location} · ${formatBytes(entry.size)}`
+    return isDirectory
+      ? `${location} · ${typeLabel}`
+      : `${location} · ${typeLabel} · ${formatBytes(entry.size)}`
   }
-  return isDirectory ? `文件夹 · ${formatTime(entry.lastModified)}` : `${formatBytes(entry.size)} · ${formatTime(entry.lastModified)}`
+  return isDirectory
+    ? `${typeLabel} · ${formatTime(entry.lastModified)}`
+    : `${typeLabel} · ${formatBytes(entry.size)} · ${formatTime(entry.lastModified)}`
 }
 
 function browseParams(page) {
@@ -634,6 +677,7 @@ function browseParams(page) {
     scope: atVirtualRoot ? 'all' : activeQuery.scope,
     sort: activeQuery.sort,
     order: activeQuery.order,
+    fileType: atVirtualRoot ? '' : activeQuery.fileType,
     page,
     size: PAGE_SIZE
   }
@@ -650,6 +694,8 @@ function buildVirtualRootEntries() {
       type: 'directory',
       size: 0,
       lastModified: null,
+      fileType: 'directory',
+      extension: '',
       isVirtualRootEntry: true,
       rootSource: root.source || 'static'
     }))
@@ -861,7 +907,9 @@ function resetWorkspaceState() {
   searchInput.value = ''
   activeQuery.keyword = ''
   activeQuery.scope = 'all'
+  activeQuery.fileType = ''
   scopeInput.value = 'all'
+  fileTypeInput.value = ''
   errorMessage.value = ''
   loadMoreError.value = ''
   loadingInitial.value = false
@@ -1214,7 +1262,9 @@ async function loadRoots() {
       searchInput.value = ''
       activeQuery.keyword = ''
       activeQuery.scope = 'all'
+      activeQuery.fileType = ''
       scopeInput.value = 'all'
+      fileTypeInput.value = ''
       entries.value = []
       total.value = 0
       hasMore.value = false
@@ -1229,11 +1279,15 @@ async function loadRoots() {
       searchInput.value = ''
       activeQuery.keyword = ''
       activeQuery.scope = 'all'
+      activeQuery.fileType = ''
+      fileTypeInput.value = ''
     }
     if (!currentRoot.value) {
       currentPath.value = ''
       if (!activeQuery.keyword) activeQuery.scope = 'all'
       scopeInput.value = 'all'
+      activeQuery.fileType = ''
+      fileTypeInput.value = ''
     }
     await reloadEntries()
   } catch (error) {
@@ -1340,7 +1394,9 @@ async function refreshAfterRootChange(result, { deleted = false, edited = false 
     searchInput.value = ''
     activeQuery.keyword = ''
     activeQuery.scope = 'all'
+    activeQuery.fileType = ''
     scopeInput.value = 'all'
+    fileTypeInput.value = ''
   } else if (edited && currentRoot.value === changedName) {
     currentPath.value = ''
   }
@@ -1443,8 +1499,10 @@ async function navigateTo(rootName, path) {
   currentPath.value = goingToRoot ? (path || '') : ''
   searchInput.value = ''
   scopeInput.value = goingToRoot ? 'directory' : 'all'
+  fileTypeInput.value = ''
   activeQuery.keyword = ''
   activeQuery.scope = goingToRoot ? 'directory' : 'all'
+  activeQuery.fileType = ''
   activeQuery.sort = sortInput.value
   activeQuery.order = orderInput.value
   await reloadEntries()
@@ -1483,8 +1541,11 @@ function applySearch() {
   if (!currentRoot.value) {
     scopeInput.value = 'all'
     activeQuery.scope = 'all'
+    fileTypeInput.value = ''
+    activeQuery.fileType = ''
   } else {
     activeQuery.scope = scopeInput.value
+    activeQuery.fileType = fileTypeInput.value
   }
   activeQuery.sort = sortInput.value
   activeQuery.order = orderInput.value
@@ -1493,6 +1554,7 @@ function applySearch() {
 
 function clearSearch() {
   searchInput.value = ''
+  fileTypeInput.value = ''
   scopeInput.value = currentRoot.value ? 'directory' : 'all'
   applySearch()
 }
@@ -2003,6 +2065,16 @@ onBeforeUnmount(() => {
             <option value="subtree">当前目录及子目录</option>
             <option value="all">所有共享目录及子目录</option>
           </select>
+          <select
+            v-model="fileTypeInput"
+            class="select-control type-select"
+            aria-label="文件类型筛选"
+            :disabled="!currentRoot || !roots.length"
+            :title="currentRoot ? '按文件类型筛选' : '请先进入一个共享目录，再按文件类型筛选'"
+            @change="applySearch"
+          >
+            <option v-for="option in FILE_TYPE_OPTIONS" :key="option.value" :value="option.value">{{ option.label }}</option>
+          </select>
           <button class="btn primary search-submit" :disabled="!roots.length" @click="applySearch">
             <AppIcon name="search" :size="16" />
             <span>搜索</span>
@@ -2011,6 +2083,7 @@ onBeforeUnmount(() => {
             <span class="sort-label">排序</span>
             <select v-model="sortInput" class="select-control sort-select" aria-label="排序字段" @change="applySearch">
               <option value="name">名称</option>
+              <option value="type">文件类型</option>
               <option value="size">大小</option>
               <option value="lastModified">修改时间</option>
             </select>
@@ -2046,7 +2119,7 @@ onBeforeUnmount(() => {
         <div v-if="isFilteredView" class="result-summary">
           <span v-if="loadingInitial">正在搜索/加载…</span>
           <span v-else>{{ resultSummaryText }}</span>
-          <button v-if="!loadingInitial" class="link-btn" @click="clearSearch">清除搜索</button>
+          <button v-if="!loadingInitial" class="link-btn" @click="clearSearch">清除筛选</button>
         </div>
 
         <div v-if="selectMode" class="selection-bar">
@@ -2110,6 +2183,7 @@ onBeforeUnmount(() => {
               </div>
               <div class="cell-icon"></div>
               <div class="cell-name">名称</div>
+              <div class="cell-type">类型</div>
               <div class="cell-size">大小</div>
               <div class="cell-time">修改时间</div>
               <div class="cell-actions"></div>
@@ -2255,6 +2329,7 @@ onBeforeUnmount(() => {
                       {{ mobileEntryMeta(row.entry) }}
                     </div>
                   </div>
+                  <div class="cell-type" :title="fileTypeLabel(row.entry)">{{ fileTypeLabel(row.entry) }}</div>
                   <div class="cell-size">{{ row.entry.type === 'directory' ? '—' : formatBytes(row.entry.size) }}</div>
                   <div class="cell-time">{{ formatTime(row.entry.lastModified) }}</div>
                   <div v-if="!row.entry.isVirtualRootEntry && !selectMode" class="cell-actions" @click.stop>
@@ -2303,11 +2378,11 @@ onBeforeUnmount(() => {
                 <AppIcon :name="isFilteredView ? 'search' : 'folder'" :size="34" />
               </div>
               <strong>{{ isFilteredView ? '没有找到匹配的文件' : '这个文件夹是空的' }}</strong>
-              <p v-if="isFilteredView">可以尝试更换关键字，或把搜索范围扩大为当前目录及子目录 / 所有共享目录及子目录。</p>
+              <p v-if="isFilteredView">可以尝试更换关键字或文件类型，或把搜索范围扩大为当前目录及子目录 / 所有共享目录及子目录。</p>
               <p v-else>点击上方“上传”或把文件拖到这里，上传到当前目录。</p>
               <button v-if="isFilteredView" class="btn ghost" @click="clearSearch">
                 <AppIcon name="close" :size="17" />
-                <span>清除搜索</span>
+                <span>清除筛选</span>
               </button>
               <button v-else class="btn primary" :disabled="!currentRoot || !canWriteCurrentRoot()" @click="triggerFileUpload">
                 <AppIcon name="upload" :size="17" />

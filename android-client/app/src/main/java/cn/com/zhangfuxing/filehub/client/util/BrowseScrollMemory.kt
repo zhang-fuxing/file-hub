@@ -62,7 +62,8 @@ fun buildBrowseScrollKey(
     scope: String,
     sort: String,
     order: String,
-    mode: BrowserViewMode
+    mode: BrowserViewMode,
+    fileType: String = ""
 ): String {
     return listOf(
         server.trim().trimEnd('/'),
@@ -72,7 +73,8 @@ fun buildBrowseScrollKey(
         scope.trim().lowercase(),
         sort.trim().lowercase(),
         order.trim().lowercase(),
-        mode.name
+        mode.name,
+        fileType.trim().lowercase()
     ).joinToString("\u001f")
 }
 

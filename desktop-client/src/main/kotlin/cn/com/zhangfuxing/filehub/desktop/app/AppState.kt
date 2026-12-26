@@ -84,6 +84,7 @@ data class BrowserState(
     val scope: String = "directory",
     val sort: String = "name",
     val order: String = "asc",
+    val fileType: String = "",
     val page: Int = 0,
     val total: Long = 0L,
     val hasMore: Boolean = false,
@@ -792,6 +793,7 @@ class AppState(
                         path = path,
                         keyword = if (rootRemoved) "" else it.keyword,
                         scope = if (selected == null) "all" else it.scope,
+                        fileType = if (selected == null) "" else it.fileType,
                         entries = if (rootRemoved) emptyList() else it.entries,
                         page = if (rootRemoved) 0 else it.page,
                         total = if (rootRemoved) 0L else it.total,
@@ -828,6 +830,7 @@ class AppState(
                 path = "",
                 keyword = "",
                 scope = "directory",
+                fileType = "",
                 entries = emptyList(),
                 page = 0,
                 total = 0,
@@ -840,7 +843,9 @@ class AppState(
 
     fun navigateToVirtualRoot() {
         val current = _browser.value
-        if (current.selectedRoot == null && current.path.isEmpty() && current.keyword.isEmpty() && current.scope == "all") {
+        if (current.selectedRoot == null && current.path.isEmpty() && current.keyword.isEmpty() &&
+            current.scope == "all" && current.fileType.isEmpty()
+        ) {
             return
         }
         _browser.update {
@@ -849,6 +854,7 @@ class AppState(
                 path = "",
                 keyword = "",
                 scope = "all",
+                fileType = "",
                 entries = emptyList(),
                 page = 0,
                 total = 0,
@@ -867,6 +873,7 @@ class AppState(
                 path = normalized,
                 keyword = "",
                 scope = "directory",
+                fileType = "",
                 entries = emptyList(),
                 page = 0,
                 total = 0,
@@ -885,6 +892,7 @@ class AppState(
                 path = if (entry.isDirectory()) entry.path else "",
                 keyword = "",
                 scope = "directory",
+                fileType = "",
                 entries = emptyList(),
                 page = 0,
                 total = 0,
@@ -902,6 +910,12 @@ class AppState(
     fun updateSearchScope(scope: String) {
         val normalized = if (_browser.value.selectedRoot == null) "all" else scope
         _browser.update { it.copy(scope = normalized) }
+        reload()
+    }
+
+    fun updateFileType(fileType: String) {
+        val normalized = if (_browser.value.selectedRoot == null) "" else fileType
+        _browser.update { it.copy(fileType = normalized) }
         reload()
     }
 
@@ -926,7 +940,8 @@ class AppState(
         _browser.update {
             it.copy(
                 keyword = "",
-                scope = if (it.selectedRoot == null) "all" else "directory"
+                scope = if (it.selectedRoot == null) "all" else "directory",
+                fileType = ""
             )
         }
         reload()
@@ -949,7 +964,9 @@ class AppState(
                 path = "",
                 type = "directory",
                 size = 0L,
-                lastModified = null
+                lastModified = null,
+                fileType = "directory",
+                extension = ""
             )
         }
     }
@@ -970,7 +987,8 @@ class AppState(
                         loading = false,
                         loadingMore = false,
                         error = null,
-                        scope = "all"
+                        scope = "all",
+                        fileType = ""
                     )
                 }
                 return
@@ -985,6 +1003,7 @@ class AppState(
                         scope = "all",
                         sort = state.sort,
                         order = state.order,
+                        fileType = state.fileType,
                         page = 0,
                         size = PAGE_SIZE
                     )
@@ -1026,6 +1045,7 @@ class AppState(
                     scope = state.scope,
                     sort = state.sort,
                     order = state.order,
+                    fileType = state.fileType,
                     page = 0,
                     size = PAGE_SIZE
                 )
@@ -1077,6 +1097,7 @@ class AppState(
                         scope = effectiveScope,
                         sort = state.sort,
                         order = state.order,
+                        fileType = state.fileType,
                         page = state.page + 1,
                         size = PAGE_SIZE
                     )
@@ -1208,6 +1229,7 @@ class AppState(
                         path = if (selected == null) "" else it.path,
                         keyword = if (rootRemoved) "" else it.keyword,
                         scope = if (selected == null) "all" else it.scope,
+                        fileType = if (selected == null) "" else it.fileType,
                         entries = entries,
                         total = when {
                             rootRemoved -> 0L
@@ -1254,6 +1276,7 @@ class AppState(
                     path = path,
                     keyword = keyword,
                     scope = scope,
+                    fileType = if (selected == null) "" else current.fileType,
                     entries = if (selected == current.selectedRoot && path == current.path) it.entries else emptyList()
                 )
             }

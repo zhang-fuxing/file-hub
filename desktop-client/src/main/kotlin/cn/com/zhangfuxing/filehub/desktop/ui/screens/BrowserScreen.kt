@@ -114,6 +114,9 @@ import cn.com.zhangfuxing.filehub.desktop.ui.components.FlatChip
 import cn.com.zhangfuxing.filehub.desktop.ui.components.ModalOverlay
 import cn.com.zhangfuxing.filehub.desktop.ui.components.RemoteImage
 import cn.com.zhangfuxing.filehub.desktop.ui.components.TextPromptDialog
+import cn.com.zhangfuxing.filehub.desktop.util.FILE_TYPE_FILTER_OPTIONS
+import cn.com.zhangfuxing.filehub.desktop.util.fileTypeChipLabel
+import cn.com.zhangfuxing.filehub.desktop.util.fileTypeLabel
 import cn.com.zhangfuxing.filehub.desktop.util.formatModifiedTime
 import cn.com.zhangfuxing.filehub.desktop.util.formatSize
 import cn.com.zhangfuxing.filehub.desktop.util.isDirectory
@@ -435,7 +438,7 @@ fun BrowserScreen(
                         value = searchDraft,
                         onValueChange = { searchDraft = it },
                         modifier = Modifier
-                            .width(290.dp)
+                            .width(240.dp)
                             .onPreviewKeyEvent { event ->
                                 if (event.type == KeyEventType.KeyDown &&
                                     (event.key == Key.Enter || event.key == Key.NumPadEnter)
@@ -484,6 +487,7 @@ fun BrowserScreen(
 
                     Spacer(Modifier.weight(1f))
 
+                    TypeFilterControl(browser, state)
                     SortControl(browser, state)
                     OutlinedButton(
                         onClick = { state.toggleOrder() },
@@ -824,9 +828,35 @@ private fun BreadcrumbTrail(browser: BrowserState, state: AppState) {
 }
 
 @Composable
+private fun TypeFilterControl(browser: BrowserState, state: AppState) {
+    var expanded by remember { mutableStateOf(false) }
+    val label = if (browser.fileType.isBlank()) "全部" else fileTypeChipLabel(browser.fileType)
+    Box {
+        OutlinedButton(
+            onClick = { expanded = true },
+            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+        ) {
+            Text("类型：$label")
+            Icon(Icons.Default.ArrowDropDown, contentDescription = null, modifier = Modifier.size(18.dp))
+        }
+        DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+            FILE_TYPE_FILTER_OPTIONS.forEach { (value, text) ->
+                DropdownMenuItem(
+                    text = { Text(text) },
+                    onClick = {
+                        expanded = false
+                        state.updateFileType(value)
+                    }
+                )
+            }
+        }
+    }
+}
+
+@Composable
 private fun SortControl(browser: BrowserState, state: AppState) {
     var expanded by remember { mutableStateOf(false) }
-    val options = listOf("name" to "名称", "size" to "大小", "modified" to "修改时间")
+    val options = listOf("name" to "名称", "type" to "文件类型", "size" to "大小", "modified" to "修改时间")
     val label = options.firstOrNull { it.first == browser.sort }?.second ?: "名称"
     Box {
         OutlinedButton(
@@ -972,6 +1002,14 @@ private fun FileRow(
             )
         }
         Text(
+            entry.fileTypeLabel(),
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.width(96.dp)
+        )
+        Text(
             if (entry.isDirectory()) "—" else formatSize(entry.size),
             style = MaterialTheme.typography.labelMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -1092,9 +1130,9 @@ private fun FileCard(
             )
             Text(
                 buildString {
-                    if (entry.isDirectory()) {
-                        append("文件夹")
-                    } else {
+                    append(entry.fileTypeLabel())
+                    if (!entry.isDirectory()) {
+                        append(" · ")
                         append(formatSize(entry.size))
                     }
                     if (isVirtualRoot) {

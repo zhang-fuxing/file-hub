@@ -103,7 +103,9 @@ data class FileEntry(
     val path: String = "",
     val type: String = "file",
     val size: Long = 0L,
-    val lastModified: String? = null
+    val lastModified: String? = null,
+    val fileType: String = "",
+    val extension: String = ""
 )
 
 @Serializable
@@ -119,6 +121,7 @@ data class BrowseResponse(
     val scope: String = "directory",
     val sort: String = "name",
     val order: String = "asc",
+    val fileType: String = "",
     val folderThumbnailsEnabled: Boolean = false
 )
 

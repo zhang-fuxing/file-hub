@@ -127,6 +127,9 @@ import cn.com.zhangfuxing.filehub.client.util.ScrollRestoreAction
 import cn.com.zhangfuxing.filehub.client.util.buildBrowseScrollKey
 import cn.com.zhangfuxing.filehub.client.util.formatModifiedTime
 import cn.com.zhangfuxing.filehub.client.util.parentPath
+import cn.com.zhangfuxing.filehub.client.util.FILE_TYPE_FILTER_OPTIONS
+import cn.com.zhangfuxing.filehub.client.util.fileTypeChipLabel
+import cn.com.zhangfuxing.filehub.client.util.fileTypeLabel
 import cn.com.zhangfuxing.filehub.client.util.formatSize
 import cn.com.zhangfuxing.filehub.client.util.isDirectory
 import cn.com.zhangfuxing.filehub.client.util.isImage
@@ -171,7 +174,8 @@ fun BrowserScreen(
         scope = state.scope,
         sort = state.sort,
         order = state.order,
-        mode = viewMode
+        mode = viewMode,
+        fileType = state.fileType
     )
     // 按目录 + 搜索/排序条件 + 视图模式缓存滚动位置，进入子目录再返回时恢复原位置。
     val scrollUiState = remember(activeScrollKey) {
@@ -187,6 +191,7 @@ fun BrowserScreen(
     }
 
     var scopeMenuExpanded by remember { mutableStateOf(false) }
+    var fileTypeMenuExpanded by remember { mutableStateOf(false) }
     var sortMenuExpanded by remember { mutableStateOf(false) }
     var showSearch by remember { mutableStateOf(false) }
     var showNewFolderDialog by remember { mutableStateOf(false) }
@@ -245,7 +250,7 @@ fun BrowserScreen(
     val selectedEntries = state.entries.filter { canSelectEntry(it) && browserSelectionKey(it) in selectedKeys }
 
     // 切换目录、搜索或排序时退出多选；仅保留当前列表中仍可删除的已选项
-    LaunchedEffect(state.selectedRoot, state.path, state.keyword, state.scope, state.sort, state.order) {
+    LaunchedEffect(state.selectedRoot, state.path, state.keyword, state.scope, state.fileType, state.sort, state.order) {
         selectionMode = false
         selectedKeys = emptySet()
     }
@@ -452,6 +457,13 @@ fun BrowserScreen(
                             }
                         )
                         DropdownMenuItem(
+                            text = { Text("文件类型") },
+                            onClick = {
+                                sortMenuExpanded = false
+                                viewModel.updateSort("type")
+                            }
+                        )
+                        DropdownMenuItem(
                             text = { Text("修改时间") },
                             onClick = {
                                 sortMenuExpanded = false
@@ -486,7 +498,8 @@ fun BrowserScreen(
                             scope = state.scope,
                             sort = state.sort,
                             order = state.order,
-                            mode = nextMode
+                            mode = nextMode,
+                            fileType = state.fileType
                         )
                         viewModel.recordBrowserScroll(
                             nextKey,
@@ -516,9 +529,12 @@ fun BrowserScreen(
                 SearchPanel(
                     keyword = state.keyword,
                     scope = state.scope,
+                    fileType = state.fileType,
                     total = state.total,
                     scopeMenuExpanded = scopeMenuExpanded,
                     scopeSelectable = state.selectedRoot != null,
+                    fileTypeMenuExpanded = fileTypeMenuExpanded,
+                    fileTypeSelectable = state.selectedRoot != null,
                     onKeywordChange = viewModel::updateKeyword,
                     onSubmitSearch = viewModel::submitSearch,
                     onClearSearch = viewModel::clearSearch,
@@ -527,6 +543,12 @@ fun BrowserScreen(
                     onSelectScope = {
                         scopeMenuExpanded = false
                         viewModel.updateSearchScope(it)
+                    },
+                    onToggleFileTypeMenu = { fileTypeMenuExpanded = !fileTypeMenuExpanded },
+                    onDismissFileTypeMenu = { fileTypeMenuExpanded = false },
+                    onSelectFileType = {
+                        fileTypeMenuExpanded = false
+                        viewModel.updateFileType(it)
                     }
                 )
                 }
@@ -1131,15 +1153,21 @@ private fun BreadcrumbRow(
 private fun SearchPanel(
     keyword: String,
     scope: String,
+    fileType: String,
     total: Long,
     scopeMenuExpanded: Boolean,
     scopeSelectable: Boolean,
+    fileTypeMenuExpanded: Boolean,
+    fileTypeSelectable: Boolean,
     onKeywordChange: (String) -> Unit,
     onSubmitSearch: () -> Unit,
     onClearSearch: () -> Unit,
     onToggleScopeMenu: () -> Unit,
     onDismissScopeMenu: () -> Unit,
-    onSelectScope: (String) -> Unit
+    onSelectScope: (String) -> Unit,
+    onToggleFileTypeMenu: () -> Unit,
+    onDismissFileTypeMenu: () -> Unit,
+    onSelectFileType: (String) -> Unit
 ) {
     val keyboardController = LocalSoftwareKeyboardController.current
     Column(
@@ -1182,7 +1210,7 @@ private fun SearchPanel(
             }
         }
         Row(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
@@ -1229,6 +1257,36 @@ private fun SearchPanel(
                     maxLines = 1,
                     modifier = Modifier.padding(horizontal = 4.dp)
                 )
+            }
+            if (fileTypeSelectable) {
+                Box {
+                    OutlinedButton(
+                        onClick = onToggleFileTypeMenu,
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                    ) {
+                        Text(
+                            "类型: ${fileTypeChipLabel(fileType)}",
+                            maxLines = 1,
+                            style = MaterialTheme.typography.labelMedium
+                        )
+                        Icon(
+                            Icons.Default.ArrowDropDown,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                    DropdownMenu(
+                        expanded = fileTypeMenuExpanded,
+                        onDismissRequest = onDismissFileTypeMenu
+                    ) {
+                        FILE_TYPE_FILTER_OPTIONS.forEach { (value, label) ->
+                            DropdownMenuItem(
+                                text = { Text(label) },
+                                onClick = { onSelectFileType(value) }
+                            )
+                        }
+                    }
+                }
             }
             if (keyword.isNotBlank()) {
                 Text(
@@ -1383,24 +1441,37 @@ private fun FileRow(
                 )
             } else {
                 Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        entry.fileTypeLabel(),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1
+                    )
                     if (!entry.isDirectory()) {
-                        Text(
-                            formatSize(entry.size),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
                         Text(
                             "  ·  ",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
+                        Text(
+                            formatSize(entry.size),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1
+                        )
                     }
+                    Text(
+                        "  ·  ",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                     Text(
                         formatModifiedTime(entry.lastModified),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false)
                     )
                 }
             }
@@ -1491,10 +1562,12 @@ private fun FileCard(
         "共享目录 · 点击进入"
     } else {
         buildString {
+            append(entry.fileTypeLabel())
             if (!entry.isDirectory()) {
-                append(formatSize(entry.size))
                 append(" · ")
+                append(formatSize(entry.size))
             }
+            append(" · ")
             append(formatModifiedTime(entry.lastModified))
         }
     }
@@ -2204,5 +2277,6 @@ private fun scopeChipLabel(scope: String): String = when (scope) {
 private fun sortChipLabel(sort: String): String = when (sort) {
     "size" -> "大小"
     "modified" -> "时间"
+    "type" -> "类型"
     else -> "名称"
 }

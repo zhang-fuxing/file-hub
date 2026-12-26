@@ -96,6 +96,7 @@ public class AdminFileController {
             @RequestParam(required = false, defaultValue = "directory") String scope,
             @RequestParam(required = false, defaultValue = "name") String sort,
             @RequestParam(required = false, defaultValue = "asc") String order,
+            @RequestParam(required = false, defaultValue = "") String fileType,
             @RequestParam(required = false, defaultValue = "0") int page,
             @RequestParam(required = false, defaultValue = "200") int size) {
         boolean allRoots = "all".equalsIgnoreCase(scope == null ? "" : scope.trim());
@@ -103,7 +104,7 @@ public class AdminFileController {
         if (!allRoots) {
             permissionService.requireRoot(root, RootPermission.READ);
         }
-        return fileBrowserService.browse(root, path, keyword, scope, sort, order, page, size, allowedRoots);
+        return fileBrowserService.browse(root, path, keyword, scope, sort, order, fileType, page, size, allowedRoots);
     }
 
     @PostMapping("/directories")

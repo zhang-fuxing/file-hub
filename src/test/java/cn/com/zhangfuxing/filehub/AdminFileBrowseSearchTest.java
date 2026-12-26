@@ -41,6 +41,7 @@ class AdminFileBrowseSearchTest {
     private static final Path WORK = createWorkDirectory();
     private static final Path ROOT_A = WORK.resolve("rootA");
     private static final Path ROOT_B = WORK.resolve("rootB");
+    private static final Path ROOT_C = WORK.resolve("rootC");
 
     @LocalServerPort
     int port;
@@ -67,6 +68,18 @@ class AdminFileBrowseSearchTest {
         writeFile(ROOT_B.resolve("other.txt"), 25, 600);
         writeFile(ROOT_B.resolve("reports/q1.txt"), 15, 300);
         writeFile(ROOT_B.resolve("reports/april.txt"), 18, 200);
+
+        Files.createDirectories(ROOT_C.resolve("folder1"));
+        writeFile(ROOT_C.resolve("pic.jpg"), 80, 1000);
+        writeFile(ROOT_C.resolve("photo.png"), 120, 2000);
+        writeFile(ROOT_C.resolve("movie.mp4"), 500, 3000);
+        writeFile(ROOT_C.resolve("song.mp3"), 300, 4000);
+        writeFile(ROOT_C.resolve("book.pdf"), 200, 5000);
+        writeFile(ROOT_C.resolve("manual.doc"), 60, 6000);
+        writeFile(ROOT_C.resolve("bundle.zip"), 400, 7000);
+        writeFile(ROOT_C.resolve("mystery.bin"), 60, 8000);
+        writeFile(ROOT_C.resolve("noext"), 10, 9000);
+        writeFile(ROOT_C.resolve("folder1/inside.bin"), 5, 10000);
     }
 
     @DynamicPropertySource
@@ -76,6 +89,8 @@ class AdminFileBrowseSearchTest {
         registry.add("file-hub.roots[0].path", ROOT_A::toString);
         registry.add("file-hub.roots[1].name", () -> "rootB");
         registry.add("file-hub.roots[1].path", ROOT_B::toString);
+        registry.add("file-hub.roots[2].name", () -> "rootC");
+        registry.add("file-hub.roots[2].path", ROOT_C::toString);
     }
 
     @Test
@@ -167,12 +182,87 @@ class AdminFileBrowseSearchTest {
     }
 
     @Test
+    void fileTypeIsReturnedAndCanBeFilteredAndSorted() throws Exception {
+        HttpResponse<String> entriesWithType = get("/files?root=rootA&path=&keyword=alpha.txt");
+        assertThat(entriesWithType.statusCode()).isEqualTo(200);
+        assertThat(entriesWithType.body()).contains("\"fileType\":\"document\"", "\"extension\":\"txt\"");
+
+        HttpResponse<String> typeAsc = get("/files?root=rootC&path=&sort=type&order=asc&size=50");
+        assertThat(typeAsc.statusCode()).isEqualTo(200);
+        assertThat(entryNames(typeAsc.body())).containsExactly(
+                "folder1", "pic.jpg", "photo.png", "movie.mp4", "song.mp3",
+                "manual.doc", "book.pdf", "bundle.zip", "noext", "mystery.bin");
+        assertThat(typeAsc.body()).contains("\"sort\":\"type\"", "\"fileType\":\"\"");
+
+        HttpResponse<String> typeDesc = get("/files?root=rootC&path=&sort=type&order=desc&size=50");
+        assertThat(typeDesc.statusCode()).isEqualTo(200);
+        assertThat(entryNames(typeDesc.body())).containsExactly(
+                "folder1", "mystery.bin", "noext", "bundle.zip", "book.pdf",
+                "manual.doc", "song.mp3", "movie.mp4", "photo.png", "pic.jpg");
+
+        HttpResponse<String> aliasSort = get("/files?root=rootC&path=&sort=fileType&order=asc&size=50");
+        assertThat(aliasSort.statusCode()).isEqualTo(200);
+        assertThat(entryNames(aliasSort.body())).containsExactly(
+                "folder1", "pic.jpg", "photo.png", "movie.mp4", "song.mp3",
+                "manual.doc", "book.pdf", "bundle.zip", "noext", "mystery.bin");
+
+        HttpResponse<String> images = get("/files?root=rootC&path=&fileType=image&sort=type&order=asc");
+        assertThat(images.statusCode()).isEqualTo(200);
+        assertThat(entryNames(images.body())).containsExactly("pic.jpg", "photo.png");
+        assertThat(longField(images.body(), "total")).isEqualTo(2);
+        assertThat(images.body()).contains("\"fileType\":\"image\"", "\"extension\":\"jpg\"", "\"extension\":\"png\"");
+
+        HttpResponse<String> documents = get("/files?root=rootC&path=&fileType=document&sort=type&order=asc");
+        assertThat(documents.statusCode()).isEqualTo(200);
+        assertThat(entryNames(documents.body())).containsExactly("manual.doc", "book.pdf");
+
+        HttpResponse<String> others = get("/files?root=rootC&path=&fileType=other&sort=type&order=asc");
+        assertThat(others.statusCode()).isEqualTo(200);
+        assertThat(entryNames(others.body())).containsExactly("noext", "mystery.bin");
+        assertThat(others.body()).contains("\"extension\":\"\"");
+
+        HttpResponse<String> directories = get("/files?root=rootC&path=&fileType=directory");
+        assertThat(directories.statusCode()).isEqualTo(200);
+        assertThat(entryNames(directories.body())).containsExactly("folder1");
+        assertThat(directories.body()).contains("\"fileType\":\"directory\"");
+
+        HttpResponse<String> allTypes = get("/files?root=rootC&path=&fileType=all&size=50");
+        assertThat(allTypes.statusCode()).isEqualTo(200);
+        assertThat(longField(allTypes.body(), "total")).isEqualTo(10);
+
+        // 关键字、范围与类型筛选可组合
+        HttpResponse<String> combined = get("/files?root=rootC&path=&keyword=p&fileType=image&sort=type&order=asc");
+        assertThat(combined.statusCode()).isEqualTo(200);
+        assertThat(entryNames(combined.body())).containsExactly("pic.jpg", "photo.png");
+
+        HttpResponse<String> subtreeDocument = get("/files?root=rootC&path=&scope=subtree&keyword=manual&fileType=document");
+        assertThat(subtreeDocument.statusCode()).isEqualTo(200);
+        assertThat(entryNames(subtreeDocument.body())).containsExactly("manual.doc");
+        assertThat(subtreeDocument.body()).contains("\"path\":\"manual.doc\"");
+
+        // 全局搜索按类型筛选只返回匹配类型的条目
+        HttpResponse<String> allRootImages = get("/files?scope=all&fileType=image&sort=type&order=asc");
+        assertThat(allRootImages.statusCode()).isEqualTo(200);
+        assertThat(entryNames(allRootImages.body())).containsExactly("pic.jpg", "photo.png");
+        assertThat(longField(allRootImages.body(), "total")).isEqualTo(2);
+        assertThat(allRootImages.body()).contains("\"fileType\":\"image\"");
+
+        // 类型筛选与分页兼容：先筛后分页
+        HttpResponse<String> paged = get("/files?root=rootC&path=&fileType=document&sort=type&order=asc&page=1&size=1");
+        assertThat(paged.statusCode()).isEqualTo(200);
+        assertThat(entryNames(paged.body())).containsExactly("book.pdf");
+        assertThat(longField(paged.body(), "total")).isEqualTo(2);
+        assertThat(boolField(paged.body(), "hasMore")).isFalse();
+    }
+
+    @Test
     void invalidQueryParametersReturnBadRequest() throws Exception {
         assertThat(get("/files?root=rootA&page=-1").statusCode()).isEqualTo(400);
         assertThat(get("/files?root=rootA&size=0").statusCode()).isEqualTo(400);
         assertThat(get("/files?root=rootA&size=501").statusCode()).isEqualTo(400);
         assertThat(get("/files?root=rootA&scope=unknown").statusCode()).isEqualTo(400);
         assertThat(get("/files?root=rootA&sort=unknown").statusCode()).isEqualTo(400);
+        assertThat(get("/files?root=rootA&fileType=unknown").statusCode()).isEqualTo(400);
         assertThat(get("/files?root=rootA&order=random").statusCode()).isEqualTo(400);
         assertThat(get("/files?scope=directory&keyword=x").statusCode()).isEqualTo(400);
         assertThat(get("/files?root=rootA&path=" + encode("../outside")).statusCode()).isEqualTo(400);
