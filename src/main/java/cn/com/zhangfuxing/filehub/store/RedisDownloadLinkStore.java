@@ -125,6 +125,28 @@ public class RedisDownloadLinkStore implements DownloadLinkStore {
     }
 
     @Override
+    public List<DownloadLink> findAll() {
+        java.util.Set<String> keys = redisTemplate.keys(keyPrefix + "*");
+        if (keys == null || keys.isEmpty()) {
+            return List.of();
+        }
+        List<DownloadLink> links = new ArrayList<>();
+        for (String fullKey : keys) {
+            if (fullKey == null || !fullKey.startsWith(keyPrefix)) {
+                continue;
+            }
+            String code = fullKey.substring(keyPrefix.length());
+            // 共享目录索引集合的 key（__root__:xxx）不是链接记录，跳过
+            if (code.startsWith("__root__:")) {
+                continue;
+            }
+            find(code).ifPresent(links::add);
+        }
+        links.sort(java.util.Comparator.comparing(DownloadLink::createdAt).reversed());
+        return links;
+    }
+
+    @Override
     public boolean delete(String code) {
         return Boolean.TRUE.equals(redisTemplate.delete(key(code)));
     }

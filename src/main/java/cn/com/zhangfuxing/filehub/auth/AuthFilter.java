@@ -43,6 +43,10 @@ public class AuthFilter extends OncePerRequestFilter {
                 || path.equals("/api/auth/keys/challenge") || path.equals("/api/auth/keys/login")) {
             return true;
         }
+        // 客户端更新查询与更新包下载为公开只读接口，不含业务数据
+        if (path.startsWith("/api/app-updates/")) {
+            return true;
+        }
         // 短链下载按能力型链接免登录；登记接口由 LinkAdminController 自己校验 API Key 或登录用户权限
         if (path.startsWith("/d/") || path.equals("/api/download-links") || path.startsWith("/api/download-links/")) {
             return true;

@@ -3,6 +3,7 @@ package cn.com.zhangfuxing.filehub.store;
 import cn.com.zhangfuxing.filehub.domain.DownloadLink;
 
 import java.time.Instant;
+import java.util.List;
 import java.util.Optional;
 
 /**
@@ -16,6 +17,11 @@ public interface DownloadLinkStore {
     boolean saveIfAbsent(DownloadLink link);
 
     Optional<DownloadLink> find(String code);
+
+    /**
+     * 列出全部下载链接映射（管理页面查看/撤销分享使用），按创建时间倒序。
+     */
+    List<DownloadLink> findAll();
 
     boolean delete(String code);
 

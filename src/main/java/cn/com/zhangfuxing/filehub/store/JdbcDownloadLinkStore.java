@@ -99,6 +99,24 @@ public class JdbcDownloadLinkStore implements DownloadLinkStore, InitializingBea
     }
 
     @Override
+    public List<DownloadLink> findAll() {
+        return jdbcTemplate.query("""
+                SELECT code, root, rel_path, file_name, content_type, md5, file_size, created_at, expire_at
+                FROM download_link
+                ORDER BY created_at DESC
+                """, (rs, rowNum) -> new DownloadLink(
+                rs.getString("code"),
+                rs.getString("root"),
+                rs.getString("rel_path"),
+                rs.getString("file_name"),
+                rs.getString("content_type"),
+                rs.getString("md5"),
+                rs.getLong("file_size"),
+                Instant.ofEpochMilli(rs.getLong("created_at")),
+                Instant.ofEpochMilli(rs.getLong("expire_at"))));
+    }
+
+    @Override
     public boolean delete(String code) {
         return jdbcTemplate.update("DELETE FROM download_link WHERE code = ?", code) > 0;
     }

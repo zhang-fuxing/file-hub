@@ -103,6 +103,20 @@ file-hub:
     enabled: true
     cron: "0 */10 * * * *"
 
+  # 回收站：删除的文件/目录移入各共享目录的 .file-hub/trash 下，可还原、可永久删除
+  trash:
+    enabled: ${FILE_HUB_TRASH_ENABLED:true}
+    # 保留天数，<=0 表示永久保留不自动清理
+    retention-days: ${FILE_HUB_TRASH_RETENTION_DAYS:7}
+
+  # 客户端更新：更新包与元数据保存在 directory 下（<platform>.json + <platform>/<fileName>）
+  updates:
+    directory: ${FILE_HUB_UPDATES_DIR:./metadata/updates}
+
+  # 收藏 / 常用目录：按用户保存在 JSON 文件中
+  favorites:
+    file: ${FILE_HUB_FAVORITES_FILE:./metadata/favorites.json}
+
   # 缩略图/视频封面持久化：JPEG 文件与 SQLite 元数据保存在 directory 下：
   # 图片缩略图 -> images/ + image-metadata.db；视频封面 -> covers/ + metadata.db；
   # 与原文件大小/修改时间比对，未变化时不再重复生成

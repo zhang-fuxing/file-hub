@@ -7,10 +7,13 @@ import cn.com.zhangfuxing.filehub.exception.ConflictException;
 import cn.com.zhangfuxing.filehub.exception.DownloadLinkNotFoundException;
 import cn.com.zhangfuxing.filehub.exception.ForbiddenException;
 import cn.com.zhangfuxing.filehub.exception.InvalidDownloadRequestException;
+import cn.com.zhangfuxing.filehub.service.ArchiveService;
 import cn.com.zhangfuxing.filehub.service.DownloadStreamer;
 import cn.com.zhangfuxing.filehub.service.FileBrowserService;
+import cn.com.zhangfuxing.filehub.service.FileOperationService;
 import cn.com.zhangfuxing.filehub.service.FolderThumbnailService;
 import cn.com.zhangfuxing.filehub.service.ImageThumbnailService;
+import cn.com.zhangfuxing.filehub.service.TrashService;
 import cn.com.zhangfuxing.filehub.service.VideoThumbnailService;
 import jakarta.servlet.http.HttpServletResponse;
 import org.springframework.http.CacheControl;
@@ -71,6 +74,9 @@ public class AdminFileController {
     private final ImageThumbnailService imageThumbnailService;
     private final FolderThumbnailService folderThumbnailService;
     private final PermissionService permissionService;
+    private final TrashService trashService;
+    private final FileOperationService fileOperationService;
+    private final ArchiveService archiveService;
 
     public AdminFileController(RootPathRegistry rootPathRegistry,
                                FileBrowserService fileBrowserService,
@@ -78,7 +84,10 @@ public class AdminFileController {
                                VideoThumbnailService videoThumbnailService,
                                ImageThumbnailService imageThumbnailService,
                                FolderThumbnailService folderThumbnailService,
-                               PermissionService permissionService) {
+                               PermissionService permissionService,
+                               TrashService trashService,
+                               FileOperationService fileOperationService,
+                               ArchiveService archiveService) {
         this.rootPathRegistry = rootPathRegistry;
         this.fileBrowserService = fileBrowserService;
         this.streamer = streamer;
@@ -86,6 +95,9 @@ public class AdminFileController {
         this.imageThumbnailService = imageThumbnailService;
         this.folderThumbnailService = folderThumbnailService;
         this.permissionService = permissionService;
+        this.trashService = trashService;
+        this.fileOperationService = fileOperationService;
+        this.archiveService = archiveService;
     }
 
     @GetMapping("/files")
@@ -122,8 +134,83 @@ public class AdminFileController {
                                        @RequestParam String path,
                                        @RequestParam(required = false, defaultValue = "false") boolean recursive) {
         permissionService.requireRoot(root, RootPermission.DELETE);
-        fileBrowserService.delete(root, path, recursive);
+        trashService.delete(root, path, recursive);
         return ResponseEntity.noContent().build();
+    }
+
+    /**
+     * 重命名文件/目录（仅修改同一目录下的名称）；
+     */
+    @PostMapping("/files/rename")
+    public FileBrowserService.FileEntry rename(@RequestBody RenameRequest request) {
+        if (request == null) {
+            throw new InvalidDownloadRequestException("请求体不能为空");
+        }
+        permissionService.requireRoot(request.root(), RootPermission.WRITE);
+        return fileOperationService.rename(request.root(), request.path(), request.newName());
+    }
+
+    /**
+     * 批量移动文件/目录到目标共享目录下的指定目录（目标目录必须已存在）。
+     * 源共享目录需要 WRITE + DELETE 权限，目标共享目录需要 WRITE 权限。
+     */
+    @PostMapping("/files/move")
+    public FileOperationService.OperationResult move(@RequestBody FileItemsRequest request) {
+        if (request == null || request.items() == null || request.items().isEmpty()) {
+            throw new InvalidDownloadRequestException("items 不能为空");
+        }
+        permissionService.requireRoot(request.targetRoot(), RootPermission.WRITE);
+        for (FileOperationService.Item item : request.items()) {
+            if (item == null || item.root() == null || item.root().isBlank()) {
+                throw new InvalidDownloadRequestException("每个操作项都需要 root 与 path");
+            }
+            permissionService.requireRoot(item.root(), RootPermission.WRITE);
+            permissionService.requireRoot(item.root(), RootPermission.DELETE);
+        }
+        return fileOperationService.move(request.items(), request.targetRoot(), request.targetPath());
+    }
+
+    /**
+     * 批量复制文件/目录到目标共享目录下的指定目录；源共享目录需要 READ，目标共享目录需要 WRITE。
+     */
+    @PostMapping("/files/copy")
+    public FileOperationService.OperationResult copy(@RequestBody FileItemsRequest request) {
+        if (request == null || request.items() == null || request.items().isEmpty()) {
+            throw new InvalidDownloadRequestException("items 不能为空");
+        }
+        permissionService.requireRoot(request.targetRoot(), RootPermission.WRITE);
+        for (FileOperationService.Item item : request.items()) {
+            if (item == null || item.root() == null || item.root().isBlank()) {
+                throw new InvalidDownloadRequestException("每个操作项都需要 root 与 path");
+            }
+            permissionService.requireRoot(item.root(), RootPermission.READ);
+        }
+        return fileOperationService.copy(request.items(), request.targetRoot(), request.targetPath());
+    }
+
+    /**
+     * 多选批量下载：把选中的文件/目录流式打包为 ZIP（不落临时文件），单个文件也打包在内。
+     */
+    @PostMapping("/files/archive")
+    public void archive(@RequestBody ArchiveRequest request, HttpServletResponse response) throws IOException {
+        if (request == null || request.items() == null || request.items().isEmpty()) {
+            throw new InvalidDownloadRequestException("items 不能为空");
+        }
+        for (ArchiveService.Item item : request.items()) {
+            if (item == null || item.root() == null || item.root().isBlank()) {
+                throw new InvalidDownloadRequestException("每个打包项都需要 root 与 path");
+            }
+            permissionService.requireRoot(item.root(), RootPermission.READ);
+        }
+        List<ArchiveService.Entry> entries = archiveService.plan(request.items(), null);
+        String fileName = archiveService.archiveName();
+        response.setStatus(HttpStatus.OK.value());
+        response.setContentType("application/zip");
+        response.setHeader(HttpHeaders.CONTENT_DISPOSITION,
+                ContentDisposition.attachment().filename(fileName, StandardCharsets.UTF_8).build().toString());
+        response.setHeader(HttpHeaders.CACHE_CONTROL, "no-store");
+        response.setHeader("X-Content-Type-Options", "nosniff");
+        archiveService.write(entries, response.getOutputStream());
     }
 
     /**
@@ -158,7 +245,7 @@ public class AdminFileController {
         List<BatchDeleteResponse.FailedItem> failed = new ArrayList<>();
         for (BatchDeleteRequest.Item item : ordered) {
             try {
-                fileBrowserService.delete(item.root(), item.path(), request.recursiveEnabled());
+                trashService.delete(item.root(), item.path(), request.recursiveEnabled());
                 deleted.add(new BatchDeleteResponse.DeletedItem(item.root(), item.path()));
             } catch (RuntimeException e) {
                 failed.add(new BatchDeleteResponse.FailedItem(item.root(), item.path(), errorCode(e), errorMessage(e)));
@@ -555,5 +642,14 @@ public class AdminFileController {
     }
 
     public record DirectoryRequest(String root, String path) {
+    }
+
+    public record RenameRequest(String root, String path, String newName) {
+    }
+
+    public record FileItemsRequest(List<FileOperationService.Item> items, String targetRoot, String targetPath) {
+    }
+
+    public record ArchiveRequest(List<ArchiveService.Item> items) {
     }
 }

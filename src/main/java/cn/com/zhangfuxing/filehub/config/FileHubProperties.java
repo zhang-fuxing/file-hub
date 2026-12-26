@@ -40,6 +40,12 @@ public class FileHubProperties {
 
     private Auth auth = new Auth();
 
+    private Trash trash = new Trash();
+
+    private Updates updates = new Updates();
+
+    private Favorites favorites = new Favorites();
+
     public String getBaseUrl() {
         return baseUrl;
     }
@@ -142,6 +148,90 @@ public class FileHubProperties {
 
     public void setAuth(Auth auth) {
         this.auth = auth;
+    }
+
+    public Trash getTrash() {
+        return trash;
+    }
+
+    public void setTrash(Trash trash) {
+        this.trash = trash;
+    }
+
+    public Updates getUpdates() {
+        return updates;
+    }
+
+    public void setUpdates(Updates updates) {
+        this.updates = updates;
+    }
+
+    public Favorites getFavorites() {
+        return favorites;
+    }
+
+    public void setFavorites(Favorites favorites) {
+        this.favorites = favorites;
+    }
+
+    /**
+     * 收藏 / 常用目录存储：按用户保存在单个 JSON 文件中。
+     */
+    public static class Favorites {
+
+        private String file = "./metadata/favorites.json";
+
+        public String getFile() {
+            return file;
+        }
+
+        public void setFile(String file) {
+            this.file = file;
+        }
+    }
+
+    /**
+     * 回收站：删除的条目移入各共享目录的 .file-hub/trash 下，可按保留期自动清理并还原。
+     */
+    public static class Trash {
+
+        private boolean enabled = true;
+
+        /** 保留天数，小于等于 0 表示永久保留（不自动清理）。 */
+        private int retentionDays = 7;
+
+        public boolean isEnabled() {
+            return enabled;
+        }
+
+        public void setEnabled(boolean enabled) {
+            this.enabled = enabled;
+        }
+
+        public int getRetentionDays() {
+            return retentionDays;
+        }
+
+        public void setRetentionDays(int retentionDays) {
+            this.retentionDays = retentionDays;
+        }
+    }
+
+    /**
+     * 客户端更新：更新包与元数据统一放在 directory 下（默认 ./metadata/updates）。
+     * 元数据文件为 &lt;platform&gt;.json，资源文件为 &lt;platform&gt;/&lt;fileName&gt;。
+     */
+    public static class Updates {
+
+        private String directory = "./metadata/updates";
+
+        public String getDirectory() {
+            return directory;
+        }
+
+        public void setDirectory(String directory) {
+            this.directory = directory;
+        }
     }
 
     public static class Auth {
