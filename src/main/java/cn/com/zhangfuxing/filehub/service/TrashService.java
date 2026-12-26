@@ -2,6 +2,9 @@ package cn.com.zhangfuxing.filehub.service;
 
 import cn.com.zhangfuxing.filehub.config.FileHubProperties;
 import cn.com.zhangfuxing.filehub.config.RootPathRegistry;
+import cn.com.zhangfuxing.filehub.db.MetadataDatabase;
+import cn.com.zhangfuxing.filehub.db.TrashRepository;
+import cn.com.zhangfuxing.filehub.db.TrashRepository.TrashRecord;
 import cn.com.zhangfuxing.filehub.exception.ConflictException;
 import cn.com.zhangfuxing.filehub.exception.DownloadLinkNotFoundException;
 import cn.com.zhangfuxing.filehub.exception.InvalidDownloadRequestException;
@@ -26,15 +29,18 @@ import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashSet;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.regex.Pattern;
 
 /**
  * 回收站：删除的文件/目录移动到所属共享目录的 .file-hub/trash/&lt;id&gt;/payload，
- * 元数据存在同目录 meta.json，可按保留期自动清理并还原或永久删除。
+ * 元数据保存在统一元数据库的 trash_item 表（旧升级前的 meta.json 自动导入，并继续同步写入一份作为降级备份），
+ * 可按保留期自动清理并还原或永久删除。
  * 回收站目录位于 .file-hub 内部，浏览/搜索/缩略图扫描都不可见。
  */
 @Service
@@ -56,6 +62,8 @@ public class TrashService {
     private final ImageThumbnailService imageThumbnailService;
     private final FileBrowserService fileBrowserService;
     private final ObjectMapper objectMapper;
+    private final TrashRepository repository;
+    private final Set<String> syncedRoots = ConcurrentHashMap.newKeySet();
     private final SecureRandom random = new SecureRandom();
     private final ReentrantLock lock = new ReentrantLock();
 
@@ -64,13 +72,15 @@ public class TrashService {
                         VideoThumbnailService videoThumbnailService,
                         ImageThumbnailService imageThumbnailService,
                         FileBrowserService fileBrowserService,
-                        ObjectMapper objectMapper) {
+                        ObjectMapper objectMapper,
+                        MetadataDatabase metadataDatabase) {
         this.rootPathRegistry = rootPathRegistry;
         this.properties = properties;
         this.videoThumbnailService = videoThumbnailService;
         this.imageThumbnailService = imageThumbnailService;
         this.fileBrowserService = fileBrowserService;
         this.objectMapper = objectMapper;
+        this.repository = new TrashRepository(metadataDatabase);
     }
 
     public boolean isEnabled() {
@@ -131,9 +141,17 @@ public class TrashService {
             deleteDirectoryQuietly(entryDir);
             throw new IllegalStateException("删除失败: " + e.getMessage(), e);
         }
+        TrashMeta meta = new TrashMeta(id, rootName, originalPath, name, directory, now, expiresAt, size);
+        boolean stored = false;
         try {
-            writeMeta(entryDir, new TrashMeta(id, rootName, originalPath, name, directory, now, expiresAt, size));
-        } catch (IOException e) {
+            repository.insert(toRecord(meta));
+            stored = true;
+            // 同步写一份 meta.json 作为降级备份（读取以数据库为准）
+            writeMeta(entryDir, meta);
+        } catch (IOException | RuntimeException e) {
+            if (stored) {
+                repository.delete(id);
+            }
             // 元数据写入失败时还原文件，避免条目无法还原且不可见
             try {
                 Files.move(payload, target);
@@ -167,30 +185,23 @@ public class TrashService {
     public List<TrashItem> list(Set<String> allowedRoots) {
         lock.lock();
         try {
+            syncLegacyRootsLocked();
             cleanupExpiredLocked();
+            Set<String> knownRoots = new HashSet<>(rootPathRegistry.rootNames());
             List<TrashItem> items = new ArrayList<>();
-            for (String rootName : rootPathRegistry.rootNames()) {
-                if (allowedRoots != null && !allowedRoots.contains(rootName)) {
+            for (TrashRecord record : repository.findAll()) {
+                if (allowedRoots != null && !allowedRoots.contains(record.root())) {
                     continue;
                 }
-                Path trashDir = trashDir(rootName);
-                if (trashDir == null || !Files.isDirectory(trashDir)) {
-                    continue;
-                }
-                try (DirectoryStream<Path> stream = Files.newDirectoryStream(trashDir)) {
-                    for (Path entry : stream) {
-                        if (!Files.isDirectory(entry)) {
-                            continue;
-                        }
-                        TrashMeta meta = readMeta(entry.resolve(META_FILE));
-                        if (meta == null || !Files.exists(entry.resolve(PAYLOAD))) {
-                            continue;
-                        }
-                        items.add(toItem(meta));
+                Path entry = entryDir(record.root(), record.id());
+                if (entry == null || !Files.exists(entry.resolve(PAYLOAD))) {
+                    repository.delete(record.id());
+                    if (knownRoots.contains(record.root())) {
+                        deleteDirectoryQuietly(entry);
                     }
-                } catch (IOException e) {
-                    log.warn("读取回收站失败，root={}，error={}", rootName, e.getMessage());
+                    continue;
                 }
+                items.add(toItem(record));
             }
             items.sort(Comparator.comparing(TrashItem::deletedAt).reversed());
             return items;
@@ -211,18 +222,17 @@ public class TrashService {
 
     private TrashItem findLocked(String id) {
         validateId(id);
-        for (String rootName : rootPathRegistry.rootNames()) {
-            Path trashDir = trashDir(rootName);
-            if (trashDir == null) {
-                continue;
-            }
-            Path entry = trashDir.resolve(id);
-            TrashMeta meta = readMeta(entry.resolve(META_FILE));
-            if (meta != null && Files.exists(entry.resolve(PAYLOAD))) {
-                return toItem(meta);
-            }
+        syncLegacyRootsLocked();
+        TrashRecord record = repository.findById(id).orElse(null);
+        if (record == null) {
+            return null;
         }
-        return null;
+        Path entry = entryDir(record.root(), id);
+        if (entry == null || !Files.exists(entry.resolve(PAYLOAD))) {
+            repository.delete(id);
+            return null;
+        }
+        return toItem(record);
     }
 
     public TrashItem restore(String id) {
@@ -257,6 +267,7 @@ public class TrashService {
             } catch (IOException e) {
                 throw new IllegalStateException("还原失败: " + e.getMessage(), e);
             }
+            repository.delete(id);
             deleteDirectoryQuietly(entryDir);
             return item;
         } catch (IOException e) {
@@ -275,6 +286,7 @@ public class TrashService {
                 throw new DownloadLinkNotFoundException("回收站条目不存在");
             }
             deleteDirectoryQuietly(trashDir(item.root()).resolve(id));
+            repository.delete(id);
         } finally {
             lock.unlock();
         }
@@ -290,21 +302,18 @@ public class TrashService {
         try {
             cleanupExpiredLocked();
             Path trashDir = trashDir(rootName);
-            if (trashDir == null || !Files.isDirectory(trashDir)) {
-                return 0;
-            }
-            int count = 0;
-            try (DirectoryStream<Path> stream = Files.newDirectoryStream(trashDir)) {
-                for (Path entry : stream) {
-                    if (Files.isDirectory(entry)) {
-                        deleteDirectoryQuietly(entry);
-                        count++;
+            if (trashDir != null && Files.isDirectory(trashDir)) {
+                try (DirectoryStream<Path> stream = Files.newDirectoryStream(trashDir)) {
+                    for (Path entry : stream) {
+                        if (Files.isDirectory(entry)) {
+                            deleteDirectoryQuietly(entry);
+                        }
                     }
+                } catch (IOException e) {
+                    throw new IllegalStateException("清空回收站失败: " + e.getMessage(), e);
                 }
-            } catch (IOException e) {
-                throw new IllegalStateException("清空回收站失败: " + e.getMessage(), e);
             }
-            return count;
+            return repository.deleteByRoot(rootName);
         } finally {
             lock.unlock();
         }
@@ -312,7 +321,23 @@ public class TrashService {
 
     private void cleanupExpiredLocked() {
         Instant now = Instant.now();
+        for (TrashRecord record : repository.findExpired(now.toEpochMilli())) {
+            Path entry = entryDir(record.root(), record.id());
+            if (entry != null) {
+                deleteDirectoryQuietly(entry);
+            }
+            repository.delete(record.id());
+        }
+    }
+
+    /**
+     * 升级前回收站元数据在各自 meta.json 中：按根目录惰性扫描一次，把缺失的条目导入数据库。
+     */
+    private void syncLegacyRootsLocked() {
         for (String rootName : rootPathRegistry.rootNames()) {
+            if (!syncedRoots.add(rootName)) {
+                continue;
+            }
             Path trashDir = trashDir(rootName);
             if (trashDir == null || !Files.isDirectory(trashDir)) {
                 continue;
@@ -322,15 +347,33 @@ public class TrashService {
                     if (!Files.isDirectory(entry)) {
                         continue;
                     }
+                    String id = entry.getFileName().toString();
+                    if (!ID_PATTERN.matcher(id).matches() || repository.findById(id).isPresent()) {
+                        continue;
+                    }
                     TrashMeta meta = readMeta(entry.resolve(META_FILE));
-                    if (meta != null && meta.expiresAt() != null && !meta.expiresAt().isAfter(now)) {
+                    if (meta == null) {
+                        continue;
+                    }
+                    if (!Files.exists(entry.resolve(PAYLOAD))) {
                         deleteDirectoryQuietly(entry);
+                        continue;
+                    }
+                    try {
+                        repository.insert(toRecord(meta));
+                    } catch (RuntimeException e) {
+                        log.warn("导入旧回收站条目失败，id={}，error={}", id, e.getMessage());
                     }
                 }
             } catch (IOException e) {
-                log.warn("清理过期回收站条目失败，root={}，error={}", rootName, e.getMessage());
+                log.warn("扫描旧回收站元数据失败，root={}，error={}", rootName, e.getMessage());
             }
         }
+    }
+
+    private Path entryDir(String rootName, String id) {
+        Path trashDir = trashDir(rootName);
+        return trashDir == null ? null : trashDir.resolve(id);
     }
 
     private Path trashDir(String rootName) {
@@ -371,6 +414,16 @@ public class TrashService {
 
     private static TrashItem toItem(TrashMeta meta) {
         return new TrashItem(meta.id(), meta.root(), meta.originalPath(), meta.name(),
+                meta.directory(), meta.deletedAt(), meta.expiresAt(), meta.size());
+    }
+
+    private static TrashItem toItem(TrashRecord record) {
+        return new TrashItem(record.id(), record.root(), record.originalPath(), record.name(),
+                record.directory(), record.deletedAt(), record.expiresAt(), record.size());
+    }
+
+    private static TrashRecord toRecord(TrashMeta meta) {
+        return new TrashRecord(meta.id(), meta.root(), meta.originalPath(), meta.name(),
                 meta.directory(), meta.deletedAt(), meta.expiresAt(), meta.size());
     }
 

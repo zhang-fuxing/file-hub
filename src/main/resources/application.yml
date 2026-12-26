@@ -47,8 +47,21 @@ file-hub:
     # 开启认证时必须设置，建议通过环境变量提供
     bootstrap-admin-password: ${FILE_HUB_ADMIN_PASSWORD:admin@test}
 
+  # 统一元数据库：sqlite（默认，零配置）| postgresql（可选生产后端）
+  # 保存认证、下载记录、收藏、回收站等元数据；共享文件内容仍在文件系统
+  database:
+    type: ${FILE_HUB_DATABASE_TYPE:sqlite}
+    # PostgreSQL 配置（type=postgresql 时生效）
+    url: ${FILE_HUB_DATABASE_URL:}
+    username: ${FILE_HUB_DATABASE_USERNAME:}
+    password: ${FILE_HUB_DATABASE_PASSWORD:}
+    maximum-pool-size: ${FILE_HUB_DATABASE_POOL_SIZE:10}
+    sqlite:
+      # 留空时兼容旧配置：store.type=sqlite 沿用 store.sqlite.path，否则 ./metadata/file-hub-meta.db
+      path: ${FILE_HUB_DATABASE_SQLITE_PATH:}
+
   store:
-    # redis | sqlite | h2
+    # redis | sqlite | h2（sqlite/h2 已统一走上面的元数据库；redis 仍用于下载链接缓存存储）
     type: ${FILE_HUB_STORE_TYPE:sqlite}
     redis:
       key-prefix: ${FILE_HUB_REDIS_KEY_PREFIX:ds:link:}

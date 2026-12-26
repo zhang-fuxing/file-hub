@@ -176,10 +176,15 @@ export ANDROID_HOME=/path/to/android-sdk
 
 | 配置项 | 说明 | 默认值 |
 |---|---|---|
-| `file-hub.store.type` | 映射存储类型：`redis` / `sqlite` / `h2` | `redis` |
+| `file-hub.database.type` | 统一元数据库类型：`sqlite`（默认，零配置）/ `postgresql`（可选生产后端）；保存认证、下载记录、收藏、回收站元数据 | `sqlite` |
+| `file-hub.database.url` | PostgreSQL JDBC URL，如 `jdbc:postgresql://127.0.0.1:5432/file-hub` | 空 |
+| `file-hub.database.username` / `password` | PostgreSQL 用户名/密码 | 空 |
+| `file-hub.database.maximum-pool-size` | PostgreSQL 连接池最大连接数（SQLite 固定单连接） | `10` |
+| `file-hub.database.sqlite.path` | 统一元数据 SQLite 文件；留空时兼容旧配置：`store.type=sqlite` 沿用 `store.sqlite.path`，`store.type=h2` 用 `store.h2.path` + `-meta.db`，否则 `./metadata/file-hub-meta.db` | 空 |
+| `file-hub.store.type` | 下载映射存储：`sqlite` / `h2` 统一落在元数据库；`redis` 仍使用 Redis | `sqlite` |
 | `file-hub.store.redis.key-prefix` | Redis key 前缀（key = 前缀 + 短码，Hash 结构） | `file-hub:link:` |
-| `file-hub.store.sqlite.path` | SQLite 数据库文件 | `./data/file-hub.db` |
-| `file-hub.store.h2.path` | H2 数据库文件前缀（生成 `.mv.db`） | `./data/file-hub` |
+| `file-hub.store.sqlite.path` | 旧 SQLite 下载库文件；未显式配置 `file-hub.database.sqlite.path` 时同时作为元数据库路径，旧库 `download_link` 数据自动导入 | `./metadata/ds-link.db` |
+| `file-hub.store.h2.path` | 旧 H2 下载库文件前缀（生成 `.mv.db`）；对应旧数据自动导入元数据库 | `./metadata/ds-link` |
 | `file-hub.roots[].name` / `path` | 共享目录名称（唯一）与绝对/相对目录路径（不存在时由缺失策略决定） | `local` -> `./data/files` |
 | `file-hub.roots[].missing-policy` | 可选，单个共享目录的缺失策略，覆盖全局 `file-hub.roots-missing-policy`；不配置或留空则继承全局 | 继承全局 |
 | `file-hub.roots-missing-policy` | 共享目录不存在时的默认处理策略：`fail`（阻止启动）/ `create`（启动时自动创建目录）/ `ignore`（忽略该目录继续启动） | `fail` |
@@ -192,7 +197,7 @@ export ANDROID_HOME=/path/to/android-sdk
 | `file-hub.stream.enable-speed-limit` / `bytes-per-second` | 单连接限速开关与速率（字节/秒，0 表示不限速） | `false` / `0` |
 | `file-hub.api-token` | 注册接口鉴权 token，请求头 `X-API-Key`；认证开启时仍可作为可信上游免登录登记 | `change-me` |
 | `file-hub.auth.enabled` | 是否开启访问认证；`false` 时行为与旧版完全一致（管理页与接口无需登录） | `false` |
-| `file-hub.auth.db-path` | 认证数据 SQLite 文件（用户/权限/会话），独立于 `file-hub.store.type` | `./data/auth.db` |
+| `file-hub.auth.db-path` | 旧认证 SQLite 文件（用户/权限/会话/公钥）；统一元数据库首次启动且 `auth_user` 为空时自动导入（原文件保留） | `./data/auth.db` |
 | `file-hub.auth.session-ttl` | 登录 Token / Cookie 有效期 | `7d` |
 | `file-hub.auth.bootstrap-admin-username` | 首次启动（无用户时）自动创建的管理员用户名 | `admin` |
 | `file-hub.auth.bootstrap-admin-password` | 首次启动管理员密码；开启认证且未配置时启动失败 | 空 |
@@ -201,7 +206,7 @@ export ANDROID_HOME=/path/to/android-sdk
 | `file-hub.upload.chunk-size` | 上传分片大小，范围 1MB–256MB；Nginx `client_max_body_size` 必须大于该值 | `32MB` |
 | `file-hub.upload.max-file-size` | 单文件大小上限，必须大于等于 `chunk-size` | `1024GB` |
 | `file-hub.upload.session-ttl` | 未完成上传会话保留时间（从最后一次活动时间起算） | `7d` |
-| `file-hub.cleanup.enabled` / `cron` | SQLite/H2 过期记录清理任务与过期上传会话清理任务 | `true` / `0 */10 * * * *` |
+| `file-hub.cleanup.enabled` / `cron` | 元数据库过期下载记录清理任务与过期上传会话清理任务 | `true` / `0 */10 * * * *` |
 | `file-hub.thumbnail.enabled` | 是否启用图片/视频缩略图持久化与视频封面抽帧；关闭后视频封面接口返回 400，图片缩略图仍可按需生成，但跳过启动扫描与上传后预生成 | `true` |
 | `file-hub.thumbnail.scan-on-startup` | 启动时是否启动后台线程扫描所有共享目录，预生成图片缩略图和视频封面并清理无效元数据 | `true` |
 | `file-hub.thumbnail.directory` | 缩略图根目录：`images/*.jpg` + `image-metadata.db` 保存图片缩略图与元数据，`covers/*.jpg` + `metadata.db` 保存视频封面与元数据（均独立于 `file-hub.store.type`） | `./metadata/thumbnails` |
@@ -213,8 +218,8 @@ export ANDROID_HOME=/path/to/android-sdk
 | `file-hub.thumbnail.ffmpeg.priority` | 抽帧工具优先级（逗号分隔或 YAML 列表），可选值 `ffmpeg`、`jcodec`，按顺序尝试、前一个失败自动回退下一个；配置未知值或空列表时启动报错 | `ffmpeg,jcodec` |
 | `file-hub.thumbnail.ffmpeg.timeout` | 单次 `ffmpeg` 抽帧超时时间，超时强制结束子进程并视为失败 | `30s` |
 | `logging.file.path` | 应用日志输出目录（由 `logback-spring.xml` 读取），相对路径相对于进程工作目录；可用环境变量 `FILE_HUB_LOG_PATH` 覆盖 | `./logs/` |
-| `file-hub.trash.enabled` / `file-hub.trash.retention-days` | 删除是否先移入回收站（`根/.file-hub/trash`）与自动清理天数；环境变量 `FILE_HUB_TRASH_ENABLED` / `FILE_HUB_TRASH_RETENTION_DAYS` | `true` / `7` |
-| `file-hub.favorites.file` | 收藏数据 JSON 文件（按登录用户隔离）；环境变量 `FILE_HUB_FAVORITES_FILE` | `./metadata/favorites.json` |
+| `file-hub.trash.enabled` / `file-hub.trash.retention-days` | 删除是否先移入回收站（文件在 `根/.file-hub/trash`，元数据在元数据库 `trash_item` 表）与自动清理天数；环境变量 `FILE_HUB_TRASH_ENABLED` / `FILE_HUB_TRASH_RETENTION_DAYS` | `true` / `7` |
+| `file-hub.favorites.file` | 旧收藏 JSON 文件；统一元数据库 `favorite` 表为空时自动导入（原文件保留）；环境变量 `FILE_HUB_FAVORITES_FILE` | `./metadata/favorites.json` |
 | `file-hub.updates.directory` | 客户端自动更新的元数据与资源目录：元数据 `<platform>.json`，资源 `<platform>/<fileName>`；环境变量 `FILE_HUB_UPDATES_DIR` | `./metadata/updates` |
 
 服务端与代理相关的固定配置（`application.yml`）：
@@ -263,7 +268,7 @@ file-hub:
 $env:FILE_HUB_STORE_TYPE = "h2"
 ```
 
-> 多实例部署请使用 Redis；SQLite / H2 仅适合单实例部署（SQLite 连接池固定为 1，H2 为内嵌文件库）。
+> 多实例部署请使用 PostgreSQL 元数据库（认证/下载记录/收藏/回收站共享）；SQLite 仅适合单实例部署（连接池固定为 1）。下载映射仍可选用 Redis。
 > 多实例部署时动态共享目录配置文件应放在各实例都能访问的共享存储上，或只在一个实例开启动态目录管理；页面修改只刷新当前实例内存，不会通知其它实例。
 
 ### 认证与权限控制
@@ -577,6 +582,56 @@ for ($p = 0; $p -lt $init.totalParts; $p++) {
 # 3. 完成
 Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:22222/api/admin/uploads/$uploadId/complete"
 ```
+
+## 元数据库（SQLite / PostgreSQL）
+
+后台服务元数据统一保存在 `MetadataDatabase`（`file-hub.database.type`）：
+
+- **SQLite（默认）**：零配置，单文件 `./metadata/file-hub-meta.db`（或显式 `file-hub.database.sqlite.path`；兼容旧配置见配置表）。开启 WAL、`busy_timeout=5000`、`foreign_keys=ON`，连接池固定 1。适合单实例部署。
+- **PostgreSQL（可选）**：适合多人并发与多实例部署，认证会话、下载记录、收藏、回收站元数据多实例共享。
+
+表结构与迁移由内置 `SchemaMigrator` 管理（版本表 `metadata_schema_version`，幂等 DDL，SQLite/PostgreSQL 共用一套代码，方言差异集中在 `db/DatabaseType.java`）。元数据表：`auth_user`、`auth_root_permission`、`auth_session`、`auth_user_key`、`download_link`、`favorite`、`trash_item`。
+
+**升级旧部署**：首次启动会自动从旧 `auth.db`、旧下载链接库（`store.sqlite.path` 或 `store.h2.path`）、`favorites.json`、回收站 `meta.json` 导入到元数据库（目标表为空才导入，原文件保留作备份）。共享文件、缩略图/封面及 `thumbnail.directory` 下的两个 SQLite 元数据库、动态共享目录 YAML、客户端更新包目录仍保持文件形式。
+
+### PostgreSQL 示例
+
+```yaml
+file-hub:
+  database:
+    type: postgresql
+    url: jdbc:postgresql://127.0.0.1:5432/file_hub
+    username: file_hub
+    password: change-me
+    maximum-pool-size: 10
+```
+
+本地快速起一个 PostgreSQL：
+
+```bash
+docker run -d --name file-hub-pg -p 5432:5432 \
+  -e POSTGRES_DB=file_hub -e POSTGRES_USER=file_hub -e POSTGRES_PASSWORD=change-me \
+  postgres:16
+```
+
+### 从 SQLite 迁移到 PostgreSQL
+
+使用内置迁移命令（`file-hub.migration.source` 触发，迁移完成后自动退出；目标表非空会拒绝执行）：
+
+```bash
+java -jar target/file-hub-0.0.1.jar --spring.main.web-application-type=none \
+  --file-hub.database.type=postgresql \
+  --file-hub.database.url=jdbc:postgresql://127.0.0.1:5432/file_hub \
+  --file-hub.database.username=file_hub --file-hub.database.password=change-me \
+  --file-hub.migration.source=D:/app/file-hub/metadata/file-hub-meta.db \
+  --file-hub.migration.dry-run=true
+```
+
+先 `dry-run=true` 预检各表行数，确认后改为 `false` 执行（可重复运行 dry-run，不会写数据）。回收站文件 payload 仍留在各共享目录 `.file-hub/trash` 中，无需迁移；客户端更新包目录也无需迁移。
+
+### SQLite 备份
+
+停服后直接复制元数据 SQLite 文件即可；不停服可使用 SQLite 的在线备份：`sqlite3 file-hub-meta.db "VACUUM INTO 'backup.db';"`（WAL 模式下请同时保留 `-wal`/`-shm` 或使用该命令生成一致性快照）。
 
 ## 文件管理增强与客户端自动更新
 

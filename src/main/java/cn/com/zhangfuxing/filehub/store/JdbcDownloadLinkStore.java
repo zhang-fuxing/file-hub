@@ -1,7 +1,6 @@
 package cn.com.zhangfuxing.filehub.store;
 
 import cn.com.zhangfuxing.filehub.domain.DownloadLink;
-import org.springframework.beans.factory.InitializingBean;
 import org.springframework.dao.DataAccessException;
 import org.springframework.jdbc.core.JdbcTemplate;
 
@@ -11,29 +10,10 @@ import java.util.List;
 import java.util.Optional;
 
 /**
- * SQLite / H2 共用的 JDBC 存储实现。
+ * 元数据库（SQLite / PostgreSQL；H2 配置下同样落到统一元数据库）的 JDBC 存储实现，
+ * 表结构由 {@code SchemaMigrator} 维护。
  */
-public class JdbcDownloadLinkStore implements DownloadLinkStore, InitializingBean {
-
-    private static final String CREATE_TABLE_SQL = """
-            CREATE TABLE IF NOT EXISTS download_link (
-                code         VARCHAR(32)   PRIMARY KEY,
-                root         VARCHAR(64)   NOT NULL,
-                rel_path     VARCHAR(1024) NOT NULL,
-                file_name    VARCHAR(255),
-                content_type VARCHAR(128),
-                md5          VARCHAR(32),
-                file_size    BIGINT        NOT NULL,
-                created_at   BIGINT        NOT NULL,
-                expire_at    BIGINT        NOT NULL
-            )
-            """;
-
-    private static final String CREATE_INDEX_SQL =
-            "CREATE INDEX IF NOT EXISTS idx_download_link_expire_at ON download_link (expire_at)";
-
-    private static final String CREATE_ROOT_INDEX_SQL =
-            "CREATE INDEX IF NOT EXISTS idx_download_link_root ON download_link (root)";
+public class JdbcDownloadLinkStore implements DownloadLinkStore {
 
     private static final String INSERT_SQL = """
             INSERT INTO download_link
@@ -51,13 +31,6 @@ public class JdbcDownloadLinkStore implements DownloadLinkStore, InitializingBea
 
     public JdbcDownloadLinkStore(DataSource dataSource) {
         this.jdbcTemplate = new JdbcTemplate(dataSource);
-    }
-
-    @Override
-    public void afterPropertiesSet() {
-        jdbcTemplate.execute(CREATE_TABLE_SQL);
-        jdbcTemplate.execute(CREATE_INDEX_SQL);
-        jdbcTemplate.execute(CREATE_ROOT_INDEX_SQL);
     }
 
     @Override

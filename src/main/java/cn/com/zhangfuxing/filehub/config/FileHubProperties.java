@@ -20,6 +20,8 @@ public class FileHubProperties {
 
     private Store store = new Store();
 
+    private Database database = new Database();
+
     private DynamicRoots dynamicRoots = new DynamicRoots();
 
     private List<Root> roots = new ArrayList<>();
@@ -68,6 +70,14 @@ public class FileHubProperties {
 
     public void setStore(Store store) {
         this.store = store;
+    }
+
+    public Database getDatabase() {
+        return database;
+    }
+
+    public void setDatabase(Database database) {
+        this.database = database;
     }
 
     public DynamicRoots getDynamicRoots() {
@@ -327,6 +337,93 @@ public class FileHubProperties {
 
         public void setH2(H2 h2) {
             this.h2 = h2;
+        }
+    }
+
+    /**
+     * 统一元数据库：SQLite（默认，零配置）或 PostgreSQL（可选生产后端）。
+     * 保存认证、下载记录、收藏、回收站等元数据；文件内容仍在共享目录中。
+     */
+    public static class Database {
+
+        /** sqlite | postgresql */
+        private String type = "sqlite";
+
+        /** PostgreSQL JDBC URL，例如 jdbc:postgresql://127.0.0.1:5432/file-hub */
+        private String url = "";
+
+        private String username = "";
+
+        private String password = "";
+
+        /** PostgreSQL 连接池最大连接数；SQLite 固定单连接写入串行化 */
+        private int maximumPoolSize = 10;
+
+        private Sqlite sqlite = new Sqlite();
+
+        public String getType() {
+            return type;
+        }
+
+        public void setType(String type) {
+            this.type = type;
+        }
+
+        public String getUrl() {
+            return url;
+        }
+
+        public void setUrl(String url) {
+            this.url = url;
+        }
+
+        public String getUsername() {
+            return username;
+        }
+
+        public void setUsername(String username) {
+            this.username = username;
+        }
+
+        public String getPassword() {
+            return password;
+        }
+
+        public void setPassword(String password) {
+            this.password = password;
+        }
+
+        public int getMaximumPoolSize() {
+            return maximumPoolSize;
+        }
+
+        public void setMaximumPoolSize(int maximumPoolSize) {
+            this.maximumPoolSize = maximumPoolSize;
+        }
+
+        public Sqlite getSqlite() {
+            return sqlite;
+        }
+
+        public void setSqlite(Sqlite sqlite) {
+            this.sqlite = sqlite;
+        }
+
+        public static class Sqlite {
+
+            /**
+             * 统一元数据 SQLite 文件。留空时兼容旧配置：store.type=sqlite 沿用 store.sqlite.path；
+             * store.type=h2 使用 store.h2.path + "-meta.db"；否则默认 ./metadata/file-hub-meta.db。
+             */
+            private String path = "";
+
+            public String getPath() {
+                return path;
+            }
+
+            public void setPath(String path) {
+                this.path = path;
+            }
         }
     }
 

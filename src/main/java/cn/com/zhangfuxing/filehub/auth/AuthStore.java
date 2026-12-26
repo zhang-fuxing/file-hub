@@ -1,15 +1,7 @@
 package cn.com.zhangfuxing.filehub.auth;
 
-import com.zaxxer.hikari.HikariConfig;
-import com.zaxxer.hikari.HikariDataSource;
+import cn.com.zhangfuxing.filehub.db.MetadataDatabase;
 import org.springframework.jdbc.core.JdbcTemplate;
-import org.springframework.jdbc.support.GeneratedKeyHolder;
-import org.springframework.jdbc.support.KeyHolder;
-
-import java.nio.file.Files;
-import java.nio.file.Path;
-import java.sql.PreparedStatement;
-import java.sql.Statement;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -21,118 +13,14 @@ import java.util.Optional;
  * 认证数据独立存放在 SQLite auth.db，不依赖文件映射使用的 Redis / SQLite / H2 存储类型。
  * 支持单实例部署；若将来多实例共享认证，应改为共享数据库。
  */
-public class AuthStore implements AutoCloseable {
+public class AuthStore {
 
-    private static final String CREATE_USER_TABLE_SQL = """
-            CREATE TABLE IF NOT EXISTS auth_user (
-                id                   INTEGER PRIMARY KEY AUTOINCREMENT,
-                username             VARCHAR(128) NOT NULL COLLATE NOCASE UNIQUE,
-                display_name         VARCHAR(128) NOT NULL DEFAULT '',
-                password_hash        VARCHAR(256) NOT NULL,
-                role                 VARCHAR(16)  NOT NULL,
-                enabled              INTEGER      NOT NULL DEFAULT 1,
-                must_change_password INTEGER      NOT NULL DEFAULT 0,
-                created_at           BIGINT       NOT NULL,
-                last_login_at        BIGINT
-            )
-            """;
-
-    private static final String CREATE_PERMISSION_TABLE_SQL = """
-            CREATE TABLE IF NOT EXISTS auth_root_permission (
-                user_id    INTEGER      NOT NULL,
-                root_name  VARCHAR(128) NOT NULL,
-                permission INTEGER      NOT NULL,
-                PRIMARY KEY (user_id, root_name),
-                FOREIGN KEY (user_id) REFERENCES auth_user(id) ON DELETE CASCADE
-            )
-            """;
-
-    private static final String CREATE_SESSION_TABLE_SQL = """
-            CREATE TABLE IF NOT EXISTS auth_session (
-                token_hash  VARCHAR(64) PRIMARY KEY,
-                user_id     INTEGER     NOT NULL,
-                expires_at  BIGINT      NOT NULL,
-                created_at  BIGINT      NOT NULL,
-                auth_method VARCHAR(16) NOT NULL DEFAULT 'PASSWORD',
-                key_id      INTEGER,
-                FOREIGN KEY (user_id) REFERENCES auth_user(id) ON DELETE CASCADE
-            )
-            """;
-
-    private static final String CREATE_SESSION_INDEX_SQL =
-            "CREATE INDEX IF NOT EXISTS idx_auth_session_user_id ON auth_session (user_id)";
-
-    private static final String CREATE_SESSION_EXPIRES_INDEX_SQL =
-            "CREATE INDEX IF NOT EXISTS idx_auth_session_expires_at ON auth_session (expires_at)";
-
-    private static final String CREATE_USER_KEY_TABLE_SQL = """
-            CREATE TABLE IF NOT EXISTS auth_user_key (
-                id           INTEGER PRIMARY KEY AUTOINCREMENT,
-                user_id      INTEGER      NOT NULL,
-                name         VARCHAR(128) NOT NULL,
-                algorithm    VARCHAR(32)  NOT NULL,
-                public_key   TEXT         NOT NULL,
-                fingerprint  VARCHAR(64)  NOT NULL UNIQUE,
-                created_at   BIGINT       NOT NULL,
-                last_used_at BIGINT,
-                FOREIGN KEY (user_id) REFERENCES auth_user(id) ON DELETE CASCADE
-            )
-            """;
-
-    private static final String CREATE_USER_KEY_USER_INDEX_SQL =
-            "CREATE INDEX IF NOT EXISTS idx_auth_user_key_user_id ON auth_user_key (user_id)";
-
-    private final HikariDataSource dataSource;
+    private final MetadataDatabase database;
     private final JdbcTemplate jdbcTemplate;
 
-    public AuthStore(Path dbFile) {
-        ensureParentDirectory(dbFile);
-        HikariConfig config = new HikariConfig();
-        config.setPoolName("file-hub-auth-sqlite");
-        config.setDriverClassName("org.sqlite.JDBC");
-        config.setJdbcUrl("jdbc:sqlite:" + dbFile.toString().replace('\\', '/'));
-        config.setMaximumPoolSize(1);
-        config.setConnectionTimeout(10_000);
-        this.dataSource = new HikariDataSource(config);
-        this.jdbcTemplate = new JdbcTemplate(dataSource);
-        this.jdbcTemplate.execute("PRAGMA foreign_keys = ON");
-        this.jdbcTemplate.execute(CREATE_USER_TABLE_SQL);
-        this.jdbcTemplate.execute(CREATE_PERMISSION_TABLE_SQL);
-        this.jdbcTemplate.execute(CREATE_SESSION_TABLE_SQL);
-        this.jdbcTemplate.execute(CREATE_SESSION_INDEX_SQL);
-        this.jdbcTemplate.execute(CREATE_SESSION_EXPIRES_INDEX_SQL);
-        migrateSessionColumns();
-        this.jdbcTemplate.execute(CREATE_USER_KEY_TABLE_SQL);
-        this.jdbcTemplate.execute(CREATE_USER_KEY_USER_INDEX_SQL);
-    }
-
-    /**
-     * 兼容旧版 auth.db：已有 auth_session 表时补充公钥登录相关列。
-     */
-    private void migrateSessionColumns() {
-        if (!columnExists("auth_session", "auth_method")) {
-            jdbcTemplate.execute("ALTER TABLE auth_session ADD COLUMN auth_method VARCHAR(16) NOT NULL DEFAULT 'PASSWORD'");
-        }
-        if (!columnExists("auth_session", "key_id")) {
-            jdbcTemplate.execute("ALTER TABLE auth_session ADD COLUMN key_id INTEGER");
-        }
-    }
-
-    private boolean columnExists(String table, String column) {
-        List<String> columns = jdbcTemplate.query("PRAGMA table_info(" + table + ")",
-                (rs, rowNum) -> rs.getString("name"));
-        return columns.stream().anyMatch(column::equalsIgnoreCase);
-    }
-
-    private static void ensureParentDirectory(Path dbFile) {
-        try {
-            Path parent = dbFile.getParent();
-            if (parent != null) {
-                Files.createDirectories(parent);
-            }
-        } catch (Exception e) {
-            throw new IllegalStateException("无法创建认证数据库目录: " + dbFile, e);
-        }
+    public AuthStore(MetadataDatabase database) {
+        this.database = database;
+        this.jdbcTemplate = database.jdbcTemplate();
     }
 
     public synchronized int countUsers() {
@@ -169,35 +57,19 @@ public class AuthStore implements AutoCloseable {
         List<UserRow> rows = jdbcTemplate.query("""
                 SELECT id, username, display_name, password_hash, role, enabled, must_change_password,
                        created_at, last_login_at
-                FROM auth_user WHERE username = ?
+                FROM auth_user WHERE LOWER(username) = LOWER(?)
                 """, (rs, rowNum) -> mapUserRow(rs), username);
         return rows.stream().findFirst();
     }
 
     public synchronized long insertUser(String username, String displayName, String passwordHash,
                                         String role, boolean enabled, boolean mustChangePassword, long createdAt) {
-        KeyHolder keyHolder = new GeneratedKeyHolder();
-        jdbcTemplate.update(connection -> {
-            PreparedStatement ps = connection.prepareStatement("""
-                    INSERT INTO auth_user
-                        (username, display_name, password_hash, role, enabled, must_change_password, created_at)
-                    VALUES (?, ?, ?, ?, ?, ?, ?)
-                    """, Statement.RETURN_GENERATED_KEYS);
-            ps.setString(1, username);
-            ps.setString(2, displayName);
-            ps.setString(3, passwordHash);
-            ps.setString(4, role);
-            ps.setInt(5, enabled ? 1 : 0);
-            ps.setInt(6, mustChangePassword ? 1 : 0);
-            ps.setLong(7, createdAt);
-            return ps;
-        }, keyHolder);
-        Number key = keyHolder.getKey();
-        if (key != null) {
-            return key.longValue();
-        }
-        Long id = jdbcTemplate.queryForObject("SELECT last_insert_rowid()", Long.class);
-        return id == null ? 0L : id;
+        return database.insertReturningId("""
+                INSERT INTO auth_user
+                    (username, display_name, password_hash, role, enabled, must_change_password, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                username, displayName, passwordHash, role, enabled ? 1 : 0, mustChangePassword ? 1 : 0, createdAt);
     }
 
     public synchronized void updateUser(long id, String displayName, String role, boolean enabled) {
@@ -312,26 +184,11 @@ public class AuthStore implements AutoCloseable {
 
     public synchronized long insertUserKey(long userId, String name, String algorithm, String publicKey,
                                            String fingerprint, long createdAt) {
-        KeyHolder keyHolder = new GeneratedKeyHolder();
-        jdbcTemplate.update(connection -> {
-            PreparedStatement ps = connection.prepareStatement("""
-                    INSERT INTO auth_user_key (user_id, name, algorithm, public_key, fingerprint, created_at)
-                    VALUES (?, ?, ?, ?, ?, ?)
-                    """, Statement.RETURN_GENERATED_KEYS);
-            ps.setLong(1, userId);
-            ps.setString(2, name);
-            ps.setString(3, algorithm);
-            ps.setString(4, publicKey);
-            ps.setString(5, fingerprint);
-            ps.setLong(6, createdAt);
-            return ps;
-        }, keyHolder);
-        Number key = keyHolder.getKey();
-        if (key != null) {
-            return key.longValue();
-        }
-        Long id = jdbcTemplate.queryForObject("SELECT last_insert_rowid()", Long.class);
-        return id == null ? 0L : id;
+        return database.insertReturningId("""
+                INSERT INTO auth_user_key (user_id, name, algorithm, public_key, fingerprint, created_at)
+                VALUES (?, ?, ?, ?, ?, ?)
+                """,
+                userId, name, algorithm, publicKey, fingerprint, createdAt);
     }
 
     public synchronized void updateUserKeyLastUsed(long keyId, long lastUsedAt) {
@@ -392,11 +249,6 @@ public class AuthStore implements AutoCloseable {
 
     public synchronized void deleteExpiredSessions(long now) {
         jdbcTemplate.update("DELETE FROM auth_session WHERE expires_at <= ?", now);
-    }
-
-    @Override
-    public void close() {
-        dataSource.close();
     }
 
     private static UserRow mapUserRow(java.sql.ResultSet rs) throws java.sql.SQLException {
