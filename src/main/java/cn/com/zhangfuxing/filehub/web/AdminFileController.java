@@ -8,6 +8,7 @@ import cn.com.zhangfuxing.filehub.exception.DownloadLinkNotFoundException;
 import cn.com.zhangfuxing.filehub.exception.ForbiddenException;
 import cn.com.zhangfuxing.filehub.exception.InvalidDownloadRequestException;
 import cn.com.zhangfuxing.filehub.service.ArchiveService;
+import cn.com.zhangfuxing.filehub.service.AuditService;
 import cn.com.zhangfuxing.filehub.service.DownloadStreamer;
 import cn.com.zhangfuxing.filehub.service.FileBrowserService;
 import cn.com.zhangfuxing.filehub.service.FileOperationService;
@@ -77,6 +78,7 @@ public class AdminFileController {
     private final TrashService trashService;
     private final FileOperationService fileOperationService;
     private final ArchiveService archiveService;
+    private final AuditService auditService;
 
     public AdminFileController(RootPathRegistry rootPathRegistry,
                                FileBrowserService fileBrowserService,
@@ -87,7 +89,8 @@ public class AdminFileController {
                                PermissionService permissionService,
                                TrashService trashService,
                                FileOperationService fileOperationService,
-                               ArchiveService archiveService) {
+                               ArchiveService archiveService,
+                               AuditService auditService) {
         this.rootPathRegistry = rootPathRegistry;
         this.fileBrowserService = fileBrowserService;
         this.streamer = streamer;
@@ -98,6 +101,7 @@ public class AdminFileController {
         this.trashService = trashService;
         this.fileOperationService = fileOperationService;
         this.archiveService = archiveService;
+        this.auditService = auditService;
     }
 
     @GetMapping("/files")
@@ -126,6 +130,8 @@ public class AdminFileController {
         }
         permissionService.requireRoot(request.root(), RootPermission.WRITE);
         FileBrowserService.FileEntry entry = fileBrowserService.createDirectory(request.root(), request.path());
+        auditService.record("FOLDER_CREATE", request.root(), request.path(), entry.name(),
+                AuditService.SUCCESS, null);
         return ResponseEntity.status(HttpStatus.CREATED).body(entry);
     }
 
@@ -135,6 +141,7 @@ public class AdminFileController {
                                        @RequestParam(required = false, defaultValue = "false") boolean recursive) {
         permissionService.requireRoot(root, RootPermission.DELETE);
         trashService.delete(root, path, recursive);
+        auditService.record("FILE_DELETE", root, path, null, AuditService.SUCCESS, "recursive=" + recursive);
         return ResponseEntity.noContent().build();
     }
 
@@ -147,7 +154,11 @@ public class AdminFileController {
             throw new InvalidDownloadRequestException("请求体不能为空");
         }
         permissionService.requireRoot(request.root(), RootPermission.WRITE);
-        return fileOperationService.rename(request.root(), request.path(), request.newName());
+        FileBrowserService.FileEntry renamed = fileOperationService.rename(request.root(), request.path(),
+                request.newName());
+        auditService.record("FILE_RENAME", request.root(), request.path(), request.newName(),
+                AuditService.SUCCESS, null);
+        return renamed;
     }
 
     /**
@@ -167,7 +178,10 @@ public class AdminFileController {
             permissionService.requireRoot(item.root(), RootPermission.WRITE);
             permissionService.requireRoot(item.root(), RootPermission.DELETE);
         }
-        return fileOperationService.move(request.items(), request.targetRoot(), request.targetPath());
+        FileOperationService.OperationResult result = fileOperationService.move(
+                request.items(), request.targetRoot(), request.targetPath());
+        recordTransferred("FILE_MOVE", result, request.targetRoot(), request.targetPath());
+        return result;
     }
 
     /**
@@ -185,7 +199,10 @@ public class AdminFileController {
             }
             permissionService.requireRoot(item.root(), RootPermission.READ);
         }
-        return fileOperationService.copy(request.items(), request.targetRoot(), request.targetPath());
+        FileOperationService.OperationResult result = fileOperationService.copy(
+                request.items(), request.targetRoot(), request.targetPath());
+        recordTransferred("FILE_COPY", result, request.targetRoot(), request.targetPath());
+        return result;
     }
 
     /**
@@ -204,6 +221,8 @@ public class AdminFileController {
         }
         List<ArchiveService.Entry> entries = archiveService.plan(request.items(), null);
         String fileName = archiveService.archiveName();
+        auditService.record("FILE_ARCHIVE", null, null, fileName, AuditService.SUCCESS,
+                "items=" + request.items().size());
         response.setStatus(HttpStatus.OK.value());
         response.setContentType("application/zip");
         response.setHeader(HttpHeaders.CONTENT_DISPOSITION,
@@ -251,7 +270,27 @@ public class AdminFileController {
                 failed.add(new BatchDeleteResponse.FailedItem(item.root(), item.path(), errorCode(e), errorMessage(e)));
             }
         }
+        for (BatchDeleteResponse.DeletedItem item : deleted) {
+            auditService.record("FILE_DELETE", item.root(), item.path(), null, AuditService.SUCCESS,
+                    request.recursiveEnabled() ? "批量删除 recursive=true" : "批量删除");
+        }
+        for (BatchDeleteResponse.FailedItem item : failed) {
+            auditService.record("FILE_DELETE", item.root(), item.path(), null, AuditService.FAILURE,
+                    item.code() + ": " + item.message());
+        }
         return new BatchDeleteResponse(deleted, failed);
+    }
+
+    private void recordTransferred(String action, FileOperationService.OperationResult result,
+                                   String targetRoot, String targetPath) {
+        String target = targetRoot + (targetPath == null || targetPath.isBlank() ? "" : "/" + targetPath);
+        for (FileOperationService.CompletedItem item : result.completed()) {
+            auditService.record(action, item.root(), item.path(), target, AuditService.SUCCESS, null);
+        }
+        for (FileOperationService.FailedItem item : result.failed()) {
+            auditService.record(action, item.root(), item.path(), target, AuditService.FAILURE,
+                    item.code() + ": " + item.message());
+        }
     }
 
     private static int pathDepth(String path) {

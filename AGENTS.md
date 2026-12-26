@@ -68,6 +68,8 @@ FileHub（原名 `download-service`，已重命名并迁移）不是一个单纯
 | 分享链接管理（创建/复制/撤销/列表） | ✅ | ✅ 分享弹窗 | ✅ 更多菜单分享 + 工具中心分享管理 |
 | 客户端检查更新（版本对比 + 下载安装） | ✅ `metadata/updates` | ✅ 更新管理 | ✅ 启动检查 + 更多菜单检查更新（桌面端工具中心） |
 | 音频播放 / 文本预览 / PDF 等外部打开 | — | — | ✅ 安卓端内置音频播放器、文本预览、外部文档交给系统应用；桌面端文本预览 + 系统默认应用打开 |
+| 审计日志（登录/文件/回收站/分享/用户权限/更新发布） | ✅ `audit_log` 表 + `GET/DELETE /api/admin/audit` | ✅ 顶栏「审计」弹窗（筛选、分页、清空） | —（管理功能仅 Web） |
+| 存储面板（容量/类型分布/回收站占用/最大文件） | ✅ `GET /api/admin/storage/overview` | ✅ 顶栏「存储」弹窗（重新统计） | —（管理功能仅 Web） |
 
 ---
 
@@ -202,6 +204,7 @@ Copy-Item 'app\build\outputs\apk\debug\file-hub-client-v1.9.0-debug.apk' `
 | 下载、HEAD、Range、If-Range、限速 | `web/DownloadController.java`、`service/DownloadStreamer.java`、`domain/DownloadTarget.java` | `service/DownloadStreamer` 与 Web/Android 下载逻辑（Android `FileHubApi.kt`、`ui/AppViewModel.kt`） | `AbstractFileHubApiTest`、`SyncFileHubApiTest`、`DownloadStreamerTest` |
 | 存储切换/Redis/SQLite/H2 | `store/DownloadLinkStore.java`、`JdbcDownloadLinkStore.java`、`RedisDownloadLinkStore.java`、`config/StoreConfiguration.java` | — | `SqliteFileHubApiTest`、`H2FileHubApiTest`、`RedisFileHubApiTest` |
 | 统一元数据库（SQLite/PostgreSQL）与迁移 | `db/DatabaseType.java`、`MetadataDatabase.java`、`DatabaseConfiguration.java`、`SchemaMigrator.java`、`LegacyDataImporter.java`、`MetadataMigrator.java`、`MetadataMigrationRunner.java`、`TrashRepository.java` | — | `DatabaseBasicsTest`、`LegacyAuthImportTest`、`LegacyDownloadLinkImportTest`、`LegacyFavoritesImportTest`、`LegacyTrashImportApiTest`、`MetadataMigratorTest` |
+| 审计日志与存储面板 | `service/AuditService.java`、`service/AuditLogCleanupJob.java`、`service/StorageStatsService.java`、`web/AuditController.java`、`web/StorageController.java` | — | `AuditLogApiTest`、`StorageOverviewApiTest`、`AuthApiTest` |
 | 分片上传、断点、清理 | `service/UploadService.java`、`web/AdminUploadController.java`、`service/UploadCleanupJob.java` | Web `src/uploadStore.js`、`src/api.js`、`src/App.vue`；Android `data/UploadTaskStore.kt`、`data/FileHubApi.kt`、`ui/AppViewModel.kt` | `AdminFileUploadApiTest` |
 | 文件浏览、搜索、排序、新建/删除 | `service/FileBrowserService.java`、`web/AdminFileController.java`、`service/UploadService`（删除级联） | Web `src/App.vue`；Android `ui/screens/BrowserScreen.kt`、`ui/AppViewModel.kt` | `AdminFileBrowseSearchTest`、`AdminFileUploadApiTest` |
 | 共享目录静态配置、缺失策略 | `config/RootPathRegistry.java`、`config/FileHubProperties.java`、`config/StartupConfigValidator.java` | Web 虚拟根目录 `/` 与共享目录管理；Android `ui/screens/ServerConfigScreen.kt`、`RootsManageScreen.kt` | `RootMissingPolicyTest`、`DynamicRootStartupTest` |
@@ -349,11 +352,20 @@ Android 客户端（用户对交互有明确要求）：
 ### 6.11 统一元数据库与 PostgreSQL 支持（2026-12-26）
 
 - **数据源**：`DatabaseConfiguration` 创建唯一 `metadataDataSource` 与 `MetadataDatabase`（包装 Hikari + JdbcTemplate + 方言）。SQLite 路径解析：`file-hub.database.sqlite.path` 显式配置 > `store.type=sqlite` 的 `store.sqlite.path` > `store.type=h2` 的 `store.h2.path + "-meta.db"` > `./metadata/file-hub-meta.db`。PostgreSQL 必须配置 `file-hub.database.url`，用户名/密码/连接池来自 `file-hub.database.*`。
-- **表结构**：`SchemaMigrator` 版本迁移（v1 baseline、v2 auth、v3 download_link、v4 favorites_and_trash），版本记录在 `metadata_schema_version`。SQLite 自增用 `INTEGER PRIMARY KEY AUTOINCREMENT`，PostgreSQL 用 `BIGSERIAL PRIMARY KEY`；用户名唯一索引用 `LOWER(username)` 表达式索引（两种数据库通用）；插入返回主键统一走 `MetadataDatabase.insertReturningId`（PostgreSQL `RETURNING id`）。新增表/列时在 `SchemaMigrator` 追加新版本，不要改已发布版本。
+- **表结构**：`SchemaMigrator` 版本迁移（v1 baseline、v2 auth、v3 download_link、v4 favorites_and_trash、v5 audit_log），版本记录在 `metadata_schema_version`。SQLite 自增用 `INTEGER PRIMARY KEY AUTOINCREMENT`，PostgreSQL 用 `BIGSERIAL PRIMARY KEY`；用户名唯一索引用 `LOWER(username)` 表达式索引（两种数据库通用）；插入返回主键统一走 `MetadataDatabase.insertReturningId`（PostgreSQL `RETURNING id`）。新增表/列时在 `SchemaMigrator` 追加新版本，不要改已发布版本。
 - **旧数据导入**：`LegacyDataImporter` 在元数据库初始化后自动执行（幂等：目标表为空才导入，原文件保留）：`auth.db` → auth_* 表（PostgreSQL 导入后 `setval` 重置序列）；旧 `store.sqlite.path`/`store.h2.path` 的 `download_link` → `download_link`；`favorites.json` → `favorite`。回收站旧 `meta.json` 由 `TrashService` 按根目录首次访问时惰性导入 `trash_item`。
 - **回收站存储**：`trash_item` 为元数据主存储，`TrashService` 同时写 `meta.json` 作为降级备份；`payload` 文件保持在 `根/.file-hub/trash/<id>/payload`。`list`/`find` 时清理缺失 payload 的数据库行；删除/还原/永久删除/清空/过期清理都同步数据库。
 - **一次性迁移命令**：配置 `file-hub.migration.source=<SQLite 元数据库路径>` 时 `MetadataMigrationRunner` 启动后把源库所有表数据复制到当前目标元数据库（支持 `file-hub.migration.dry-run=true` 只统计），目标表非空拒绝执行；完成后退出进程。命令示例见 README。
 - **保留文件形式的数据**：共享文件、缩略图/封面及 `thumbnail.directory` 下的两个 SQLite 元数据、动态共享目录 YAML、回收站 payload、客户端更新包与元数据（`metadata/updates`）不并入统一元数据库。
+
+### 6.12 审计日志与存储面板（2026-12-26）
+
+- **表结构**：`SchemaMigrator` v5 `audit_log`（`id` 自增主键、`occurred_at` 毫秒、`actor`、`actor_role`、`action`、`root`、`path`、`target`、`outcome`、`detail`、`client_ip`；索引 `occurred_at/action/actor/root`）。`MetadataMigrator.TABLES` 已包含该表，旧源库缺表按空表处理。
+- **AuditService**：`record(action, root, path, target, outcome, detail)` 自动解析当前登录用户（认证关闭为 `default/SYSTEM`）；`recordAs(...)` 用于登录成功/失败等尚无会话场景；`outcome` 取值 `SUCCESS`/`FAILURE`/`DENIED`；`clientIp` 优先 `X-Forwarded-For` 首段，其次 `X-Real-IP`，最后 `remoteAddr`；写入失败仅告警不影响业务。新增敏感操作时在对应控制器调用 `AuditService.record`（遵循“谁变更谁记录”，不要放进 Service 以免内部调用重复记录）。
+- **已挂钩操作**：`AuthController`（LOGIN/LOGOUT/KEY_LOGIN/PASSWORD_CHANGE/KEY_REGISTER/KEY_DELETE）、`AdminUserController`（USER_CREATE/UPDATE/DELETE/RESET_PASSWORD/CLEAR_KEYS、PERMISSION_UPDATE）、`AdminFileController`（FOLDER_CREATE、FILE_DELETE/RENAME/MOVE/COPY/ARCHIVE，批量操作逐项记录成功与失败）、`AdminUploadController.complete`（FILE_UPLOAD）、`TrashController`（TRASH_RESTORE/PURGE/EMPTY）、`ShareController`（SHARE_CREATE/REVOKE）、`AdminRootController`（ROOT_CREATE/UPDATE/DELETE）、`AppUpdateController`（APP_UPDATE_PUBLISH/META/DELETE）、`AuditController.clear`（AUDIT_CLEAR）。
+- **查询与清理**：`GET /api/admin/audit`（仅管理员，`action/actor/root/outcome/from/to/keyword/page/size`，`size` 最大 200，`keyword` 模糊匹配 user/root/path/target/detail，`LIKE` 通配符已转义）；`DELETE /api/admin/audit[?before=毫秒]` 清空后补记一条 AUDIT_CLEAR；`AuditLogCleanupJob` 按 `file-hub.audit.retention-days`（`<=0` 不清理，默认 90 天）随 `file-hub.cleanup.cron` 清理。
+- **存储面板**：`StorageStatsService` 遍历各共享根（跳过根下 `.file-hub`，回收站单独统计 `trashSize/trashFiles`，不跟随符号链接，不可访问路径跳过；不存在的共享根 `available=false`），输出各根及汇总的 `size/files/directories/types`（类型使用 `FileTypes.classify`：image/video/audio/document/archive/other）、磁盘 `freeSpace/totalSpace` 与全局最大 10 个文件；结果按 `file-hub.storage.cache-seconds`（默认 60 秒）缓存，`GET /api/admin/storage/overview?refresh=true` 强制重算；仅管理员可访问。
+- **Web**：`frontend/src/App.vue` 顶栏新增管理员按钮「存储」「审计」（`adminApi.storageOverview / audit / clearAudit`），对应 `.storage-modal` 与 `.audit-modal` 弹窗；`AppIcon.vue` 新增 `storage`、`audit` 图标。
 
 ## 7. HTTP 接口速查
 

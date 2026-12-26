@@ -4,6 +4,7 @@ import cn.com.zhangfuxing.filehub.auth.PermissionService;
 import cn.com.zhangfuxing.filehub.auth.RootPermission;
 import cn.com.zhangfuxing.filehub.exception.DownloadLinkNotFoundException;
 import cn.com.zhangfuxing.filehub.exception.InvalidDownloadRequestException;
+import cn.com.zhangfuxing.filehub.service.AuditService;
 import cn.com.zhangfuxing.filehub.service.TrashService;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.DeleteMapping;
@@ -27,10 +28,13 @@ public class TrashController {
 
     private final TrashService trashService;
     private final PermissionService permissionService;
+    private final AuditService auditService;
 
-    public TrashController(TrashService trashService, PermissionService permissionService) {
+    public TrashController(TrashService trashService, PermissionService permissionService,
+                           AuditService auditService) {
         this.trashService = trashService;
         this.permissionService = permissionService;
+        this.auditService = auditService;
     }
 
     @GetMapping
@@ -43,7 +47,9 @@ public class TrashController {
     public TrashService.TrashItem restore(@PathVariable String id) {
         TrashService.TrashItem item = requireItem(id);
         permissionService.requireRoot(item.root(), RootPermission.WRITE);
-        return trashService.restore(id);
+        TrashService.TrashItem restored = trashService.restore(id);
+        auditService.record("TRASH_RESTORE", item.root(), item.originalPath(), id, AuditService.SUCCESS, null);
+        return restored;
     }
 
     @DeleteMapping("/{id}")
@@ -51,6 +57,7 @@ public class TrashController {
         TrashService.TrashItem item = requireItem(id);
         permissionService.requireRoot(item.root(), RootPermission.DELETE);
         trashService.purge(id);
+        auditService.record("TRASH_PURGE", item.root(), item.originalPath(), id, AuditService.SUCCESS, null);
         return ResponseEntity.noContent().build();
     }
 
@@ -62,6 +69,7 @@ public class TrashController {
         String rootName = request.root().trim();
         permissionService.requireRoot(rootName, RootPermission.DELETE);
         int removed = trashService.empty(rootName);
+        auditService.record("TRASH_EMPTY", rootName, null, null, AuditService.SUCCESS, "removed=" + removed);
         return Map.of("root", rootName, "removed", removed);
     }
 

@@ -3,6 +3,7 @@ package cn.com.zhangfuxing.filehub.web;
 import cn.com.zhangfuxing.filehub.auth.PermissionService;
 import cn.com.zhangfuxing.filehub.auth.RootPermission;
 import cn.com.zhangfuxing.filehub.exception.InvalidDownloadRequestException;
+import cn.com.zhangfuxing.filehub.service.AuditService;
 import cn.com.zhangfuxing.filehub.service.UploadService;
 import jakarta.servlet.http.HttpServletRequest;
 import org.springframework.http.HttpStatus;
@@ -28,10 +29,13 @@ public class AdminUploadController {
 
     private final UploadService uploadService;
     private final PermissionService permissionService;
+    private final AuditService auditService;
 
-    public AdminUploadController(UploadService uploadService, PermissionService permissionService) {
+    public AdminUploadController(UploadService uploadService, PermissionService permissionService,
+                                 AuditService auditService) {
         this.uploadService = uploadService;
         this.permissionService = permissionService;
+        this.auditService = auditService;
     }
 
     @PostMapping
@@ -67,7 +71,10 @@ public class AdminUploadController {
     @PostMapping("/{uploadId}/complete")
     public UploadService.UploadedFileInfo complete(@PathVariable String uploadId) {
         requireUploadWrite(uploadId);
-        return uploadService.complete(uploadId);
+        UploadService.UploadedFileInfo info = uploadService.complete(uploadId);
+        auditService.record("FILE_UPLOAD", info.root(), info.path(), info.fileName(),
+                AuditService.SUCCESS, "size=" + info.size());
+        return info;
     }
 
     @DeleteMapping("/{uploadId}")

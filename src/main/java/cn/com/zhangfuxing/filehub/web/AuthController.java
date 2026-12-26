@@ -5,6 +5,7 @@ import cn.com.zhangfuxing.filehub.auth.AuthUser;
 import cn.com.zhangfuxing.filehub.config.FileHubProperties;
 import cn.com.zhangfuxing.filehub.exception.ForbiddenException;
 import cn.com.zhangfuxing.filehub.exception.InvalidDownloadRequestException;
+import cn.com.zhangfuxing.filehub.service.AuditService;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import org.springframework.http.HttpHeaders;
@@ -28,10 +29,12 @@ public class AuthController {
 
     private final AuthService authService;
     private final FileHubProperties properties;
+    private final AuditService auditService;
 
-    public AuthController(AuthService authService, FileHubProperties properties) {
+    public AuthController(AuthService authService, FileHubProperties properties, AuditService auditService) {
         this.authService = authService;
         this.properties = properties;
+        this.auditService = auditService;
     }
 
     @GetMapping("/status")
@@ -49,7 +52,16 @@ public class AuthController {
         if (request == null) {
             throw new InvalidDownloadRequestException("请求体不能为空");
         }
-        AuthService.LoginResult result = authService.login(request.username(), request.password());
+        AuthService.LoginResult result;
+        try {
+            result = authService.login(request.username(), request.password());
+        } catch (RuntimeException e) {
+            auditService.recordAs(request.username(), null, "LOGIN", null, null, null,
+                    AuditService.FAILURE, e.getMessage());
+            throw e;
+        }
+        auditService.recordAs(result.user().username(), result.user().role(), "LOGIN", null, null, null,
+                AuditService.SUCCESS, "密码登录");
         writeSessionCookie(servletRequest, servletResponse, result.token(),
                 properties.getAuth().getSessionTtl().toSeconds());
         return ResponseEntity.ok(result);
@@ -57,8 +69,20 @@ public class AuthController {
 
     @PostMapping("/logout")
     public ResponseEntity<Void> logout(HttpServletRequest request, HttpServletResponse response) {
+        AuthUser current = null;
+        if (authService.isEnabled()) {
+            try {
+                current = authService.currentUser();
+            } catch (RuntimeException ignored) {
+                // 会话已失效时仍允许退出
+            }
+        }
         authService.logout(request);
         writeSessionCookie(request, response, "", 0);
+        if (current != null) {
+            auditService.recordAs(current.username(), current.role(), "LOGOUT", null, null, null,
+                    AuditService.SUCCESS, null);
+        }
         return ResponseEntity.status(HttpStatus.NO_CONTENT).build();
     }
 
@@ -80,6 +104,7 @@ public class AuthController {
         }
         AuthUser user = authService.currentUser();
         authService.changePassword(user.id(), request.currentPassword(), request.newPassword());
+        auditService.record("PASSWORD_CHANGE", null, null, user.username(), AuditService.SUCCESS, null);
         return ResponseEntity.noContent().build();
     }
 
@@ -99,6 +124,8 @@ public class AuthController {
         }
         AuthService.KeyView created = authService.registerKey(
                 authService.currentUser().id(), request.name(), request.publicKey());
+        auditService.record("KEY_REGISTER", null, null, created.name(), AuditService.SUCCESS,
+                "fingerprint=" + created.fingerprint());
         return ResponseEntity.status(HttpStatus.CREATED).body(created);
     }
 
@@ -106,6 +133,7 @@ public class AuthController {
     public ResponseEntity<Void> deleteKey(@PathVariable long id) {
         requireAuthEnabled();
         authService.deleteKey(authService.currentUser().id(), id);
+        auditService.record("KEY_DELETE", null, null, "key#" + id, AuditService.SUCCESS, null);
         return ResponseEntity.noContent().build();
     }
 
@@ -126,8 +154,17 @@ public class AuthController {
         if (request == null) {
             throw new InvalidDownloadRequestException("请求体不能为空");
         }
-        AuthService.LoginResult result = authService.loginWithKey(
-                request.username(), request.keyId(), request.challengeId(), request.signature());
+        AuthService.LoginResult result;
+        try {
+            result = authService.loginWithKey(
+                    request.username(), request.keyId(), request.challengeId(), request.signature());
+        } catch (RuntimeException e) {
+            auditService.recordAs(request.username(), null, "KEY_LOGIN", null, null,
+                    "key#" + request.keyId(), AuditService.FAILURE, e.getMessage());
+            throw e;
+        }
+        auditService.recordAs(result.user().username(), result.user().role(), "KEY_LOGIN", null, null,
+                "key#" + request.keyId(), AuditService.SUCCESS, "密钥登录");
         writeSessionCookie(servletRequest, servletResponse, result.token(),
                 properties.getAuth().getSessionTtl().toSeconds());
         return ResponseEntity.ok(result);

@@ -220,6 +220,8 @@ export ANDROID_HOME=/path/to/android-sdk
 | `logging.file.path` | 应用日志输出目录（由 `logback-spring.xml` 读取），相对路径相对于进程工作目录；可用环境变量 `FILE_HUB_LOG_PATH` 覆盖 | `./logs/` |
 | `file-hub.trash.enabled` / `file-hub.trash.retention-days` | 删除是否先移入回收站（文件在 `根/.file-hub/trash`，元数据在元数据库 `trash_item` 表）与自动清理天数；环境变量 `FILE_HUB_TRASH_ENABLED` / `FILE_HUB_TRASH_RETENTION_DAYS` | `true` / `7` |
 | `file-hub.favorites.file` | 旧收藏 JSON 文件；统一元数据库 `favorite` 表为空时自动导入（原文件保留）；环境变量 `FILE_HUB_FAVORITES_FILE` | `./metadata/favorites.json` |
+| `file-hub.audit.enabled` / `file-hub.audit.retention-days` | 是否记录审计日志与保留天数（`<=0` 表示永久保留不自动清理）；环境变量 `FILE_HUB_AUDIT_ENABLED` / `FILE_HUB_AUDIT_RETENTION_DAYS` | `true` / `90` |
+| `file-hub.storage.cache-seconds` | 存储面板统计结果缓存秒数（`refresh=true` 时强制重算）；环境变量 `FILE_HUB_STORAGE_CACHE_SECONDS` | `60` |
 | `file-hub.updates.directory` | 客户端自动更新的元数据与资源目录：元数据 `<platform>.json`，资源 `<platform>/<fileName>`；环境变量 `FILE_HUB_UPDATES_DIR` | `./metadata/updates` |
 
 服务端与代理相关的固定配置（`application.yml`）：
@@ -649,6 +651,28 @@ metadata/updates/
 ```
 
   Android 客户端启动后自动检查 `GET /api/app-updates/android`，`versionCode` 更大时提示下载并调用系统安装（首次需允许安装未知来源应用）；桌面端在「检查更新」中按当前系统平台检查并下载，随后由系统打开安装包。
+
+## 审计日志与存储面板
+
+### 审计日志（仅管理员可查看）
+
+后台会记录关键操作到元数据库 `audit_log` 表，可在 Web 管理页顶栏「审计」弹窗中按操作类型、结果、用户、共享目录、关键字筛选与分页查看，也可调用接口：
+
+- `GET /api/admin/audit?action=&actor=&root=&outcome=&from=&to=&keyword=&page=1&size=50`：分页查询，最新在前；`from` / `to` 为毫秒时间戳，`size` 最大 200。
+- `DELETE /api/admin/audit[?before=毫秒时间戳]`：清空全部或清空指定时间之前的日志（清空后补记一条 `AUDIT_CLEAR`）。
+
+已记录的操作：`LOGIN` / `LOGOUT` / `KEY_LOGIN` / `PASSWORD_CHANGE` / `KEY_REGISTER` / `KEY_DELETE`、`USER_CREATE` / `USER_UPDATE` / `USER_DELETE` / `USER_RESET_PASSWORD` / `USER_CLEAR_KEYS` / `PERMISSION_UPDATE`、`FOLDER_CREATE`、`FILE_UPLOAD` / `FILE_DELETE` / `FILE_RENAME` / `FILE_MOVE` / `FILE_COPY` / `FILE_ARCHIVE`、`TRASH_RESTORE` / `TRASH_PURGE` / `TRASH_EMPTY`、`SHARE_CREATE` / `SHARE_REVOKE`、`ROOT_CREATE` / `ROOT_UPDATE` / `ROOT_DELETE`、`APP_UPDATE_PUBLISH` / `APP_UPDATE_META` / `APP_UPDATE_DELETE`、`AUDIT_CLEAR`。每条记录包含操作者、角色、对象（共享目录 / 路径 / 目标）、结果（成功 / 失败 / 拒绝）、详情与来源 IP（优先取 `X-Forwarded-For` 首段，其次 `X-Real-IP`）。
+
+过期日志由清理任务按 `file-hub.audit.retention-days`（默认 90 天）自动删除；`file-hub.audit.enabled=false` 可关闭记录。写入失败只记日志，不影响业务操作。
+
+### 存储面板（仅管理员可查看）
+
+Web 管理页顶栏「存储」弹窗展示各共享目录的占用统计：
+
+- `GET /api/admin/storage/overview`：返回总占用、文件/目录数、回收站占用、各共享目录明细与磁盘剩余空间、按类型（图片 / 视频 / 音频 / 文档 / 压缩包 / 其他）分布，以及全局最大 10 个文件；结果按 `file-hub.storage.cache-seconds`（默认 60 秒）缓存。
+- `GET /api/admin/storage/overview?refresh=true`：忽略缓存重新遍历统计。
+
+统计时跳过各共享根目录下的 `.file-hub`（回收站单独统计），不跟随符号链接；不可访问的目录会跳过，不存在的共享目录标记为不可用。
 
 ## 单端口反向代理部署
 

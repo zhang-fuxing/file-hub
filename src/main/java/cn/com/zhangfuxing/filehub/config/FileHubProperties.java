@@ -48,6 +48,10 @@ public class FileHubProperties {
 
     private Favorites favorites = new Favorites();
 
+    private Audit audit = new Audit();
+
+    private Storage storage = new Storage();
+
     public String getBaseUrl() {
         return baseUrl;
     }
@@ -182,6 +186,65 @@ public class FileHubProperties {
 
     public void setFavorites(Favorites favorites) {
         this.favorites = favorites;
+    }
+
+    public Audit getAudit() {
+        return audit;
+    }
+
+    public void setAudit(Audit audit) {
+        this.audit = audit;
+    }
+
+    public Storage getStorage() {
+        return storage;
+    }
+
+    public void setStorage(Storage storage) {
+        this.storage = storage;
+    }
+
+    /**
+     * 审计日志：记录登录、文件变更、回收站、分享、用户/权限与更新发布等关键操作。
+     */
+    public static class Audit {
+
+        private boolean enabled = true;
+
+        /** 保留天数，小于等于 0 表示永久保留（不自动清理）。 */
+        private int retentionDays = 90;
+
+        public boolean isEnabled() {
+            return enabled;
+        }
+
+        public void setEnabled(boolean enabled) {
+            this.enabled = enabled;
+        }
+
+        public int getRetentionDays() {
+            return retentionDays;
+        }
+
+        public void setRetentionDays(int retentionDays) {
+            this.retentionDays = retentionDays;
+        }
+    }
+
+    /**
+     * 存储面板：统计各共享目录占用，结果缓存若干秒。
+     */
+    public static class Storage {
+
+        private int cacheSeconds = 60;
+
+        public int getCacheSeconds() {
+            return cacheSeconds;
+        }
+
+        public void setCacheSeconds(int cacheSeconds) {
+            this.cacheSeconds = cacheSeconds;
+        }
     }
 
     /**

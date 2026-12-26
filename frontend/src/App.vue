@@ -2229,6 +2229,166 @@ function closeDrawer() {
   uploadState.drawerOpen = false
 }
 
+
+// ---------- 审计日志 ----------
+const AUDIT_ACTION_LABELS = {
+  LOGIN: '登录',
+  LOGOUT: '退出登录',
+  KEY_LOGIN: '密钥登录',
+  PASSWORD_CHANGE: '修改密码',
+  KEY_REGISTER: '绑定登录密钥',
+  KEY_DELETE: '删除登录密钥',
+  USER_CREATE: '创建用户',
+  USER_UPDATE: '修改用户',
+  USER_DELETE: '删除用户',
+  USER_RESET_PASSWORD: '重置用户密码',
+  USER_CLEAR_KEYS: '清空用户密钥',
+  PERMISSION_UPDATE: '修改目录权限',
+  FOLDER_CREATE: '新建目录',
+  FILE_UPLOAD: '上传文件',
+  FILE_DELETE: '删除文件',
+  FILE_RENAME: '重命名',
+  FILE_MOVE: '移动',
+  FILE_COPY: '复制',
+  FILE_ARCHIVE: '打包下载',
+  TRASH_RESTORE: '还原回收站条目',
+  TRASH_PURGE: '永久删除',
+  TRASH_EMPTY: '清空回收站',
+  SHARE_CREATE: '创建分享',
+  SHARE_REVOKE: '撤销分享',
+  ROOT_CREATE: '新增共享目录',
+  ROOT_UPDATE: '修改共享目录',
+  ROOT_DELETE: '删除共享目录',
+  APP_UPDATE_PUBLISH: '发布客户端更新',
+  APP_UPDATE_META: '更新版本说明',
+  APP_UPDATE_DELETE: '删除客户端更新',
+  AUDIT_CLEAR: '清空审计日志'
+}
+const AUDIT_OUTCOME_LABELS = { SUCCESS: '成功', FAILURE: '失败', DENIED: '拒绝' }
+
+const auditDialog = reactive({
+  visible: false,
+  loading: false,
+  clearing: false,
+  error: '',
+  items: [],
+  total: 0,
+  page: 1,
+  size: 30,
+  action: '',
+  outcome: '',
+  actor: '',
+  root: '',
+  keyword: ''
+})
+const auditTotalPages = computed(() => Math.max(1, Math.ceil(auditDialog.total / auditDialog.size)))
+
+function openAuditDialog() {
+  auditDialog.visible = true
+  auditDialog.error = ''
+  loadAuditLogs(1)
+}
+
+function closeAuditDialog() {
+  if (auditDialog.clearing) return
+  auditDialog.visible = false
+}
+
+async function loadAuditLogs(page = auditDialog.page) {
+  auditDialog.loading = true
+  auditDialog.error = ''
+  auditDialog.page = Math.max(1, page)
+  try {
+    const params = { page: auditDialog.page, size: auditDialog.size }
+    if (auditDialog.action) params.action = auditDialog.action
+    if (auditDialog.outcome) params.outcome = auditDialog.outcome
+    if (auditDialog.actor.trim()) params.actor = auditDialog.actor.trim()
+    if (auditDialog.root.trim()) params.root = auditDialog.root.trim()
+    if (auditDialog.keyword.trim()) params.keyword = auditDialog.keyword.trim()
+    const result = await adminApi.audit(params)
+    auditDialog.items = result?.items || []
+    auditDialog.total = result?.total || 0
+  } catch (error) {
+    auditDialog.error = error.message || '加载审计日志失败'
+  } finally {
+    auditDialog.loading = false
+  }
+}
+
+function searchAuditLogs() {
+  loadAuditLogs(1)
+}
+
+function resetAuditFilters() {
+  auditDialog.action = ''
+  auditDialog.outcome = ''
+  auditDialog.actor = ''
+  auditDialog.root = ''
+  auditDialog.keyword = ''
+  loadAuditLogs(1)
+}
+
+async function clearAuditLogs() {
+  if (auditDialog.clearing) return
+  if (!window.confirm('确定清空全部审计日志？此操作不可恢复。')) return
+  auditDialog.clearing = true
+  auditDialog.error = ''
+  try {
+    await adminApi.clearAudit()
+    await loadAuditLogs(1)
+    showToast('审计日志已清空')
+  } catch (error) {
+    auditDialog.error = error.message || '清空审计日志失败'
+  } finally {
+    auditDialog.clearing = false
+  }
+}
+
+// ---------- 存储面板 ----------
+const STORAGE_TYPES = [
+  { key: 'image', label: '图片' },
+  { key: 'video', label: '视频' },
+  { key: 'audio', label: '音频' },
+  { key: 'document', label: '文档' },
+  { key: 'archive', label: '压缩包' },
+  { key: 'other', label: '其他' }
+]
+const storageDialog = reactive({ visible: false, loading: false, error: '', data: null })
+
+function openStorageDialog() {
+  storageDialog.visible = true
+  loadStorageOverview(false)
+}
+
+function closeStorageDialog() {
+  if (storageDialog.loading && !storageDialog.data) return
+  storageDialog.visible = false
+}
+
+async function loadStorageOverview(refresh = false) {
+  storageDialog.loading = true
+  storageDialog.error = ''
+  try {
+    storageDialog.data = await adminApi.storageOverview(refresh)
+  } catch (error) {
+    storageDialog.error = error.message || '加载存储统计失败'
+  } finally {
+    storageDialog.loading = false
+  }
+}
+
+function diskUsagePercent(root) {
+  if (!root || !root.totalSpace) return 0
+  return Math.min(100, Math.round(((root.totalSpace - root.freeSpace) / root.totalSpace) * 100))
+}
+
+function typePercent(root, key) {
+  const total = root?.size || 0
+  const size = root?.types?.[key]?.size || 0
+  if (!total) return 0
+  return Math.min(100, Math.round((size / total) * 100))
+}
+
 function handleKeydown(event) {
   if (event.key !== 'Escape') return
   if (newFolderModal.value) closeNewFolder()
@@ -2241,6 +2401,8 @@ function handleKeydown(event) {
   else if (shareDialog.visible) closeShareDialog()
   else if (trashDialog.visible) closeTrashDialog()
   else if (updateDialog.visible) closeUpdateDialog()
+  else if (auditDialog.visible) closeAuditDialog()
+  else if (storageDialog.visible) closeStorageDialog()
   else if (uploadState.drawerOpen) closeDrawer()
 }
 
@@ -2367,6 +2529,14 @@ onBeforeUnmount(() => {
         <button v-if="isAdmin" class="btn ghost icon-only-mobile" title="客户端更新管理" @click="openUpdateDialog">
           <AppIcon name="refresh" :size="18" />
           <span class="btn-label">更新</span>
+        </button>
+        <button v-if="isAdmin" class="btn ghost icon-only-mobile" title="存储面板" @click="openStorageDialog">
+          <AppIcon name="storage" :size="18" />
+          <span class="btn-label">存储</span>
+        </button>
+        <button v-if="isAdmin" class="btn ghost icon-only-mobile" title="审计日志" @click="openAuditDialog">
+          <AppIcon name="audit" :size="18" />
+          <span class="btn-label">审计</span>
         </button>
         <div v-if="authState.enabled && authState.user" class="account-area">
           <span class="account-chip" :title="`${authState.user.username} · ${authState.user.role === 'ADMIN' ? '管理员' : '普通用户'}`">
@@ -3727,6 +3897,171 @@ onBeforeUnmount(() => {
         </div>
         <div class="modal-actions">
           <button class="btn ghost" :disabled="updateDialog.uploading" @click="closeUpdateDialog">关闭</button>
+        </div>
+      </div>
+    </div>
+
+
+    <!-- 审计日志 -->
+    <div v-if="auditDialog.visible" class="modal-backdrop" @click.self="closeAuditDialog">
+      <div class="modal-card audit-modal" role="dialog" aria-modal="true" aria-label="审计日志">
+        <div class="modal-head">
+          <h3>审计日志</h3>
+          <button class="icon-btn" title="关闭" @click="closeAuditDialog"><AppIcon name="close" :size="18" /></button>
+        </div>
+        <div class="modal-body audit-modal-body">
+          <form class="audit-filters" @submit.prevent="searchAuditLogs">
+            <select v-model="auditDialog.action" class="text-input" title="操作类型">
+              <option value="">全部操作</option>
+              <option v-for="(label, value) in AUDIT_ACTION_LABELS" :key="value" :value="value">{{ label }}</option>
+            </select>
+            <select v-model="auditDialog.outcome" class="text-input" title="操作结果">
+              <option value="">全部结果</option>
+              <option value="SUCCESS">成功</option>
+              <option value="FAILURE">失败</option>
+              <option value="DENIED">拒绝</option>
+            </select>
+            <input v-model="auditDialog.actor" class="text-input" type="text" placeholder="用户" />
+            <input v-model="auditDialog.root" class="text-input" type="text" placeholder="共享目录" />
+            <input v-model="auditDialog.keyword" class="text-input" type="text" placeholder="关键字（路径 / 目标 / 详情）" />
+            <button class="btn primary" type="submit" :disabled="auditDialog.loading">查询</button>
+            <button class="btn ghost" type="button" :disabled="auditDialog.loading" @click="resetAuditFilters">重置</button>
+            <button class="btn tiny danger audit-clear-btn" type="button" :disabled="auditDialog.clearing || !auditDialog.total" @click="clearAuditLogs">
+              {{ auditDialog.clearing ? '清空中…' : '清空日志' }}
+            </button>
+          </form>
+          <p v-if="auditDialog.error" class="form-error">{{ auditDialog.error }}</p>
+          <div class="audit-table-wrap">
+            <table class="audit-table">
+              <thead>
+                <tr>
+                  <th>时间</th>
+                  <th>用户</th>
+                  <th>操作</th>
+                  <th>对象</th>
+                  <th>结果</th>
+                  <th>来源 IP</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr v-if="auditDialog.loading && !auditDialog.items.length">
+                  <td colspan="6" class="form-hint">正在加载审计日志…</td>
+                </tr>
+                <tr v-else-if="!auditDialog.items.length">
+                  <td colspan="6" class="form-hint">暂无审计日志</td>
+                </tr>
+                <tr v-for="item in auditDialog.items" :key="item.id">
+                  <td class="audit-time">{{ formatTime(item.occurredAt) }}</td>
+                  <td class="audit-actor">
+                    {{ item.actor }}
+                    <span v-if="item.actorRole" class="audit-role">{{ item.actorRole }}</span>
+                  </td>
+                  <td class="audit-action">{{ AUDIT_ACTION_LABELS[item.action] || item.action }}</td>
+                  <td class="audit-object">
+                    <div v-if="item.root || item.path || item.target" class="audit-primary">
+                      {{ item.root ? item.root + ':' : '' }}{{ item.path || '' }}<span v-if="item.target"> → {{ item.target }}</span>
+                    </div>
+                    <div v-if="item.detail" class="audit-detail">{{ item.detail }}</div>
+                  </td>
+                  <td>
+                    <span class="audit-outcome" :class="'outcome-' + String(item.outcome || '').toLowerCase()">
+                      {{ AUDIT_OUTCOME_LABELS[item.outcome] || item.outcome }}
+                    </span>
+                  </td>
+                  <td class="audit-ip">{{ item.clientIp || '—' }}</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+          <div class="audit-pager">
+            <span class="form-hint">共 {{ auditDialog.total }} 条 · 第 {{ auditDialog.page }} / {{ auditTotalPages }} 页</span>
+            <div class="audit-pager-actions">
+              <button class="btn tiny ghost" :disabled="auditDialog.loading || auditDialog.page <= 1" @click="loadAuditLogs(auditDialog.page - 1)">上一页</button>
+              <button class="btn tiny ghost" :disabled="auditDialog.loading || auditDialog.page >= auditTotalPages" @click="loadAuditLogs(auditDialog.page + 1)">下一页</button>
+            </div>
+          </div>
+        </div>
+        <div class="modal-actions">
+          <button class="btn ghost" :disabled="auditDialog.clearing" @click="closeAuditDialog">关闭</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- 存储面板 -->
+    <div v-if="storageDialog.visible" class="modal-backdrop" @click.self="closeStorageDialog">
+      <div class="modal-card storage-modal" role="dialog" aria-modal="true" aria-label="存储面板">
+        <div class="modal-head">
+          <h3>存储面板</h3>
+          <button class="icon-btn" title="关闭" @click="closeStorageDialog"><AppIcon name="close" :size="18" /></button>
+        </div>
+        <div class="modal-body storage-modal-body">
+          <p v-if="storageDialog.error" class="form-error">{{ storageDialog.error }}</p>
+          <div v-if="storageDialog.loading && !storageDialog.data" class="form-hint">正在统计存储占用…</div>
+          <template v-if="storageDialog.data">
+            <div class="storage-summary">
+              <div class="storage-stat">
+                <span class="storage-stat-label">总占用</span>
+                <strong>{{ formatBytes(storageDialog.data.totals.size) }}</strong>
+              </div>
+              <div class="storage-stat">
+                <span class="storage-stat-label">文件</span>
+                <strong>{{ storageDialog.data.totals.files }}</strong>
+              </div>
+              <div class="storage-stat">
+                <span class="storage-stat-label">目录</span>
+                <strong>{{ storageDialog.data.totals.directories }}</strong>
+              </div>
+              <div class="storage-stat">
+                <span class="storage-stat-label">回收站</span>
+                <strong>{{ formatBytes(storageDialog.data.totals.trashSize) }}</strong>
+                <em>{{ storageDialog.data.totals.trashFiles }} 个文件</em>
+              </div>
+            </div>
+            <div class="storage-section-head">
+              <strong>各共享目录</strong>
+              <span class="form-hint">统计时间：{{ formatTime(storageDialog.data.generatedAt) }}</span>
+              <button class="btn tiny ghost" :disabled="storageDialog.loading" @click="loadStorageOverview(true)">
+                {{ storageDialog.loading ? '统计中…' : '重新统计' }}
+              </button>
+            </div>
+            <div class="storage-roots">
+              <div v-for="root in storageDialog.data.roots" :key="root.root" class="storage-root-card">
+                <div class="storage-root-head">
+                  <strong>{{ root.root }}</strong>
+                  <span v-if="!root.available" class="storage-offline">目录不可用</span>
+                  <span v-else class="storage-root-size">{{ formatBytes(root.size) }}</span>
+                </div>
+                <template v-if="root.available">
+                  <div class="form-hint storage-root-meta">{{ root.files }} 个文件 · {{ root.directories }} 个目录 · 回收站 {{ formatBytes(root.trashSize) }}（{{ root.trashFiles }} 个文件）</div>
+                  <div v-if="root.totalSpace" class="storage-disk">
+                    <div class="storage-disk-bar"><span :style="{ width: diskUsagePercent(root) + '%' }"></span></div>
+                    <div class="form-hint">磁盘已用 {{ formatBytes(root.totalSpace - root.freeSpace) }} / {{ formatBytes(root.totalSpace) }}（{{ diskUsagePercent(root) }}%）</div>
+                  </div>
+                  <div class="storage-types">
+                    <div v-for="type in STORAGE_TYPES" :key="type.key" class="storage-type-row">
+                      <span class="storage-type-name">{{ type.label }}</span>
+                      <div class="storage-type-bar"><span :style="{ width: typePercent(root, type.key) + '%' }"></span></div>
+                      <span class="storage-type-value">{{ formatBytes(root.types[type.key]?.size || 0) }} · {{ root.types[type.key]?.count || 0 }}</span>
+                    </div>
+                  </div>
+                </template>
+                <div v-else class="form-hint storage-root-meta">共享目录不存在或不可访问</div>
+              </div>
+            </div>
+            <template v-if="storageDialog.data.largestFiles && storageDialog.data.largestFiles.length">
+              <div class="storage-section-head"><strong>最大文件</strong></div>
+              <div class="storage-largest">
+                <div v-for="file in storageDialog.data.largestFiles" :key="file.root + ':' + file.path" class="storage-largest-row">
+                  <span class="storage-largest-name" :title="file.root + ':' + file.path">{{ file.name }}</span>
+                  <span class="form-hint storage-largest-path">{{ file.root }}/{{ file.path }}</span>
+                  <span class="storage-largest-size">{{ formatBytes(file.size) }}</span>
+                </div>
+              </div>
+            </template>
+          </template>
+        </div>
+        <div class="modal-actions">
+          <button class="btn ghost" :disabled="storageDialog.loading" @click="closeStorageDialog">关闭</button>
         </div>
       </div>
     </div>

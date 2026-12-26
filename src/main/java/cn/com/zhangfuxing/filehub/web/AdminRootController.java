@@ -6,6 +6,7 @@ import cn.com.zhangfuxing.filehub.auth.PermissionService;
 import cn.com.zhangfuxing.filehub.auth.RootPermission;
 import cn.com.zhangfuxing.filehub.config.RootPathRegistry;
 import cn.com.zhangfuxing.filehub.exception.InvalidDownloadRequestException;
+import cn.com.zhangfuxing.filehub.service.AuditService;
 import cn.com.zhangfuxing.filehub.service.RootManagementService;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
@@ -32,15 +33,18 @@ public class AdminRootController {
     private final RootManagementService rootManagementService;
     private final AuthService authService;
     private final PermissionService permissionService;
+    private final AuditService auditService;
 
     public AdminRootController(RootPathRegistry rootPathRegistry,
                                RootManagementService rootManagementService,
                                AuthService authService,
-                               PermissionService permissionService) {
+                               PermissionService permissionService,
+                               AuditService auditService) {
         this.rootPathRegistry = rootPathRegistry;
         this.rootManagementService = rootManagementService;
         this.authService = authService;
         this.permissionService = permissionService;
+        this.auditService = auditService;
     }
 
     @GetMapping
@@ -80,6 +84,8 @@ public class AdminRootController {
         }
         RootManagementService.RootChangeResult result =
                 rootManagementService.add(request.name(), request.path(), request.missingPolicy());
+        auditService.record("ROOT_CREATE", request.name(), request.path(), null, AuditService.SUCCESS,
+                "missingPolicy=" + request.missingPolicy());
         return ResponseEntity.status(HttpStatus.CREATED).body(result);
     }
 
@@ -90,13 +96,19 @@ public class AdminRootController {
         if (request == null) {
             throw new InvalidDownloadRequestException("请求体不能为空");
         }
-        return rootManagementService.update(name, request.path(), request.missingPolicy());
+        RootManagementService.RootChangeResult result =
+                rootManagementService.update(name, request.path(), request.missingPolicy());
+        auditService.record("ROOT_UPDATE", name, request.path(), null, AuditService.SUCCESS,
+                "missingPolicy=" + request.missingPolicy());
+        return result;
     }
 
     @DeleteMapping("/{name}")
     public RootManagementService.RootChangeResult delete(@PathVariable String name) {
         permissionService.requireAdmin();
-        return rootManagementService.delete(name);
+        RootManagementService.RootChangeResult result = rootManagementService.delete(name);
+        auditService.record("ROOT_DELETE", name, null, null, AuditService.SUCCESS, null);
+        return result;
     }
 
     public record RootView(String name, String path, String source, boolean editable, String missingPolicy,

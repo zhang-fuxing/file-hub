@@ -386,5 +386,17 @@ export const adminApi = {
 
   deleteUpdate(platform) {
     return request(`app-updates/${encodeURIComponent(platform)}`, { method: 'DELETE' })
+  },
+
+  audit(params = {}) {
+    return request(`audit?${query(params)}`)
+  },
+
+  clearAudit(before) {
+    return request(before == null ? 'audit' : `audit?${query({ before })}`, { method: 'DELETE' })
+  },
+
+  storageOverview(refresh = false) {
+    return request(`storage/overview${refresh ? '?refresh=true' : ''}`)
   }
 }

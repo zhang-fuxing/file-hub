@@ -116,6 +116,27 @@ public class SchemaMigrator {
                 "CREATE INDEX IF NOT EXISTS idx_trash_item_root ON trash_item (root)",
                 "CREATE INDEX IF NOT EXISTS idx_trash_item_expires_at ON trash_item (expires_at)"
         )));
+        list.add(new Migration(5, "audit_log", List.of(
+                """
+                CREATE TABLE IF NOT EXISTS audit_log (
+                    id          %s,
+                    occurred_at BIGINT        NOT NULL,
+                    actor       VARCHAR(128)  NOT NULL,
+                    actor_role  VARCHAR(32),
+                    action      VARCHAR(64)   NOT NULL,
+                    root        VARCHAR(128),
+                    path        VARCHAR(1024),
+                    target      VARCHAR(1024),
+                    outcome     VARCHAR(16)   NOT NULL,
+                    detail      VARCHAR(1024),
+                    client_ip   VARCHAR(64)
+                )
+                """.formatted(type.identityPrimaryKey()),
+                "CREATE INDEX IF NOT EXISTS idx_audit_log_occurred_at ON audit_log (occurred_at)",
+                "CREATE INDEX IF NOT EXISTS idx_audit_log_action ON audit_log (action)",
+                "CREATE INDEX IF NOT EXISTS idx_audit_log_actor ON audit_log (actor)",
+                "CREATE INDEX IF NOT EXISTS idx_audit_log_root ON audit_log (root)"
+        )));
         return list;
     }
 

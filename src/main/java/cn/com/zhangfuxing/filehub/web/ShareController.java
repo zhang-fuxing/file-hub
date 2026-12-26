@@ -7,6 +7,7 @@ import cn.com.zhangfuxing.filehub.config.RootPathRegistry;
 import cn.com.zhangfuxing.filehub.domain.DownloadLink;
 import cn.com.zhangfuxing.filehub.exception.DownloadLinkNotFoundException;
 import cn.com.zhangfuxing.filehub.exception.InvalidDownloadRequestException;
+import cn.com.zhangfuxing.filehub.service.AuditService;
 import cn.com.zhangfuxing.filehub.service.DownloadLinkService;
 import cn.com.zhangfuxing.filehub.store.DownloadLinkStore;
 import org.springframework.http.HttpStatus;
@@ -41,17 +42,20 @@ public class ShareController {
     private final RootPathRegistry rootPathRegistry;
     private final FileHubProperties properties;
     private final PermissionService permissionService;
+    private final AuditService auditService;
 
     public ShareController(DownloadLinkService downloadLinkService,
                            DownloadLinkStore downloadLinkStore,
                            RootPathRegistry rootPathRegistry,
                            FileHubProperties properties,
-                           PermissionService permissionService) {
+                           PermissionService permissionService,
+                           AuditService auditService) {
         this.downloadLinkService = downloadLinkService;
         this.downloadLinkStore = downloadLinkStore;
         this.rootPathRegistry = rootPathRegistry;
         this.properties = properties;
         this.permissionService = permissionService;
+        this.auditService = auditService;
     }
 
     @GetMapping
@@ -81,6 +85,8 @@ public class ShareController {
         }
         RegisterLinkRequest register = new RegisterLinkRequest(rootName, request.path(), null, null, request.ttlSeconds());
         DownloadLink link = downloadLinkService.register(register);
+        auditService.record("SHARE_CREATE", rootName, request.path(), link.code(), AuditService.SUCCESS,
+                "expireAt=" + link.expireAt());
         return ResponseEntity.status(HttpStatus.CREATED).body(toView(link));
     }
 
@@ -90,6 +96,7 @@ public class ShareController {
                 .orElseThrow(() -> new DownloadLinkNotFoundException("分享链接不存在或已过期"));
         permissionService.requireRoot(link.root(), RootPermission.READ);
         downloadLinkStore.delete(code);
+        auditService.record("SHARE_REVOKE", link.root(), link.relativePath(), code, AuditService.SUCCESS, null);
         return ResponseEntity.noContent().build();
     }
 

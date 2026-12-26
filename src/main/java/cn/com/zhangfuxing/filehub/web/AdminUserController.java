@@ -3,6 +3,7 @@ package cn.com.zhangfuxing.filehub.web;
 import cn.com.zhangfuxing.filehub.auth.AuthService;
 import cn.com.zhangfuxing.filehub.auth.AuthUser;
 import cn.com.zhangfuxing.filehub.auth.PermissionService;
+import cn.com.zhangfuxing.filehub.service.AuditService;
 import cn.com.zhangfuxing.filehub.exception.InvalidDownloadRequestException;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
@@ -24,10 +25,17 @@ public class AdminUserController {
 
     private final AuthService authService;
     private final PermissionService permissionService;
+    private final AuditService auditService;
 
-    public AdminUserController(AuthService authService, PermissionService permissionService) {
+    public AdminUserController(AuthService authService, PermissionService permissionService,
+                               AuditService auditService) {
         this.authService = authService;
         this.permissionService = permissionService;
+        this.auditService = auditService;
+    }
+
+    private String usernameOf(long id) {
+        return authService.findUserView(id).map(AuthService.UserView::username).orElse("user#" + id);
     }
 
     @GetMapping
@@ -44,6 +52,8 @@ public class AdminUserController {
         }
         AuthService.UserView created = authService.createUser(request.username(), request.displayName(),
                 request.password(), request.role(), request.enabled(), request.permissions());
+        auditService.record("USER_CREATE", null, null, created.username(), AuditService.SUCCESS,
+                "role=" + created.role() + ", enabled=" + created.enabled());
         return ResponseEntity.status(HttpStatus.CREATED).body(created);
     }
 
@@ -54,14 +64,21 @@ public class AdminUserController {
             throw new InvalidDownloadRequestException("请求体不能为空");
         }
         AuthUser actor = authService.currentUser();
-        return authService.updateUser(actor.id(), id, request.displayName(), request.role(), request.enabled());
+        AuthService.UserView updated = authService.updateUser(actor.id(), id, request.displayName(),
+                request.role(), request.enabled());
+        auditService.record("USER_UPDATE", null, null, updated.username(), AuditService.SUCCESS,
+                "displayName=" + updated.displayName() + ", role=" + updated.role()
+                        + ", enabled=" + updated.enabled());
+        return updated;
     }
 
     @DeleteMapping("/{id}")
     public ResponseEntity<Void> delete(@PathVariable long id) {
         permissionService.requireAuthEnabledAdmin();
         AuthUser actor = authService.currentUser();
+        String username = usernameOf(id);
         authService.deleteUser(actor.id(), id);
+        auditService.record("USER_DELETE", null, null, username, AuditService.SUCCESS, null);
         return ResponseEntity.noContent().build();
     }
 
@@ -72,14 +89,19 @@ public class AdminUserController {
         if (request == null) {
             throw new InvalidDownloadRequestException("请求体不能为空");
         }
+        String username = usernameOf(id);
         authService.resetPassword(id, request.password());
+        auditService.record("USER_RESET_PASSWORD", null, null, username, AuditService.SUCCESS, null);
         return ResponseEntity.noContent().build();
     }
 
     @DeleteMapping("/{id}/keys")
     public ResponseEntity<Void> clearKeys(@PathVariable long id) {
         permissionService.requireAuthEnabledAdmin();
-        authService.clearUserKeys(id);
+        String username = usernameOf(id);
+        int removed = authService.clearUserKeys(id);
+        auditService.record("USER_CLEAR_KEYS", null, null, username, AuditService.SUCCESS,
+                "removed=" + removed);
         return ResponseEntity.noContent().build();
     }
 
@@ -90,7 +112,10 @@ public class AdminUserController {
         if (request == null) {
             throw new InvalidDownloadRequestException("请求体不能为空");
         }
-        return authService.setPermissions(id, request.permissions());
+        AuthService.UserView updated = authService.setPermissions(id, request.permissions());
+        auditService.record("PERMISSION_UPDATE", null, null, updated.username(), AuditService.SUCCESS,
+                String.valueOf(request.permissions()));
+        return updated;
     }
 
     public record CreateUserRequest(String username, String displayName, String password, String role,

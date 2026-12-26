@@ -41,7 +41,9 @@ public final class MetadataMigrator {
             new TableSpec("favorite", List.of("user_key", "root", "path", "name", "is_directory", "added_at"),
                     false),
             new TableSpec("trash_item", List.of("id", "root", "original_path", "name", "is_directory",
-                    "deleted_at", "expires_at", "size"), false)
+                    "deleted_at", "expires_at", "size"), false),
+            new TableSpec("audit_log", List.of("id", "occurred_at", "actor", "actor_role", "action", "root",
+                    "path", "target", "outcome", "detail", "client_ip"), true)
     );
 
     /**

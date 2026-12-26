@@ -359,6 +359,34 @@ class AuthApiTest {
         assertThat(secondKeyId).isPositive();
     }
 
+    @Test
+    void auditLogAndStorageOverviewAreAdminOnlyAndLoginOutcomesAreAudited() throws Exception {
+        String adminToken = adminToken();
+        String suffix = String.valueOf(System.nanoTime() % 100_000_000L);
+        String reader = "auditreader" + suffix;
+        createUser(adminToken, reader, "reader-pass", "{\"rootA\":[\"READ\"]}");
+        String readerToken = extractToken(login(reader, "reader-pass").body());
+
+        // 普通用户不能查看审计日志与存储面板
+        assertThat(send("GET", API_BASE + "/audit", readerToken, null).statusCode()).isEqualTo(403);
+        assertThat(send("GET", API_BASE + "/storage/overview", readerToken, null).statusCode()).isEqualTo(403);
+
+        // 失败登录与成功登录都应写入审计日志
+        assertThat(login(reader, "wrong-pass").statusCode()).isEqualTo(401);
+        HttpResponse<String> audit = send("GET", API_BASE + "/audit?action=LOGIN&actor=" + reader, adminToken, null);
+        assertThat(audit.statusCode()).isEqualTo(200);
+        assertThat(audit.body())
+                .contains("\"action\":\"LOGIN\"")
+                .contains("\"outcome\":\"SUCCESS\"")
+                .contains("\"outcome\":\"FAILURE\"")
+                .contains("\"actor\":\"" + reader + "\"");
+
+        // 管理员可访问存储面板
+        HttpResponse<String> storage = send("GET", API_BASE + "/storage/overview", adminToken, null);
+        assertThat(storage.statusCode()).isEqualTo(200);
+        assertThat(storage.body()).contains("\"roots\"").contains("\"totals\"");
+    }
+
     private String signedKeyLoginBody(String username, long keyId, PrivateKey privateKey, String forcedSignature)
             throws Exception {
         HttpResponse<String> challengeResp = send("POST", "/api/auth/keys/challenge", null,

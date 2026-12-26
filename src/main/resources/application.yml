@@ -130,6 +130,16 @@ file-hub:
   favorites:
     file: ${FILE_HUB_FAVORITES_FILE:./metadata/favorites.json}
 
+  # 审计日志：记录登录、文件变更、回收站、分享、用户/权限与更新发布等关键操作（存元数据库 audit_log 表）
+  audit:
+    enabled: ${FILE_HUB_AUDIT_ENABLED:true}
+    # 保留天数，<=0 表示永久保留不自动清理
+    retention-days: ${FILE_HUB_AUDIT_RETENTION_DAYS:90}
+
+  # 存储面板：统计结果缓存秒数（refresh=true 时强制重算）
+  storage:
+    cache-seconds: ${FILE_HUB_STORAGE_CACHE_SECONDS:60}
+
   # 缩略图/视频封面持久化：JPEG 文件与 SQLite 元数据保存在 directory 下：
   # 图片缩略图 -> images/ + image-metadata.db；视频封面 -> covers/ + metadata.db；
   # 与原文件大小/修改时间比对，未变化时不再重复生成

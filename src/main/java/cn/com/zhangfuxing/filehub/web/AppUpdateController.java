@@ -4,6 +4,7 @@ import cn.com.zhangfuxing.filehub.auth.PermissionService;
 import cn.com.zhangfuxing.filehub.exception.DownloadLinkNotFoundException;
 import cn.com.zhangfuxing.filehub.exception.InvalidDownloadRequestException;
 import cn.com.zhangfuxing.filehub.service.AppUpdateService;
+import cn.com.zhangfuxing.filehub.service.AuditService;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import org.springframework.http.CacheControl;
@@ -35,10 +36,13 @@ public class AppUpdateController {
 
     private final AppUpdateService appUpdateService;
     private final PermissionService permissionService;
+    private final AuditService auditService;
 
-    public AppUpdateController(AppUpdateService appUpdateService, PermissionService permissionService) {
+    public AppUpdateController(AppUpdateService appUpdateService, PermissionService permissionService,
+                               AuditService auditService) {
         this.appUpdateService = appUpdateService;
         this.permissionService = permissionService;
+        this.auditService = auditService;
     }
 
     @GetMapping("/api/app-updates/{platform}")
@@ -77,8 +81,11 @@ public class AppUpdateController {
                                                  @RequestParam String fileName,
                                                  HttpServletRequest request) throws IOException {
         permissionService.requireAdmin();
-        return appUpdateService.publish(platform, versionName, versionCode == null ? 0 : versionCode,
-                notes, fileName, request.getInputStream());
+        AppUpdateService.AppUpdateView view = appUpdateService.publish(platform, versionName,
+                versionCode == null ? 0 : versionCode, notes, fileName, request.getInputStream());
+        auditService.record("APP_UPDATE_PUBLISH", platform, null, fileName, AuditService.SUCCESS,
+                "version=" + view.versionName() + " (" + view.versionCode() + ")");
+        return view;
     }
 
     /**
@@ -90,14 +97,18 @@ public class AppUpdateController {
         if (request == null) {
             throw new InvalidDownloadRequestException("请求体不能为空");
         }
-        return appUpdateService.saveMeta(platform, request.versionName(),
+        AppUpdateService.AppUpdateView view = appUpdateService.saveMeta(platform, request.versionName(),
                 request.versionCode() == null ? 0 : request.versionCode(), request.notes());
+        auditService.record("APP_UPDATE_META", platform, null, null, AuditService.SUCCESS,
+                "version=" + view.versionName() + " (" + view.versionCode() + ")");
+        return view;
     }
 
     @DeleteMapping("/api/admin/app-updates/{platform}")
     public ResponseEntity<Void> delete(@PathVariable String platform) {
         permissionService.requireAdmin();
         appUpdateService.delete(platform);
+        auditService.record("APP_UPDATE_DELETE", platform, null, null, AuditService.SUCCESS, null);
         return ResponseEntity.noContent().build();
     }
 
