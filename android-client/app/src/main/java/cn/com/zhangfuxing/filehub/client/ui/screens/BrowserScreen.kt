@@ -6,8 +6,10 @@ import android.content.ContextWrapper
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -102,8 +104,10 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -137,6 +141,8 @@ import cn.com.zhangfuxing.filehub.client.util.isVideo
 import cn.com.zhangfuxing.filehub.client.util.joinPath
 import cn.com.zhangfuxing.filehub.client.util.pathSegments
 import cn.com.zhangfuxing.filehub.client.util.planScrollRestore
+import cn.com.zhangfuxing.filehub.client.util.selectOnLongPress
+import cn.com.zhangfuxing.filehub.client.util.toggleSelectionKey
 import java.math.BigDecimal
 
 private class BrowseScrollUiState(
@@ -204,14 +210,16 @@ fun BrowserScreen(
     var showExitDialog by remember { mutableStateOf(false) }
     val context = LocalContext.current
     val activity = context.findActivity()
+    val haptics = LocalHapticFeedback.current
+    val exitSelection: () -> Unit = {
+        selectionMode = false
+        selectedKeys = emptySet()
+    }
 
     BackHandler {
         saveCurrentScroll()
         when {
-            selectionMode -> {
-                selectionMode = false
-                selectedKeys = emptySet()
-            }
+            selectionMode -> exitSelection()
             showSearch -> {
                 showSearch = false
                 if (state.keyword.isNotBlank()) {
@@ -263,62 +271,67 @@ fun BrowserScreen(
         if (pruned != selectedKeys) {
             selectedKeys = pruned
         }
+        // 刷新后没有任何可删除条目时自动退出多选，避免停留在空的多选状态
+        if (selectionMode && validKeys.isEmpty()) {
+            selectionMode = false
+            selectedKeys = emptySet()
+        }
     }
 
     Scaffold(
         containerColor = Color.Transparent,
         topBar = {
             TopAppBar(
-                title = { Text("文件管理") },
+                title = { Text(if (selectionMode) "已选 ${selectedEntries.size} 项" else "文件管理") },
                 colors = TopAppBarDefaults.topAppBarColors(
                     containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.78f)
                 ),
                 actions = {
-                    IconButton(onClick = {
-                        if (showSearch) {
-                            showSearch = false
-                            if (state.keyword.isNotBlank()) {
-                                viewModel.clearSearch()
-                            }
-                        } else {
-                            showSearch = true
+                    if (selectionMode) {
+                        // 多选模式：只保留退出按钮，避免误触搜索/设置等其他入口
+                        IconButton(onClick = exitSelection) {
+                            Icon(Icons.Default.Close, contentDescription = "退出多选")
                         }
-                    }) {
-                        Icon(
-                            if (showSearch) Icons.Default.Close else Icons.Default.Search,
-                            contentDescription = if (showSearch) "关闭搜索" else "搜索"
-                        )
-                    }
-                    if (selectionMode || selectableEntries.isNotEmpty()) {
+                    } else {
                         IconButton(onClick = {
-                            if (selectionMode) {
-                                selectionMode = false
-                                selectedKeys = emptySet()
+                            if (showSearch) {
+                                showSearch = false
+                                if (state.keyword.isNotBlank()) {
+                                    viewModel.clearSearch()
+                                }
                             } else {
-                                selectionMode = true
-                                selectedKeys = emptySet()
+                                showSearch = true
                             }
                         }) {
                             Icon(
-                                if (selectionMode) Icons.Default.Close else Icons.Default.CheckCircle,
-                                contentDescription = if (selectionMode) "退出多选" else "多选批量删除"
+                                if (showSearch) Icons.Default.Close else Icons.Default.Search,
+                                contentDescription = if (showSearch) "关闭搜索" else "搜索"
                             )
                         }
-                    }
-                    IconButton(onClick = onOpenAppearance) {
-                        Icon(Icons.Default.Palette, contentDescription = "外观与背景")
-                    }
-                    if (isAdmin) {
-                        IconButton(onClick = onOpenRootsManage) {
-                            Icon(Icons.Default.FolderOpen, contentDescription = "管理共享目录")
+                        // 长按条目是主要入口，这里保留按钮作为无障碍/可发现性备选
+                        if (selectableEntries.isNotEmpty()) {
+                            IconButton(onClick = {
+                                selectionMode = true
+                                selectedKeys = emptySet()
+                            }) {
+                                Icon(Icons.Default.CheckCircle, contentDescription = "多选批量删除")
+                            }
                         }
-                    }
-                    IconButton(onClick = onOpenSettings) {
-                        Icon(Icons.Default.Settings, contentDescription = "服务器设置")
-                    }
-                    if (auth.enabled && auth.user != null) {
-                        IconButton(onClick = { viewModel.logout() }) {
-                            Icon(Icons.AutoMirrored.Filled.Logout, contentDescription = "退出登录")
+                        IconButton(onClick = onOpenAppearance) {
+                            Icon(Icons.Default.Palette, contentDescription = "外观与背景")
+                        }
+                        if (isAdmin) {
+                            IconButton(onClick = onOpenRootsManage) {
+                                Icon(Icons.Default.FolderOpen, contentDescription = "管理共享目录")
+                            }
+                        }
+                        IconButton(onClick = onOpenSettings) {
+                            Icon(Icons.Default.Settings, contentDescription = "服务器设置")
+                        }
+                        if (auth.enabled && auth.user != null) {
+                            IconButton(onClick = { viewModel.logout() }) {
+                                Icon(Icons.AutoMirrored.Filled.Logout, contentDescription = "退出登录")
+                            }
                         }
                     }
                 }
@@ -555,6 +568,15 @@ fun BrowserScreen(
             }
 
             if (selectionMode) {
+                val allSelected = selectableEntries.isNotEmpty() &&
+                    selectableEntries.all { browserSelectionKey(it) in selectedKeys }
+                val toggleSelectAll: () -> Unit = {
+                    selectedKeys = if (allSelected) {
+                        emptySet()
+                    } else {
+                        selectableEntries.map { browserSelectionKey(it) }.toSet()
+                    }
+                }
                 Surface(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -568,28 +590,21 @@ fun BrowserScreen(
                             .padding(horizontal = 6.dp, vertical = 4.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        val allSelected = selectableEntries.isNotEmpty() &&
-                            selectableEntries.all { browserSelectionKey(it) in selectedKeys }
                         Checkbox(
                             checked = allSelected,
-                            onCheckedChange = {
-                                selectedKeys = if (allSelected) {
-                                    emptySet()
-                                } else {
-                                    selectableEntries.map { browserSelectionKey(it) }.toSet()
-                                }
-                            },
+                            onCheckedChange = { toggleSelectAll() },
                             enabled = selectableEntries.isNotEmpty()
                         )
                         Text(
-                            "已选 ${selectedEntries.size} / ${selectableEntries.size} 项",
+                            "全选（共 ${selectableEntries.size} 项）",
                             style = MaterialTheme.typography.labelLarge,
-                            modifier = Modifier.weight(1f)
+                            modifier = Modifier
+                                .weight(1f)
+                                .clickable(
+                                    enabled = selectableEntries.isNotEmpty(),
+                                    onClick = toggleSelectAll
+                                )
                         )
-                        TextButton(onClick = {
-                            selectionMode = false
-                            selectedKeys = emptySet()
-                        }) { Text("退出多选") }
                         Button(
                             onClick = { showBatchDeleteDialog = true },
                             enabled = selectedEntries.isNotEmpty(),
@@ -698,15 +713,31 @@ fun BrowserScreen(
                         deleteRecursive = false
                         deleteTarget = entry
                     }
+                    val toggleEntrySelection: (FileEntry) -> Unit = { entry ->
+                        if (canSelectEntry(entry)) {
+                            selectedKeys = toggleSelectionKey(selectedKeys, browserSelectionKey(entry))
+                        }
+                    }
                     val handleEntryClick: (FileEntry) -> Unit = { entry ->
                         if (selectionMode) {
-                            if (canSelectEntry(entry)) {
-                                val key = browserSelectionKey(entry)
-                                selectedKeys = if (key in selectedKeys) selectedKeys - key else selectedKeys + key
-                            }
+                            toggleEntrySelection(entry)
                         } else {
                             openEntry(entry)
                         }
+                    }
+                    // 长按进入多选并选中该条目；已在多选模式时长按等价于切换选中
+                    val handleEntryLongClick: (FileEntry) -> Unit = { entry ->
+                        val snapshot = selectOnLongPress(
+                            selectionMode = selectionMode,
+                            selected = selectedKeys,
+                            key = browserSelectionKey(entry),
+                            selectable = canSelectEntry(entry)
+                        )
+                        if (!selectionMode && snapshot.selectionMode) {
+                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                        }
+                        selectionMode = snapshot.selectionMode
+                        selectedKeys = snapshot.selected
                     }
                     when (viewMode) {
                         BrowserViewMode.LIST -> {
@@ -827,6 +858,7 @@ fun BrowserScreen(
                                             selected = isSelected,
                                             selectable = canSelectEntry(entry),
                                             onClick = { handleEntryClick(entry) },
+                                            onLongClick = { handleEntryLongClick(entry) },
                                             onToggleSelect = { handleEntryClick(entry) },
                                             onViewImage = { viewModel.openImage(entry) },
                                             onPlayVideo = { viewModel.openVideo(entry) },
@@ -958,6 +990,7 @@ fun BrowserScreen(
                                         selected = isSelected,
                                         selectable = canSelectEntry(entry),
                                         onClick = { handleEntryClick(entry) },
+                                        onLongClick = { handleEntryLongClick(entry) },
                                         onToggleSelect = { handleEntryClick(entry) },
                                         onViewImage = { viewModel.openImage(entry) },
                                         onPlayVideo = { viewModel.openVideo(entry) },
@@ -1300,6 +1333,7 @@ private fun SearchPanel(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun FileRow(
     entry: FileEntry,
@@ -1318,13 +1352,19 @@ private fun FileRow(
     selectionMode: Boolean = false,
     selected: Boolean = false,
     selectable: Boolean = true,
-    onToggleSelect: () -> Unit = {}
+    onToggleSelect: () -> Unit = {},
+    onLongClick: () -> Unit = {}
 ) {
     var menuExpanded by remember { mutableStateOf(false) }
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(onClick = onClick)
+            .combinedClickable(
+                onClickLabel = if (selectionMode) "选择" else "打开",
+                onLongClickLabel = "多选",
+                onLongClick = onLongClick,
+                onClick = onClick
+            )
             .padding(horizontal = 14.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -1537,6 +1577,7 @@ private fun FileListFooter(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun FileCard(
     entry: FileEntry,
@@ -1555,7 +1596,8 @@ private fun FileCard(
     selectionMode: Boolean = false,
     selected: Boolean = false,
     selectable: Boolean = true,
-    onToggleSelect: () -> Unit = {}
+    onToggleSelect: () -> Unit = {},
+    onLongClick: () -> Unit = {}
 ) {
     var menuExpanded by remember { mutableStateOf(false) }
     val metaText = if (!actionsEnabled && entry.isDirectory()) {
@@ -1586,7 +1628,12 @@ private fun FileCard(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .clickable(onClick = onClick)
+                .combinedClickable(
+                    onClickLabel = if (selectionMode) "选择" else "打开",
+                    onLongClickLabel = "多选",
+                    onLongClick = onLongClick,
+                    onClick = onClick
+                )
         ) {
             Box(
                 modifier = Modifier
