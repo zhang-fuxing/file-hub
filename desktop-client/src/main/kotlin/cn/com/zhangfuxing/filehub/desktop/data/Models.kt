@@ -237,6 +237,124 @@ data class UploadedFileInfo(
 )
 
 @Serializable
+data class FileItemRef(
+    val root: String,
+    val path: String
+)
+
+@Serializable
+data class RenameRequest(
+    val root: String,
+    val path: String,
+    val newName: String
+)
+
+@Serializable
+data class FileItemsRequest(
+    val items: List<FileItemRef>,
+    val targetRoot: String,
+    val targetPath: String
+)
+
+@Serializable
+data class ArchiveRequest(
+    val items: List<FileItemRef>
+)
+
+@Serializable
+data class OperationCompletedItem(
+    val root: String = "",
+    val path: String = "",
+    val name: String = "",
+    val directory: Boolean = false
+)
+
+@Serializable
+data class OperationFailedItem(
+    val root: String = "",
+    val path: String = "",
+    val code: String = "",
+    val message: String = ""
+)
+
+@Serializable
+data class FileOperationResponse(
+    val completed: List<OperationCompletedItem> = emptyList(),
+    val failed: List<OperationFailedItem> = emptyList()
+)
+
+@Serializable
+data class FavoriteItem(
+    val root: String = "",
+    val path: String = "",
+    val name: String = "",
+    val directory: Boolean = false,
+    val addedAt: String? = null
+)
+
+@Serializable
+data class FavoriteRequest(
+    val root: String,
+    val path: String
+)
+
+@Serializable
+data class TrashItem(
+    val id: String = "",
+    val root: String = "",
+    val originalPath: String = "",
+    val name: String = "",
+    val directory: Boolean = false,
+    val deletedAt: String? = null,
+    val expiresAt: String? = null,
+    val size: Long = 0L
+)
+
+@Serializable
+data class EmptyTrashRequest(
+    val root: String
+)
+
+@Serializable
+data class EmptyTrashResponse(
+    val root: String = "",
+    val removed: Int = 0
+)
+
+@Serializable
+data class ShareItem(
+    val code: String = "",
+    val url: String = "",
+    val root: String = "",
+    val path: String = "",
+    val fileName: String = "",
+    val size: Long = 0L,
+    val createdAt: String? = null,
+    val expireAt: String? = null,
+    val expired: Boolean = false
+)
+
+@Serializable
+data class CreateShareRequest(
+    val root: String,
+    val path: String,
+    val ttlSeconds: Long? = null
+)
+
+@Serializable
+data class AppUpdateInfo(
+    val platform: String = "",
+    val versionName: String = "",
+    val versionCode: Int? = null,
+    val fileName: String = "",
+    val size: Long = 0L,
+    val sha256: String = "",
+    val notes: String = "",
+    val publishedAt: String? = null,
+    val downloadUrl: String = ""
+)
+
+@Serializable
 data class ApiErrorBody(
     val code: String? = null,
     val message: String? = null

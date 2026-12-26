@@ -213,6 +213,9 @@ export ANDROID_HOME=/path/to/android-sdk
 | `file-hub.thumbnail.ffmpeg.priority` | 抽帧工具优先级（逗号分隔或 YAML 列表），可选值 `ffmpeg`、`jcodec`，按顺序尝试、前一个失败自动回退下一个；配置未知值或空列表时启动报错 | `ffmpeg,jcodec` |
 | `file-hub.thumbnail.ffmpeg.timeout` | 单次 `ffmpeg` 抽帧超时时间，超时强制结束子进程并视为失败 | `30s` |
 | `logging.file.path` | 应用日志输出目录（由 `logback-spring.xml` 读取），相对路径相对于进程工作目录；可用环境变量 `FILE_HUB_LOG_PATH` 覆盖 | `./logs/` |
+| `file-hub.trash.enabled` / `file-hub.trash.retention-days` | 删除是否先移入回收站（`根/.file-hub/trash`）与自动清理天数；环境变量 `FILE_HUB_TRASH_ENABLED` / `FILE_HUB_TRASH_RETENTION_DAYS` | `true` / `7` |
+| `file-hub.favorites.file` | 收藏数据 JSON 文件（按登录用户隔离）；环境变量 `FILE_HUB_FAVORITES_FILE` | `./metadata/favorites.json` |
+| `file-hub.updates.directory` | 客户端自动更新的元数据与资源目录：元数据 `<platform>.json`，资源 `<platform>/<fileName>`；环境变量 `FILE_HUB_UPDATES_DIR` | `./metadata/updates` |
 
 服务端与代理相关的固定配置（`application.yml`）：
 
@@ -574,6 +577,23 @@ for ($p = 0; $p -lt $init.totalParts; $p++) {
 # 3. 完成
 Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:22222/api/admin/uploads/$uploadId/complete"
 ```
+
+## 文件管理增强与客户端自动更新
+
+- **重命名 / 移动到 / 复制到 / ZIP 打包下载**：Web、Android、桌面客户端均已接入；打包下载由服务端流式生成 ZIP（不落临时文件），多选后在客户端保存到系统下载目录。
+- **回收站**：删除默认移入服务端 `根/.file-hub/trash/<id>`，在客户端「回收站」中可还原（原位置已存在会提示冲突）、永久删除或清空；过期条目在查询/删除时自动清理。关闭 `file-hub.trash.enabled` 后恢复直接删除。
+- **收藏与分享管理**：收藏按登录用户隔离；分享链接可设置有效期并随时撤销。
+- **客户端自动更新**：把安装包与元数据放到 `file-hub.updates.directory`（默认 `./metadata/updates`，推荐直接通过 Web 管理页「客户端更新」上传，或调用 `PUT /api/admin/app-updates/{platform}`）。目录结构：
+
+```
+metadata/updates/
+  android.json                 # {platform, versionName, versionCode, fileName, size, sha256, notes, publishedAt}
+  android/<fileName>           # 实际安装包（APK）
+  windows.json                 # 桌面端 Windows；Linux 用 linux.json，macOS 用 macos.json
+  windows/<fileName>
+```
+
+  Android 客户端启动后自动检查 `GET /api/app-updates/android`，`versionCode` 更大时提示下载并调用系统安装（首次需允许安装未知来源应用）；桌面端在「检查更新」中按当前系统平台检查并下载，随后由系统打开安装包。
 
 ## 单端口反向代理部署
 

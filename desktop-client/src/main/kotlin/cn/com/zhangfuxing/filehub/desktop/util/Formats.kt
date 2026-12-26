@@ -8,6 +8,14 @@ import java.util.Locale
 
 private val IMAGE_EXTENSIONS = setOf("jpg", "jpeg", "png", "gif", "webp", "bmp", "heic", "heif")
 private val VIDEO_EXTENSIONS = setOf("mp4", "m4v", "mkv", "webm", "3gp", "mov", "ts", "m2ts")
+private val AUDIO_EXTENSIONS = setOf("mp3", "flac", "wav", "aac", "m4a", "ogg", "opus", "wma", "ape", "amr")
+private val TEXT_PREVIEW_EXTENSIONS = setOf(
+    "txt", "md", "markdown", "json", "xml", "csv", "tsv", "log", "yml", "yaml", "ini", "conf",
+    "properties", "html", "htm", "css", "js", "ts", "kt", "java", "py", "sh", "sql", "srt", "vtt"
+)
+private val EXTERNAL_DOCUMENT_EXTENSIONS = setOf(
+    "pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "odt", "ods", "odp", "epub", "rtf"
+)
 
 fun FileEntry.isDirectory(): Boolean = type.equals("directory", ignoreCase = true)
 
@@ -16,6 +24,30 @@ fun FileEntry.extension(): String = name.substringAfterLast('.', "").lowercase(L
 fun FileEntry.isImage(): Boolean = !isDirectory() && extension() in IMAGE_EXTENSIONS
 
 fun FileEntry.isVideo(): Boolean = !isDirectory() && extension() in VIDEO_EXTENSIONS
+
+fun FileEntry.isAudio(): Boolean = !isDirectory() && extension() in AUDIO_EXTENSIONS
+
+fun FileEntry.isTextPreviewable(): Boolean = !isDirectory() && extension() in TEXT_PREVIEW_EXTENSIONS
+
+fun FileEntry.isExternalDocument(): Boolean = !isDirectory() && extension() in EXTERNAL_DOCUMENT_EXTENSIONS
+
+/**
+ * 上传冲突选择「保留两者」时生成新文件名：在扩展名前追加 (1)、(2)…，
+ * 若名称已带 (n) 后缀则递增。
+ */
+fun nextAvailableFileName(name: String): String {
+    val dot = name.lastIndexOf('.')
+    val base = if (dot > 0) name.substring(0, dot) else name
+    val ext = if (dot > 0) name.substring(dot) else ""
+    val match = Regex("^(.*) \\((\\d+)\\)$").matchEntire(base)
+    return if (match != null) {
+        val stem = match.groupValues[1]
+        val next = (match.groupValues[2].toIntOrNull() ?: 1) + 1
+        "$stem ($next)$ext"
+    } else {
+        "$base (1)$ext"
+    }
+}
 
 val FILE_TYPE_LABELS = linkedMapOf(
     "directory" to "文件夹",

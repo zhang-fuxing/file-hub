@@ -8,7 +8,9 @@ import android.net.Uri
 import android.os.ParcelFileDescriptor
 import android.provider.MediaStore
 import android.provider.OpenableColumns
+import android.provider.Settings as AndroidSettings
 import android.webkit.MimeTypeMap
+import androidx.core.content.FileProvider
 import androidx.documentfile.provider.DocumentFile
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -16,7 +18,9 @@ import cn.com.zhangfuxing.filehub.client.FileHubApplication
 import cn.com.zhangfuxing.filehub.client.data.AndroidKeyStoreCrypto
 import cn.com.zhangfuxing.filehub.client.data.ApiClient
 import cn.com.zhangfuxing.filehub.client.data.ApiException
+import cn.com.zhangfuxing.filehub.client.data.AppUpdateInfo
 import cn.com.zhangfuxing.filehub.client.data.AppearanceSettings
+import cn.com.zhangfuxing.filehub.client.data.ArchiveRequest
 import cn.com.zhangfuxing.filehub.client.data.AuthUser
 import cn.com.zhangfuxing.filehub.client.data.BackgroundMode
 import cn.com.zhangfuxing.filehub.client.data.BatchDeleteItem
@@ -26,9 +30,16 @@ import cn.com.zhangfuxing.filehub.client.data.BrowseResponse
 import cn.com.zhangfuxing.filehub.client.data.BrowserViewMode
 import cn.com.zhangfuxing.filehub.client.data.CreateDirectoryRequest
 import cn.com.zhangfuxing.filehub.client.data.CreateRootRequest
+import cn.com.zhangfuxing.filehub.client.data.CreateShareRequest
 import cn.com.zhangfuxing.filehub.client.data.DownloadStatus
 import cn.com.zhangfuxing.filehub.client.data.DownloadTask
+import cn.com.zhangfuxing.filehub.client.data.EmptyTrashRequest
+import cn.com.zhangfuxing.filehub.client.data.FavoriteItem
+import cn.com.zhangfuxing.filehub.client.data.FavoriteRequest
 import cn.com.zhangfuxing.filehub.client.data.FileEntry
+import cn.com.zhangfuxing.filehub.client.data.FileItemsRequest
+import cn.com.zhangfuxing.filehub.client.data.FileItemRef
+import cn.com.zhangfuxing.filehub.client.data.FileOperationResponse
 import cn.com.zhangfuxing.filehub.client.data.InitUploadRequest
 import cn.com.zhangfuxing.filehub.client.data.KeyChallengeRequest
 import cn.com.zhangfuxing.filehub.client.data.KeyInfo
@@ -36,12 +47,15 @@ import cn.com.zhangfuxing.filehub.client.data.KeyLoginRequest
 import cn.com.zhangfuxing.filehub.client.data.LocalLoginKey
 import cn.com.zhangfuxing.filehub.client.data.LoginRequest
 import cn.com.zhangfuxing.filehub.client.data.RegisterKeyRequest
+import cn.com.zhangfuxing.filehub.client.data.RenameRequest
 import cn.com.zhangfuxing.filehub.client.data.RootChangeResult
 import cn.com.zhangfuxing.filehub.client.data.RefreshThumbnailRequest
 import cn.com.zhangfuxing.filehub.client.data.RootInfo
 import cn.com.zhangfuxing.filehub.client.data.RootOptions
 import cn.com.zhangfuxing.filehub.client.data.SettingsStore
+import cn.com.zhangfuxing.filehub.client.data.ShareItem
 import cn.com.zhangfuxing.filehub.client.data.ThumbnailInfo
+import cn.com.zhangfuxing.filehub.client.data.TrashItem
 import cn.com.zhangfuxing.filehub.client.data.UpdateRootRequest
 import cn.com.zhangfuxing.filehub.client.data.UploadSessionInfo
 import cn.com.zhangfuxing.filehub.client.data.UploadStatus
@@ -50,10 +64,12 @@ import cn.com.zhangfuxing.filehub.client.util.BrowseScrollMemory
 import cn.com.zhangfuxing.filehub.client.util.NaturalOrder
 import cn.com.zhangfuxing.filehub.client.util.ScrollAnchor
 import cn.com.zhangfuxing.filehub.client.util.ServerHistory
+import cn.com.zhangfuxing.filehub.client.util.extension
 import cn.com.zhangfuxing.filehub.client.util.isDirectory
 import cn.com.zhangfuxing.filehub.client.util.isImage
 import cn.com.zhangfuxing.filehub.client.util.isVideo
 import cn.com.zhangfuxing.filehub.client.util.joinPath
+import cn.com.zhangfuxing.filehub.client.util.parentPath
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
@@ -73,6 +89,7 @@ import okhttp3.RequestBody
 import okio.BufferedSink
 import retrofit2.HttpException
 import retrofit2.Response
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
@@ -80,6 +97,9 @@ import java.io.IOException
 import java.math.BigDecimal
 import java.nio.ByteBuffer
 import java.security.MessageDigest
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 
@@ -127,7 +147,30 @@ sealed interface MediaTarget {
         val videos: List<FileEntry> = listOf(entry),
         val index: Int = 0
     ) : MediaTarget
+    data class AudioPlayer(val entry: FileEntry) : MediaTarget
+    data class TextPreview(val entry: FileEntry) : MediaTarget
+    data class DocumentPreview(val entry: FileEntry) : MediaTarget
 }
+
+data class TextPreviewData(
+    val text: String,
+    val truncated: Boolean,
+    val totalBytes: Long
+)
+
+data class UpdateState(
+    val checking: Boolean = false,
+    val manual: Boolean = false,
+    val info: AppUpdateInfo? = null,
+    val hasUpdate: Boolean = false,
+    val upToDate: Boolean = false,
+    val error: String? = null,
+    val downloading: Boolean = false,
+    val downloadedBytes: Long = 0L,
+    val totalBytes: Long = 0L,
+    val apkPath: String? = null,
+    val installError: String? = null
+)
 
 class AppViewModel(application: Application) : AndroidViewModel(application) {
 
@@ -166,6 +209,12 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private val _mediaTarget = MutableStateFlow<MediaTarget?>(null)
     val mediaTarget: StateFlow<MediaTarget?> = _mediaTarget.asStateFlow()
 
+    private val _favorites = MutableStateFlow<List<FavoriteItem>>(emptyList())
+    val favorites: StateFlow<List<FavoriteItem>> = _favorites.asStateFlow()
+
+    private val _updateState = MutableStateFlow(UpdateState())
+    val updateState: StateFlow<UpdateState> = _updateState.asStateFlow()
+
     private val _showTransferDialog = MutableStateFlow(false)
     val showTransferDialog: StateFlow<Boolean> = _showTransferDialog.asStateFlow()
 
@@ -173,6 +222,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     val messages = messageChannel.receiveAsFlow()
 
     private var loadJob: Job? = null
+    private var updateJob: Job? = null
+    private var updateCheckedOnce = false
     private val browseScrollMemory = BrowseScrollMemory()
     private val uploadJobs = ConcurrentHashMap<String, Job>()
     private val downloadJobs = ConcurrentHashMap<String, Job>()
@@ -908,6 +959,11 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     )
                 }
                 loadFirstPageInternal()
+                loadFavorites()
+                if (!updateCheckedOnce) {
+                    updateCheckedOnce = true
+                    checkForUpdate(manual = false)
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -1323,6 +1379,657 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    // ---------- 文件管理增强（重命名 / 移动 / 复制 / 打包 / 收藏 / 回收站 / 分享） ----------
+
+    fun renameEntry(entry: FileEntry, newName: String, onResult: (Result<Unit>) -> Unit) {
+        val trimmed = newName.trim()
+        if (trimmed.isEmpty()) {
+            onResult(Result.failure(IllegalArgumentException("名称不能为空")))
+            return
+        }
+        if (trimmed.contains('/') || trimmed.contains('\\')) {
+            onResult(Result.failure(IllegalArgumentException("名称不能包含斜杠")))
+            return
+        }
+        if (trimmed == entry.name) {
+            onResult(Result.success(Unit))
+            return
+        }
+        if (!canWriteRoot(entry.root)) {
+            onResult(Result.failure(ApiException(403, "当前共享目录没有写入权限")))
+            return
+        }
+        viewModelScope.launch {
+            val result = runCatching {
+                apiCall { rename(RenameRequest(entry.root, entry.path, trimmed)) }
+                Unit
+            }.fold(
+                onSuccess = { Result.success(it) },
+                onFailure = { Result.failure(mapFailure(it)) }
+            )
+            if (result.isSuccess) {
+                postMessage("已重命名为：$trimmed")
+                reload()
+                loadFavorites()
+            }
+            onResult(result)
+        }
+    }
+
+    fun moveEntries(
+        entries: List<FileEntry>,
+        targetRoot: String,
+        targetPath: String,
+        onResult: (Result<FileOperationResponse>) -> Unit
+    ) = transferEntries(entries, targetRoot, targetPath, move = true, onResult = onResult)
+
+    fun copyEntries(
+        entries: List<FileEntry>,
+        targetRoot: String,
+        targetPath: String,
+        onResult: (Result<FileOperationResponse>) -> Unit
+    ) = transferEntries(entries, targetRoot, targetPath, move = false, onResult = onResult)
+
+    private fun transferEntries(
+        entries: List<FileEntry>,
+        targetRoot: String,
+        targetPath: String,
+        move: Boolean,
+        onResult: (Result<FileOperationResponse>) -> Unit
+    ) {
+        val verb = if (move) "移动" else "复制"
+        if (entries.isEmpty()) {
+            onResult(Result.failure(IllegalArgumentException("请选择要$verb 的项目")))
+            return
+        }
+        if (targetRoot.isBlank()) {
+            onResult(Result.failure(IllegalArgumentException("请选择目标共享目录")))
+            return
+        }
+        if (!canWriteRoot(targetRoot)) {
+            onResult(Result.failure(ApiException(403, "目标共享目录没有写入权限")))
+            return
+        }
+        if (move && entries.any { !canWriteRoot(it.root) }) {
+            onResult(Result.failure(ApiException(403, "所选项目中包含只读共享目录，无法移动")))
+            return
+        }
+        viewModelScope.launch {
+            val result = runCatching {
+                val request = FileItemsRequest(
+                    items = entries.map { FileItemRef(it.root, it.path) },
+                    targetRoot = targetRoot,
+                    targetPath = targetPath.trim('/')
+                )
+                if (move) apiCall { move(request) } else apiCall { copy(request) }
+            }.fold(
+                onSuccess = { Result.success(it) },
+                onFailure = { Result.failure(mapFailure(it)) }
+            )
+            result.getOrNull()?.let { response ->
+                val failed = response.failed
+                val target = if (targetPath.isBlank()) targetRoot else "$targetRoot/$targetPath"
+                postMessage(
+                    if (failed.isEmpty()) {
+                        "已$verb ${response.completed.size} 项到 $target"
+                    } else {
+                        "已$verb ${response.completed.size} 项，${failed.size} 项失败：${failed.first().message}"
+                    }
+                )
+                reload()
+                loadFavorites()
+            }
+            onResult(result)
+        }
+    }
+
+    /** 在移动/复制弹窗中浏览指定共享目录下的子目录。 */
+    fun listDirectories(root: String, path: String, onResult: (Result<List<FileEntry>>) -> Unit) {
+        viewModelScope.launch {
+            val result = runCatching {
+                val response = apiCall {
+                    browse(
+                        root = root,
+                        path = path,
+                        keyword = "",
+                        scope = "directory",
+                        sort = "name",
+                        order = "asc",
+                        fileType = "",
+                        page = 0,
+                        size = 500
+                    )
+                }
+                response.entries.filter { it.isDirectory() && it.path.isNotBlank() }
+            }.fold(
+                onSuccess = { Result.success(it) },
+                onFailure = { Result.failure(mapFailure(it)) }
+            )
+            onResult(result)
+        }
+    }
+
+    /** 多选打包下载：服务端流式打包为 ZIP，客户端边收边写入系统下载目录。 */
+    fun archiveEntries(entries: List<FileEntry>) {
+        if (entries.isEmpty()) return
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val api = api()
+                val response = api.archive(ArchiveRequest(entries.map { FileItemRef(it.root, it.path) }))
+                if (!response.isSuccessful) {
+                    throw graph.apiClient.parseError(HttpException(response))
+                }
+                val body = response.body() ?: throw IOException("服务端返回内容为空")
+                val fileName = parseArchiveFileName(response.headers()["Content-Disposition"]) ?: defaultArchiveName()
+                val context = getApplication<Application>()
+                val dir = File(context.cacheDir, "downloads").apply { mkdirs() }
+                val partFile = File(dir, "archive-${System.currentTimeMillis()}.zip")
+                try {
+                    body.byteStream().use { input ->
+                        FileOutputStream(partFile).use { output ->
+                            input.copyTo(output, 64 * 1024)
+                        }
+                    }
+                    val saved = saveToDownloads(context.contentResolver, partFile, fileName)
+                    postMessage("打包完成，已保存到 $saved")
+                } finally {
+                    partFile.delete()
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                val error = mapFailure(e)
+                postMessage("打包下载失败：${errorMessage(error)}")
+            }
+        }
+    }
+
+    private fun parseArchiveFileName(header: String?): String? {
+        if (header.isNullOrBlank()) return null
+        val utf8 = Regex("filename\\*=UTF-8''([^;]+)", RegexOption.IGNORE_CASE).find(header)?.groupValues?.getOrNull(1)
+        val raw = utf8 ?: Regex("filename=\"?([^\";]+)\"?", RegexOption.IGNORE_CASE).find(header)?.groupValues?.getOrNull(1)
+        return raw?.let { runCatching { java.net.URLDecoder.decode(it, "UTF-8") }.getOrDefault(it) }
+            ?.takeIf { it.isNotBlank() }
+    }
+
+    private fun defaultArchiveName(): String {
+        val formatter = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US)
+        return "filehub-${formatter.format(Date())}.zip"
+    }
+
+    fun loadFavorites() {
+        viewModelScope.launch {
+            try {
+                _favorites.value = apiCall { favorites() }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                // 旧版服务端没有收藏接口时保持现有列表
+            }
+        }
+    }
+
+    fun toggleFavorite(entry: FileEntry, onResult: (Result<Boolean>) -> Unit = {}) {
+        if (entry.path.isBlank()) {
+            onResult(Result.failure(IllegalArgumentException("共享目录根不能收藏")))
+            return
+        }
+        val wasFavorite = _favorites.value.any { it.root == entry.root && it.path == entry.path }
+        viewModelScope.launch {
+            val result = runCatching {
+                if (wasFavorite) {
+                    apiCall { removeFavorite(entry.root, entry.path) }
+                } else {
+                    apiCall { addFavorite(FavoriteRequest(entry.root, entry.path)) }
+                }
+                !wasFavorite
+            }.fold(
+                onSuccess = { Result.success(it) },
+                onFailure = { Result.failure(mapFailure(it)) }
+            )
+            result.onSuccess { added ->
+                if (wasFavorite) {
+                    _favorites.update { list -> list.filterNot { it.root == entry.root && it.path == entry.path } }
+                }
+                postMessage(if (added) "已收藏：${entry.name}" else "已取消收藏：${entry.name}")
+                loadFavorites()
+            }.onFailure { postMessage("收藏操作失败：${errorMessage(it)}") }
+            onResult(result)
+        }
+    }
+
+    fun removeFavoriteItem(item: FavoriteItem, onResult: (Result<Unit>) -> Unit = {}) {
+        viewModelScope.launch {
+            val result = runCatching {
+                apiCall { removeFavorite(item.root, item.path) }
+                Unit
+            }.fold(
+                onSuccess = { Result.success(it) },
+                onFailure = { Result.failure(mapFailure(it)) }
+            )
+            if (result.isSuccess) {
+                _favorites.update { list -> list.filterNot { it.root == item.root && it.path == item.path } }
+                loadFavorites()
+            }
+            onResult(result)
+        }
+    }
+
+    fun openFavorite(item: FavoriteItem) {
+        val targetRoot = _browser.value.roots.firstOrNull { it.name == item.root }
+        if (targetRoot == null) {
+            postMessage("共享目录不存在或无权访问：${item.root}")
+            return
+        }
+        _browser.update {
+            it.copy(
+                selectedRoot = targetRoot.name,
+                path = if (item.directory) item.path.trim('/') else parentPath(item.path),
+                keyword = "",
+                scope = "directory",
+                fileType = "",
+                entries = emptyList(),
+                page = 0,
+                total = 0,
+                hasMore = false,
+                error = null
+            )
+        }
+        reload()
+    }
+
+    fun loadTrashList(onResult: (Result<List<TrashItem>>) -> Unit) {
+        viewModelScope.launch {
+            val result = runCatching {
+                apiCall { trash() }
+            }.fold(
+                onSuccess = { Result.success(it) },
+                onFailure = { Result.failure(mapFailure(it)) }
+            )
+            onResult(result)
+        }
+    }
+
+    fun restoreTrashItem(id: String, onResult: (Result<Unit>) -> Unit) {
+        viewModelScope.launch {
+            val result = runCatching {
+                apiCall { restoreTrash(id) }
+                Unit
+            }.fold(
+                onSuccess = { Result.success(it) },
+                onFailure = { Result.failure(mapFailure(it)) }
+            )
+            if (result.isSuccess) {
+                postMessage("已还原到原位置")
+                reload()
+                loadFavorites()
+            }
+            onResult(result)
+        }
+    }
+
+    fun purgeTrashItem(id: String, onResult: (Result<Unit>) -> Unit) {
+        viewModelScope.launch {
+            val result = runCatching {
+                apiCall { purgeTrash(id) }
+                Unit
+            }.fold(
+                onSuccess = { Result.success(it) },
+                onFailure = { Result.failure(mapFailure(it)) }
+            )
+            if (result.isSuccess) {
+                postMessage("已永久删除")
+            }
+            onResult(result)
+        }
+    }
+
+    fun emptyTrashForRoots(roots: List<String>, onResult: (Result<Int>) -> Unit) {
+        val distinct = roots.distinct().filter { it.isNotBlank() }
+        if (distinct.isEmpty()) {
+            onResult(Result.success(0))
+            return
+        }
+        viewModelScope.launch {
+            val result = runCatching {
+                var removed = 0
+                for (root in distinct) {
+                    removed += apiCall { emptyTrash(EmptyTrashRequest(root)) }.removed
+                }
+                removed
+            }.fold(
+                onSuccess = { Result.success(it) },
+                onFailure = { Result.failure(mapFailure(it)) }
+            )
+            result.onSuccess { postMessage("已清空回收站，共移除 $it 项") }
+            onResult(result)
+        }
+    }
+
+    fun loadShareList(onResult: (Result<List<ShareItem>>) -> Unit) {
+        viewModelScope.launch {
+            val result = runCatching {
+                apiCall { shares() }
+            }.fold(
+                onSuccess = { Result.success(it) },
+                onFailure = { Result.failure(mapFailure(it)) }
+            )
+            onResult(result)
+        }
+    }
+
+    fun createShareLink(entry: FileEntry, ttlSeconds: Long?, onResult: (Result<ShareItem>) -> Unit) {
+        if (entry.isDirectory()) {
+            onResult(Result.failure(IllegalArgumentException("仅支持分享文件，暂不支持分享文件夹")))
+            return
+        }
+        viewModelScope.launch {
+            val result = runCatching {
+                apiCall { createShare(CreateShareRequest(entry.root, entry.path, ttlSeconds)) }
+            }.fold(
+                onSuccess = { Result.success(it) },
+                onFailure = { Result.failure(mapFailure(it)) }
+            )
+            result.onSuccess { postMessage("已创建分享链接：${it.fileName}") }
+            onResult(result)
+        }
+    }
+
+    fun revokeShareLink(code: String, onResult: (Result<Unit>) -> Unit) {
+        viewModelScope.launch {
+            val result = runCatching {
+                apiCall { revokeShare(code) }
+                Unit
+            }.fold(
+                onSuccess = { Result.success(it) },
+                onFailure = { Result.failure(mapFailure(it)) }
+            )
+            if (result.isSuccess) {
+                postMessage("已撤销分享链接")
+            }
+            onResult(result)
+        }
+    }
+
+    // ---------- 文本预览与外部文档打开 ----------
+
+    fun loadTextContent(entry: FileEntry, onResult: (Result<TextPreviewData>) -> Unit) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val result = runCatching {
+                val url = graph.apiClient.mediaUrl(baseUrl.value, entry.root, entry.path)
+                val builder = Request.Builder().url(url)
+                val token = graph.settingsStore.authToken
+                if (token.isNotBlank()) builder.header("Authorization", "Bearer $token")
+                graph.apiClient.transferHttpClient.newCall(builder.build()).execute().use { response ->
+                    if (response.code == 401) {
+                        onSessionExpired()
+                        throw ApiException(401, "未登录或登录已失效")
+                    }
+                    if (!response.isSuccessful) {
+                        throw IOException("读取失败：HTTP ${response.code}")
+                    }
+                    val body = response.body ?: throw IOException("响应内容为空")
+                    val maxBytes = 512 * 1024
+                    val knownLength = body.contentLength()
+                    val buffer = ByteArrayOutputStream()
+                    var truncated = knownLength > maxBytes
+                    body.byteStream().use { input ->
+                        val chunk = ByteArray(16 * 1024)
+                        var total = 0
+                        while (true) {
+                            val read = input.read(chunk)
+                            if (read < 0) break
+                            val remaining = maxBytes - total
+                            if (remaining <= 0) {
+                                truncated = true
+                                break
+                            }
+                            if (read > remaining) {
+                                buffer.write(chunk, 0, remaining)
+                                total += remaining
+                                truncated = true
+                                break
+                            }
+                            buffer.write(chunk, 0, read)
+                            total += read
+                        }
+                    }
+                    TextPreviewData(
+                        text = String(buffer.toByteArray(), Charsets.UTF_8),
+                        truncated = truncated,
+                        totalBytes = if (knownLength > 0) knownLength else buffer.size().toLong()
+                    )
+                }
+            }.fold(
+                onSuccess = { Result.success(it) },
+                onFailure = { Result.failure(mapFailure(it)) }
+            )
+            onResult(result)
+        }
+    }
+
+    /** 下载 PDF/Office 等外部文档到缓存目录，并调用系统应用打开。 */
+    fun openDocumentExternally(entry: FileEntry, onResult: (Result<Unit>) -> Unit = {}) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val result = runCatching {
+                val context = getApplication<Application>()
+                val dir = File(context.cacheDir, "preview").apply { mkdirs() }
+                dir.listFiles()?.forEach { if (it.isFile) it.delete() }
+                val safeName = entry.name.replace(Regex("[\\\\/:*?\"<>|]"), "_").ifBlank { "preview.bin" }
+                val target = File(dir, safeName)
+                val url = graph.apiClient.mediaUrl(baseUrl.value, entry.root, entry.path)
+                val builder = Request.Builder().url(url)
+                val token = graph.settingsStore.authToken
+                if (token.isNotBlank()) builder.header("Authorization", "Bearer $token")
+                graph.apiClient.transferHttpClient.newCall(builder.build()).execute().use { response ->
+                    if (response.code == 401) {
+                        onSessionExpired()
+                        throw ApiException(401, "未登录或登录已失效")
+                    }
+                    if (!response.isSuccessful) throw IOException("下载失败：HTTP ${response.code}")
+                    val body = response.body ?: throw IOException("响应内容为空")
+                    body.byteStream().use { input ->
+                        FileOutputStream(target).use { output -> input.copyTo(output, 64 * 1024) }
+                    }
+                }
+                val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", target)
+                val mime = MimeTypeMap.getSingleton().getMimeTypeFromExtension(entry.extension()) ?: "*/*"
+                val intent = Intent(Intent.ACTION_VIEW).apply {
+                    setDataAndType(uri, mime)
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                try {
+                    context.startActivity(intent)
+                } catch (_: Exception) {
+                    throw IllegalStateException("没有可打开该文件类型的应用")
+                }
+                Unit
+            }.fold(
+                onSuccess = { Result.success(it) },
+                onFailure = { Result.failure(mapFailure(it)) }
+            )
+            if (result.isFailure) {
+                postMessage("打开失败：${errorMessage(result.exceptionOrNull() ?: Exception())}")
+            }
+            onResult(result)
+        }
+    }
+
+    // ---------- 客户端更新 ----------
+
+    fun currentVersionName(): String = try {
+        val context = getApplication<Application>()
+        context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: ""
+    } catch (_: Exception) {
+        ""
+    }
+
+    private fun currentVersionCode(): Int = try {
+        val context = getApplication<Application>()
+        context.packageManager.getPackageInfo(context.packageName, 0).longVersionCode.toInt()
+    } catch (_: Exception) {
+        0
+    }
+
+    fun checkForUpdate(manual: Boolean = false) {
+        if (_updateState.value.checking) return
+        _updateState.update {
+            it.copy(checking = true, manual = manual || it.manual, error = null, installError = null)
+        }
+        viewModelScope.launch {
+            val result = runCatching {
+                apiCall { appUpdate("android") }
+            }.fold(
+                onSuccess = { Result.success(it) },
+                onFailure = { error ->
+                    if (error is ApiException && error.statusCode == 404) {
+                        Result.success(null)
+                    } else {
+                        Result.failure(mapFailure(error))
+                    }
+                }
+            )
+            val current = currentVersionCode()
+            _updateState.update { state ->
+                result.fold(
+                    onSuccess = { info ->
+                        val hasUpdate = info != null && (info.versionCode ?: 0) > current
+                        state.copy(
+                            checking = false,
+                            info = info,
+                            hasUpdate = hasUpdate,
+                            upToDate = info == null || !hasUpdate,
+                            error = null,
+                            apkPath = null,
+                            downloadedBytes = 0L,
+                            totalBytes = info?.size ?: 0L
+                        )
+                    },
+                    onFailure = { error ->
+                        state.copy(checking = false, error = errorMessage(error))
+                    }
+                )
+            }
+        }
+    }
+
+    fun resetUpdateDialogState() {
+        _updateState.update { it.copy(manual = false, installError = null) }
+    }
+
+    fun downloadUpdate() {
+        val state = _updateState.value
+        val info = state.info ?: return
+        if (state.downloading) return
+        val context = getApplication<Application>()
+        val dir = File(context.filesDir, "updates").apply { mkdirs() }
+        val target = File(dir, "file-hub-client-update.apk")
+        val url = SettingsStore.normalizeBaseUrl(baseUrl.value) + "api/app-updates/android/download"
+        updateJob?.cancel()
+        _updateState.update {
+            it.copy(
+                downloading = true,
+                downloadedBytes = 0L,
+                totalBytes = info.size,
+                apkPath = null,
+                error = null,
+                installError = null
+            )
+        }
+        updateJob = viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val request = Request.Builder().url(url).build()
+                graph.apiClient.transferHttpClient.newCall(request).execute().use { response ->
+                    if (!response.isSuccessful) throw IOException("下载失败：HTTP ${response.code}")
+                    val body = response.body ?: throw IOException("响应内容为空")
+                    val total = if (body.contentLength() > 0) body.contentLength() else info.size
+                    var downloaded = 0L
+                    var lastReported = 0L
+                    body.byteStream().use { input ->
+                        FileOutputStream(target).use { output ->
+                            val buffer = ByteArray(64 * 1024)
+                            while (true) {
+                                val read = input.read(buffer)
+                                if (read < 0) break
+                                output.write(buffer, 0, read)
+                                downloaded += read
+                                if (downloaded - lastReported >= 128 * 1024) {
+                                    lastReported = downloaded
+                                    _updateState.update { it.copy(downloadedBytes = downloaded, totalBytes = total) }
+                                }
+                            }
+                        }
+                    }
+                    _updateState.update { it.copy(downloadedBytes = downloaded, totalBytes = total) }
+                    if (info.sha256.isNotBlank() && !sha256Hex(target).equals(info.sha256, ignoreCase = true)) {
+                        target.delete()
+                        throw IOException("安装包校验失败，请重新下载")
+                    }
+                }
+                _updateState.update { it.copy(downloading = false, apkPath = target.absolutePath) }
+                postMessage("新版本下载完成，可点击安装")
+            } catch (e: CancellationException) {
+                _updateState.update { it.copy(downloading = false) }
+                throw e
+            } catch (e: Exception) {
+                _updateState.update { it.copy(downloading = false, error = networkAwareErrorMessage(e)) }
+            }
+        }
+    }
+
+    fun cancelUpdateDownload() {
+        updateJob?.cancel()
+        updateJob = null
+        _updateState.update { it.copy(downloading = false, downloadedBytes = 0L) }
+    }
+
+    fun installUpdate(): Boolean {
+        val path = _updateState.value.apkPath ?: return false
+        val context = getApplication<Application>()
+        val file = File(path)
+        if (!file.exists()) {
+            _updateState.update { it.copy(installError = "安装包不存在，请重新下载") }
+            return false
+        }
+        val packageManager = context.packageManager
+        if (!packageManager.canRequestPackageInstalls()) {
+            _updateState.update { it.copy(installError = "请允许本应用安装未知来源应用，返回后再点击安装") }
+            runCatching {
+                val intent = Intent(
+                    AndroidSettings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                    Uri.parse("package:${context.packageName}")
+                ).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
+                context.startActivity(intent)
+            }
+            return false
+        }
+        return try {
+            val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+            val intent = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(uri, "application/vnd.android.package-archive")
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(intent)
+            true
+        } catch (e: Exception) {
+            _updateState.update { it.copy(installError = "无法启动安装：${e.message ?: "未知错误"}") }
+            false
+        }
+    }
+
+    private fun sha256Hex(file: File): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+        FileInputStream(file).use { input ->
+            val buffer = ByteArray(64 * 1024)
+            while (true) {
+                val read = input.read(buffer)
+                if (read < 0) break
+                digest.update(buffer, 0, read)
+            }
+        }
+        return digest.digest().joinToString("") { "%02x".format(it.toInt() and 0xff) }
+    }
+
     // ---------- 动态共享目录管理 ----------
 
     fun refreshRootsOnly() {
@@ -1505,6 +2212,18 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         if (target.videos.isEmpty()) return
         val next = Math.floorMod(index, target.videos.size)
         _mediaTarget.value = MediaTarget.VideoPlayer(target.videos[next], target.videos, next)
+    }
+
+    fun openAudio(entry: FileEntry) {
+        _mediaTarget.value = MediaTarget.AudioPlayer(entry)
+    }
+
+    fun openTextPreview(entry: FileEntry) {
+        _mediaTarget.value = MediaTarget.TextPreview(entry)
+    }
+
+    fun openDocumentPreview(entry: FileEntry) {
+        _mediaTarget.value = MediaTarget.DocumentPreview(entry)
     }
 
     fun closeMedia() {
@@ -1849,6 +2568,30 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
         startUpload(id)
     }
+
+    /** 上传冲突时保留两者：自动在文件名后追加 (1)、(2)… 作为新名称重试上传。 */
+    fun keepBothUpload(id: String) {
+        val task = findUploadTask(id) ?: return
+        if (task.status != UploadStatus.CONFLICT) return
+        val oldUploadId = task.uploadId
+        updateUploadTask(id) {
+            it.copy(
+                status = UploadStatus.PENDING,
+                fileName = cn.com.zhangfuxing.filehub.client.util.nextAvailableFileName(it.fileName),
+                overwrite = false,
+                uploadId = null,
+                uploadedParts = emptyList(),
+                error = null
+            )
+        }
+        if (oldUploadId != null) {
+            viewModelScope.launch(Dispatchers.IO) {
+                runCatching { api().cancelUpload(oldUploadId) }
+            }
+        }
+        startUpload(id)
+    }
+
 
     fun cancelUpload(id: String) {
         uploadJobs.remove(id)?.cancel()

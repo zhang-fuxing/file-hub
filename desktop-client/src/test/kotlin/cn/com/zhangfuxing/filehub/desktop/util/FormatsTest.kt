@@ -20,6 +20,25 @@ class FormatsTest {
     }
 
     @Test
+    fun audioTextAndDocumentDetection() {
+        assertTrue(FileEntry(name = "song.MP3", type = "file").isAudio())
+        assertFalse(FileEntry(name = "clip.mp4", type = "file").isAudio())
+        assertTrue(FileEntry(name = "readme.md", type = "file").isTextPreviewable())
+        assertFalse(FileEntry(name = "archive.zip", type = "file").isTextPreviewable())
+        assertTrue(FileEntry(name = "manual.pdf", type = "file").isExternalDocument())
+        assertFalse(FileEntry(name = "folder", type = "directory").isExternalDocument())
+    }
+
+    @Test
+    fun nextAvailableFileNameAppendsAndIncrementsSuffix() {
+        assertEquals("report (1).pdf", nextAvailableFileName("report.pdf"))
+        assertEquals("report (2).pdf", nextAvailableFileName("report (1).pdf"))
+        assertEquals("report (10).pdf", nextAvailableFileName("report (9).pdf"))
+        assertEquals("README (1)", nextAvailableFileName("README"))
+        assertEquals("a.b.tar (1).gz", nextAvailableFileName("a.b.tar.gz"))
+    }
+
+    @Test
     fun pathHelpers() {
         assertEquals("a/b/c", joinPath("a/b", "c"))
         assertEquals("c", joinPath("", "c"))

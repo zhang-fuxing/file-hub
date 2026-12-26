@@ -1,6 +1,7 @@
 package cn.com.zhangfuxing.filehub.desktop.data
 
 import okhttp3.RequestBody
+import okhttp3.ResponseBody
 import retrofit2.Response
 import retrofit2.http.Body
 import retrofit2.http.DELETE
@@ -104,4 +105,61 @@ interface FileHubApi {
 
     @DELETE("api/admin/uploads/{uploadId}")
     suspend fun cancelUpload(@Path("uploadId") uploadId: String): Response<Unit>
+
+    @POST("api/admin/files/rename")
+    suspend fun rename(@Body request: RenameRequest): FileEntry
+
+    @POST("api/admin/files/move")
+    suspend fun move(@Body request: FileItemsRequest): FileOperationResponse
+
+    @POST("api/admin/files/copy")
+    suspend fun copy(@Body request: FileItemsRequest): FileOperationResponse
+
+    @POST("api/admin/files/archive")
+    suspend fun archive(@Body request: ArchiveRequest): Response<ResponseBody>
+
+    @GET("api/admin/files/content")
+    suspend fun fileContent(
+        @Query("root") root: String,
+        @Query("path") path: String
+    ): Response<ResponseBody>
+
+    @GET("api/admin/favorites")
+    suspend fun favorites(): List<FavoriteItem>
+
+    @POST("api/admin/favorites")
+    suspend fun addFavorite(@Body request: FavoriteRequest): FavoriteItem
+
+    @DELETE("api/admin/favorites")
+    suspend fun removeFavorite(
+        @Query("root") root: String,
+        @Query("path") path: String
+    ): Response<Unit>
+
+    @GET("api/admin/trash")
+    suspend fun trash(): List<TrashItem>
+
+    @POST("api/admin/trash/{id}/restore")
+    suspend fun restoreTrash(@Path("id") id: String): TrashItem
+
+    @DELETE("api/admin/trash/{id}")
+    suspend fun purgeTrash(@Path("id") id: String): Response<Unit>
+
+    @POST("api/admin/trash/empty")
+    suspend fun emptyTrash(@Body request: EmptyTrashRequest): EmptyTrashResponse
+
+    @GET("api/admin/shares")
+    suspend fun shares(): List<ShareItem>
+
+    @POST("api/admin/shares")
+    suspend fun createShare(@Body request: CreateShareRequest): ShareItem
+
+    @DELETE("api/admin/shares/{code}")
+    suspend fun revokeShare(@Path("code") code: String): Response<Unit>
+
+    @GET("api/app-updates/{platform}")
+    suspend fun appUpdate(@Path("platform") platform: String): AppUpdateInfo
+
+    @GET("api/app-updates/{platform}/download")
+    suspend fun downloadAppUpdate(@Path("platform") platform: String): Response<ResponseBody>
 }

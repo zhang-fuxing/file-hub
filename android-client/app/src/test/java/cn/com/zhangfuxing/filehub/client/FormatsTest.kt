@@ -5,10 +5,14 @@ import cn.com.zhangfuxing.filehub.client.data.SettingsStore
 import cn.com.zhangfuxing.filehub.client.util.formatDurationMs
 import cn.com.zhangfuxing.filehub.client.util.formatModifiedShort
 import cn.com.zhangfuxing.filehub.client.util.formatSize
+import cn.com.zhangfuxing.filehub.client.util.isAudio
 import cn.com.zhangfuxing.filehub.client.util.isDirectory
+import cn.com.zhangfuxing.filehub.client.util.isExternalDocument
 import cn.com.zhangfuxing.filehub.client.util.isImage
+import cn.com.zhangfuxing.filehub.client.util.isTextPreviewable
 import cn.com.zhangfuxing.filehub.client.util.isVideo
 import cn.com.zhangfuxing.filehub.client.util.joinPath
+import cn.com.zhangfuxing.filehub.client.util.nextAvailableFileName
 import cn.com.zhangfuxing.filehub.client.util.parentPath
 import cn.com.zhangfuxing.filehub.client.util.pathSegments
 import org.junit.Assert.assertEquals
@@ -31,6 +35,28 @@ class FormatsTest {
         assertTrue(FileEntry(name = "e.mkv", type = "file").isVideo())
         assertFalse(FileEntry(name = "f.mp4", type = "directory").isVideo())
         assertTrue(FileEntry(name = "folder", type = "directory").isDirectory())
+    }
+
+    @Test
+    fun audioTextAndDocumentDetection() {
+        assertTrue(FileEntry(name = "song.MP3", type = "file").isAudio())
+        assertTrue(FileEntry(name = "voice.m4a", type = "file").isAudio())
+        assertFalse(FileEntry(name = "clip.mp4", type = "file").isAudio())
+        assertTrue(FileEntry(name = "readme.md", type = "file").isTextPreviewable())
+        assertTrue(FileEntry(name = "data.JSON", type = "file").isTextPreviewable())
+        assertFalse(FileEntry(name = "archive.zip", type = "file").isTextPreviewable())
+        assertTrue(FileEntry(name = "manual.pdf", type = "file").isExternalDocument())
+        assertTrue(FileEntry(name = "report.docx", type = "file").isExternalDocument())
+        assertFalse(FileEntry(name = "folder", type = "directory").isExternalDocument())
+    }
+
+    @Test
+    fun nextAvailableFileNameAppendsAndIncrementsSuffix() {
+        assertEquals("report (1).pdf", nextAvailableFileName("report.pdf"))
+        assertEquals("report (2).pdf", nextAvailableFileName("report (1).pdf"))
+        assertEquals("report (10).pdf", nextAvailableFileName("report (9).pdf"))
+        assertEquals("README (1)", nextAvailableFileName("README"))
+        assertEquals("a.b.tar (1).gz", nextAvailableFileName("a.b.tar.gz"))
     }
 
     @Test

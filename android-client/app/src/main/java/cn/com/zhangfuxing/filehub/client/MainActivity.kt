@@ -28,11 +28,14 @@ import androidx.navigation.compose.rememberNavController
 import cn.com.zhangfuxing.filehub.client.ui.AppViewModel
 import cn.com.zhangfuxing.filehub.client.ui.MediaTarget
 import cn.com.zhangfuxing.filehub.client.ui.screens.AppearanceScreen
+import cn.com.zhangfuxing.filehub.client.ui.screens.AudioPlayerScreen
 import cn.com.zhangfuxing.filehub.client.ui.screens.BrowserScreen
+import cn.com.zhangfuxing.filehub.client.ui.screens.DocumentPreviewScreen
 import cn.com.zhangfuxing.filehub.client.ui.screens.ImageViewerScreen
 import cn.com.zhangfuxing.filehub.client.ui.screens.LoginScreen
 import cn.com.zhangfuxing.filehub.client.ui.screens.RootsManageScreen
 import cn.com.zhangfuxing.filehub.client.ui.screens.ServerConfigScreen
+import cn.com.zhangfuxing.filehub.client.ui.screens.TextPreviewScreen
 import cn.com.zhangfuxing.filehub.client.ui.screens.VideoPlayerScreen
 import cn.com.zhangfuxing.filehub.client.ui.theme.AppBackground
 import cn.com.zhangfuxing.filehub.client.ui.theme.FileHubClientTheme
@@ -151,6 +154,27 @@ class MainActivity : ComponentActivity() {
                                         videos = target.videos,
                                         index = target.index,
                                         onSelectVideo = { viewModel.playVideoAt(it) },
+                                        onClose = { viewModel.closeMedia() }
+                                    )
+                                }
+                                is MediaTarget.AudioPlayer -> {
+                                    AudioPlayerScreen(
+                                        viewModel = viewModel,
+                                        entry = target.entry,
+                                        onClose = { viewModel.closeMedia() }
+                                    )
+                                }
+                                is MediaTarget.TextPreview -> {
+                                    TextPreviewScreen(
+                                        viewModel = viewModel,
+                                        entry = target.entry,
+                                        onClose = { viewModel.closeMedia() }
+                                    )
+                                }
+                                is MediaTarget.DocumentPreview -> {
+                                    DocumentPreviewScreen(
+                                        viewModel = viewModel,
+                                        entry = target.entry,
                                         onClose = { viewModel.closeMedia() }
                                     )
                                 }

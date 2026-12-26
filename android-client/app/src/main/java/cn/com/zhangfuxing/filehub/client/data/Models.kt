@@ -207,6 +207,109 @@ data class UploadedFileInfo(
     val lastModified: String? = null
 )
 
+data class FileItemRef(
+    val root: String,
+    val path: String
+)
+
+data class RenameRequest(
+    val root: String,
+    val path: String,
+    val newName: String
+)
+
+data class FileItemsRequest(
+    val items: List<FileItemRef>,
+    val targetRoot: String,
+    val targetPath: String
+)
+
+data class ArchiveRequest(
+    val items: List<FileItemRef>
+)
+
+data class OperationCompletedItem(
+    val root: String = "",
+    val path: String = "",
+    val name: String = "",
+    val directory: Boolean = false
+)
+
+data class OperationFailedItem(
+    val root: String = "",
+    val path: String = "",
+    val code: String = "",
+    val message: String = ""
+)
+
+data class FileOperationResponse(
+    val completed: List<OperationCompletedItem> = emptyList(),
+    val failed: List<OperationFailedItem> = emptyList()
+)
+
+data class FavoriteItem(
+    val root: String = "",
+    val path: String = "",
+    val name: String = "",
+    val directory: Boolean = false,
+    val addedAt: String? = null
+)
+
+data class FavoriteRequest(
+    val root: String,
+    val path: String
+)
+
+data class TrashItem(
+    val id: String = "",
+    val root: String = "",
+    val originalPath: String = "",
+    val name: String = "",
+    val directory: Boolean = false,
+    val deletedAt: String? = null,
+    val expiresAt: String? = null,
+    val size: Long = 0L
+)
+
+data class EmptyTrashRequest(
+    val root: String
+)
+
+data class EmptyTrashResponse(
+    val root: String = "",
+    val removed: Int = 0
+)
+
+data class ShareItem(
+    val code: String = "",
+    val url: String = "",
+    val root: String = "",
+    val path: String = "",
+    val fileName: String = "",
+    val size: Long = 0L,
+    val createdAt: String? = null,
+    val expireAt: String? = null,
+    val expired: Boolean = false
+)
+
+data class CreateShareRequest(
+    val root: String,
+    val path: String,
+    val ttlSeconds: Long? = null
+)
+
+data class AppUpdateInfo(
+    val platform: String = "",
+    val versionName: String = "",
+    val versionCode: Int? = null,
+    val fileName: String = "",
+    val size: Long = 0L,
+    val sha256: String = "",
+    val notes: String = "",
+    val publishedAt: String? = null,
+    val downloadUrl: String = ""
+)
+
 data class ApiErrorBody(
     val code: String? = null,
     val message: String? = null

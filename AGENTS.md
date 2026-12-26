@@ -2,7 +2,7 @@
 
 > 面向后续接手本仓库的 AI / 开发者。**请先读完本文，再按“按任务找文件”只读相关文件，不要先全仓库扫描。**
 >
-> 本文以 2026-12-26 的代码状态为准：后端 `0.0.1`（Spring Boot `4.2.1` / Java 21），Android 客户端 `1.26.0`（versionCode `30`）。
+> 本文以 2026-12-26 的代码状态为准：后端 `0.0.1`（Spring Boot `4.2.1` / Java 21），Android 客户端 `1.27.0`（versionCode `31`），桌面客户端 `1.1.0`。
 
 ---
 
@@ -61,6 +61,13 @@ FileHub（原名 `download-service`，已重命名并迁移）不是一个单纯
 | 顶栏刷新按钮 | — | 仍有刷新按钮 | 已去掉，改为列表下拉刷新 |
 | 传输完成静默、异常角标/置顶、自动清理已完成开关 | — | 队列与任务管理已有，交互与 Android 不完全一致 | ✅ |
 | 图片/视频手势（单击显隐控制、双击播放暂停、自动播放、系统返回） | — | 浏览器默认行为 | ✅ 已定制 |
+| 重命名 / 移动到 / 复制到 | ✅ | ✅ 行操作与多选栏 | ✅ 更多菜单/多选栏，带目录选择弹窗（桌面端与安卓端） |
+| 多选批量打包下载（ZIP） | ✅ 流式打包 | ✅ | ✅ 保存到系统下载目录 / 本机下载目录 |
+| 回收站（移入/还原/永久删除/清空/过期清理） | ✅ `.file-hub/trash` | ✅ 回收站弹窗 | ✅ 更多菜单 → 回收站（安卓端底部操作栏/弹窗、桌面端工具中心） |
+| 收藏（服务端按登录用户隔离） | ✅ | ✅ 侧栏收藏 | ✅ 更多菜单收藏 + 我的收藏列表 |
+| 分享链接管理（创建/复制/撤销/列表） | ✅ | ✅ 分享弹窗 | ✅ 更多菜单分享 + 工具中心分享管理 |
+| 客户端检查更新（版本对比 + 下载安装） | ✅ `metadata/updates` | ✅ 更新管理 | ✅ 启动检查 + 更多菜单检查更新（桌面端工具中心） |
+| 音频播放 / 文本预览 / PDF 等外部打开 | — | — | ✅ 安卓端内置音频播放器、文本预览、外部文档交给系统应用；桌面端文本预览 + 系统默认应用打开 |
 
 ---
 
@@ -325,6 +332,18 @@ Android 客户端（用户对交互有明确要求）：
 - 测试/联调产生的推送日志记录是用户要求保留的，不要清理。
 
 ---
+
+### 6.10 文件管理增强与客户端自动更新（2026-12-26）
+
+- **重命名/移动/复制**（`FileOperationService`）：`POST /api/admin/files/rename`（WRITE，大小写不敏感重命名走临时名两步 move）、`POST /api/admin/files/move`（目标 WRITE，每项源 WRITE+DELETE）、`POST /api/admin/files/copy`（目标 WRITE，源 READ）；批量返回 `{completed, failed}`，目标目录必须已存在，移动到自身/子目录 400，跨卷移动回退复制后删除，复制目录跳过符号链接。
+- **批量打包下载**（`ArchiveService` + `POST /api/admin/files/archive`）：每项需 READ，`ZipOutputStream` 流式写响应不落临时文件；多共享目录混合打包时顶层加 `root/` 前缀，同名顶层项追加 ` (1)`，条目名过滤 `..` 与 `:` 防 zip slip；上限 500 项/5000 文件。文件名 `filehub-yyyyMMdd-HHmmss.zip`。
+- **回收站**（`TrashService`，目录 `根/.file-hub/trash/<id>/{meta.json,payload}`，ID 形如 `yyyyMMdd-HHmmss-<6hex>`）：单删/批量删除改为经 `trashService.delete`，默认移入回收站（`file-hub.trash.enabled=true`、`retention-days=7`，关闭时退回直接删除）；`GET /api/admin/trash` 按 DELETE 权限过滤，`POST /{id}/restore` 需 WRITE（原位置已存在 409；父目录缺失自动重建），`DELETE /{id}` 需 DELETE，`POST /empty {root}` 需 DELETE。过期清理在 list/delete 时惰性执行。还原/删除后缩略图元数据同步清理。
+- **收藏**（`FavoriteService`，JSON 文件默认 `./metadata/favorites.json`，可配 `file-hub.favorites.file` / `FILE_HUB_FAVORITES_FILE`）：按登录用户名隔离（认证关闭共用 `default`），`GET/POST /api/admin/favorites`、`DELETE /api/admin/favorites?root=&path=`，去重幂等，不能收藏共享目录根；原子写（临时文件+移动）。
+- **分享管理**（`ShareController`）：`GET/POST /api/admin/shares`（POST 201，仅文件可分享，目录 400，`ttlSeconds` 受 `expire.max-ttl` 限制）、`DELETE /api/admin/shares/{code}`；URL 由 `file-hub.base-url` 或当前请求拼 `/d/{code}`。
+- **客户端更新**：元数据 `metadata/updates/<platform>.json`，资源 `metadata/updates/<platform>/<fileName>`；目录由 `file-hub.updates.directory` 配置（默认 `./metadata/updates`，环境变量 `FILE_HUB_UPDATES_DIR`）；`platform` 正则 `[a-z0-9][a-z0-9_-]{0,31}`（安卓用 `android`，桌面端按系统用 `windows`/`linux`/`macos`）。公开接口 `GET /api/app-updates/{platform}`（无更新 404）与 `/download`（`AuthFilter` 放行 `/api/app-updates/`）；管理接口 `GET /api/admin/app-updates`、`PUT /api/admin/app-updates/{platform}`（原始请求体 + 查询参数 `versionName/versionCode/notes/fileName`，写入 SHA-256 与大小，替换旧文件名）、`PUT .../meta`、`DELETE .../{platform}`。**发布新版本只需把资源与元数据放进配置的目录（或 Web 更新管理上传）**，客户端比较 `versionCode` 后提示下载；安卓下载到 `filesDir/updates` 经 FileProvider 安装（Manifest 已声明 `REQUEST_INSTALL_PACKAGES` 与 `${applicationId}.fileprovider`，`res/xml/file_paths.xml`），桌面端下载到临时目录后调用系统默认方式运行安装包。升级客户端版本时要同步改 `android-client/app/build.gradle.kts`（`versionName/versionCode`）与 `desktop-client/build.gradle.kts`/`util/AppVersion.kt`。
+- **客户端上传冲突**：409 时任务进入 `CONFLICT`，三端（Web/Android/桌面）统一提供「保留两者」（自动改名为 `name (1).ext` 并递增后重试）、「覆盖」、「跳过/取消」。
+- **安卓端预览**：点击音频进入内置 ExoPlayer 音频播放页（MediaTarget.AudioPlayer），文本/Markdown/代码进入 `TextPreviewScreen`（拉取前 512 KB 以 UTF-8 显示，可选中复制），PDF/Office 进入 `DocumentPreviewScreen` 下载到 `cacheDir/preview` 后用 FileProvider 交给系统应用打开。桌面端文本预览走 `TextPreviewDialog`，音频/外部文档下载到临时目录后由 `Desktop.open` 打开。**新增 MediaTarget 分支时记得在 `MainActivity.kt` 的 overlay `when` 中补上并保持 BrowserScreen 不重建。**
+- **桌面端入口**：顶栏新增 收藏/回收站/分享管理/检查更新 四个图标，打开同一个 `ToolsCenterDialog`（收藏/回收站/分享/更新 四个标签）；行/卡片操作新增「更多」菜单（重命名/移动到/复制到/收藏/分享/下载/删除）；多选栏新增 移动到…/复制到…/打包下载。桌面端版本常量在 `desktop-client/util/AppVersion.kt`，需与 `build.gradle.kts` 一致。
 
 ## 7. HTTP 接口速查
 

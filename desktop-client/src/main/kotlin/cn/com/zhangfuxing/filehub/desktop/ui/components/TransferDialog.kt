@@ -245,8 +245,9 @@ private fun UploadTaskItem(task: UploadTask, state: AppState) {
                     }
 
                     UploadStatus.CONFLICT -> {
-                        TextButton(onClick = { state.overwriteUpload(task.id) }) { Text("覆盖并重试") }
-                        TextButton(onClick = { state.cancelUpload(task.id) }) { Text("取消") }
+                        TextButton(onClick = { state.keepBothUpload(task.id) }) { Text("保留两者") }
+                        TextButton(onClick = { state.overwriteUpload(task.id) }) { Text("覆盖") }
+                        TextButton(onClick = { state.cancelUpload(task.id) }) { Text("跳过") }
                     }
 
                     UploadStatus.COMPLETED -> {

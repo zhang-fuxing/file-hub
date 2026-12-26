@@ -253,8 +253,9 @@ private fun UploadTaskCard(task: UploadTask, viewModel: AppViewModel) {
                         TextButton(onClick = { viewModel.cancelUpload(task.id) }) { Text("取消") }
                     }
                     UploadStatus.CONFLICT -> {
-                        TextButton(onClick = { viewModel.overwriteUpload(task.id) }) { Text("覆盖并重试") }
-                        TextButton(onClick = { viewModel.cancelUpload(task.id) }) { Text("取消") }
+                        TextButton(onClick = { viewModel.keepBothUpload(task.id) }) { Text("保留两者") }
+                        TextButton(onClick = { viewModel.overwriteUpload(task.id) }) { Text("覆盖") }
+                        TextButton(onClick = { viewModel.cancelUpload(task.id) }) { Text("跳过") }
                     }
                     UploadStatus.FAILED -> {
                         TextButton(onClick = { viewModel.resumeUpload(task.id) }) { Text("重试") }

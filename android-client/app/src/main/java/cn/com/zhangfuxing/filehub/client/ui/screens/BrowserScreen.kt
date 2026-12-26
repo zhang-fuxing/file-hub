@@ -74,6 +74,15 @@ import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.SwapVert
 import androidx.compose.material.icons.filled.Upload
+import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.automirrored.filled.DriveFileMove
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.FolderZip
+import androidx.compose.material.icons.filled.RestoreFromTrash
+import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.filled.StarBorder
+import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
@@ -149,8 +158,11 @@ import cn.com.zhangfuxing.filehub.client.util.FILE_TYPE_FILTER_OPTIONS
 import cn.com.zhangfuxing.filehub.client.util.fileTypeChipLabel
 import cn.com.zhangfuxing.filehub.client.util.fileTypeLabel
 import cn.com.zhangfuxing.filehub.client.util.formatSize
+import cn.com.zhangfuxing.filehub.client.util.isAudio
 import cn.com.zhangfuxing.filehub.client.util.isDirectory
+import cn.com.zhangfuxing.filehub.client.util.isExternalDocument
 import cn.com.zhangfuxing.filehub.client.util.isImage
+import cn.com.zhangfuxing.filehub.client.util.isTextPreviewable
 import cn.com.zhangfuxing.filehub.client.util.isVideo
 import cn.com.zhangfuxing.filehub.client.util.joinPath
 import cn.com.zhangfuxing.filehub.client.util.pathSegments
@@ -185,6 +197,11 @@ fun BrowserScreen(
     val showTransferDialog by viewModel.showTransferDialog.collectAsState()
     val viewMode by viewModel.browserViewMode.collectAsState()
     val baseUrl by viewModel.baseUrl.collectAsState()
+    val favorites by viewModel.favorites.collectAsState()
+    val updateState by viewModel.updateState.collectAsState()
+    val favoriteKeys = remember(favorites) {
+        favorites.map { "${it.root}\u0000${it.path}" }.toSet()
+    }
 
     val activeScrollKey = buildBrowseScrollKey(
         server = baseUrl,
@@ -222,6 +239,13 @@ fun BrowserScreen(
     var showBatchDeleteDialog by remember { mutableStateOf(false) }
     var coverTarget by remember { mutableStateOf<FileEntry?>(null) }
     var showExitDialog by remember { mutableStateOf(false) }
+    var renameTarget by remember { mutableStateOf<FileEntry?>(null) }
+    var moveCopyRequest by remember { mutableStateOf<Pair<TransferMode, List<FileEntry>>?>(null) }
+    var showShareDialog by remember { mutableStateOf(false) }
+    var shareTarget by remember { mutableStateOf<FileEntry?>(null) }
+    var showTrashDialog by remember { mutableStateOf(false) }
+    var showFavoritesDialog by remember { mutableStateOf(false) }
+    var showUpdateDialog by remember { mutableStateOf(false) }
     var fabExpanded by remember { mutableStateOf(false) }
     var overflowMenuExpanded by remember { mutableStateOf(false) }
     val context = LocalContext.current
@@ -429,6 +453,52 @@ fun BrowserScreen(
                                     HorizontalDivider()
                                 }
                                 DropdownMenuItem(
+                                    text = { Text("我的收藏") },
+                                    leadingIcon = {
+                                        Icon(Icons.Default.Star, contentDescription = null)
+                                    },
+                                    onClick = {
+                                        overflowMenuExpanded = false
+                                        showFavoritesDialog = true
+                                    }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("回收站") },
+                                    leadingIcon = {
+                                        Icon(Icons.Default.RestoreFromTrash, contentDescription = null)
+                                    },
+                                    onClick = {
+                                        overflowMenuExpanded = false
+                                        showTrashDialog = true
+                                    }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("分享管理") },
+                                    leadingIcon = {
+                                        Icon(Icons.Default.Share, contentDescription = null)
+                                    },
+                                    onClick = {
+                                        overflowMenuExpanded = false
+                                        shareTarget = null
+                                        showShareDialog = true
+                                    }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("检查更新") },
+                                    leadingIcon = {
+                                        Icon(Icons.Default.SystemUpdate, contentDescription = null)
+                                    },
+                                    onClick = {
+                                        overflowMenuExpanded = false
+                                        showUpdateDialog = true
+                                        val current = viewModel.updateState.value
+                                        if (!current.downloading && current.apkPath == null) {
+                                            viewModel.checkForUpdate(manual = true)
+                                        }
+                                    }
+                                )
+                                HorizontalDivider()
+                                DropdownMenuItem(
                                     text = { Text("外观与背景") },
                                     leadingIcon = {
                                         Icon(Icons.Default.Palette, contentDescription = null)
@@ -486,6 +556,9 @@ fun BrowserScreen(
             if (selectionMode) {
                 SelectionActionBar(
                     selectedCount = selectedEntries.size,
+                    onMove = { moveCopyRequest = TransferMode.MOVE to selectedEntries },
+                    onCopy = { moveCopyRequest = TransferMode.COPY to selectedEntries },
+                    onArchive = { viewModel.archiveEntries(selectedEntries) },
                     onDelete = { showBatchDeleteDialog = true }
                 )
             }
@@ -755,12 +828,25 @@ fun BrowserScreen(
                             }
                             entry.isImage() -> viewModel.openImage(entry)
                             entry.isVideo() -> viewModel.openVideo(entry)
+                            entry.isAudio() -> viewModel.openAudio(entry)
+                            entry.isTextPreviewable() -> viewModel.openTextPreview(entry)
+                            entry.isExternalDocument() -> viewModel.openDocumentPreview(entry)
                             else -> viewModel.downloadFile(entry)
                         }
                     }
                     val requestDelete: (FileEntry) -> Unit = { entry ->
                         deleteRecursive = false
                         deleteTarget = entry
+                    }
+                    val requestRename: (FileEntry) -> Unit = { renameTarget = it }
+                    val requestMove: (FileEntry) -> Unit = { moveCopyRequest = TransferMode.MOVE to listOf(it) }
+                    val requestCopy: (FileEntry) -> Unit = { moveCopyRequest = TransferMode.COPY to listOf(it) }
+                    val requestShare: (FileEntry) -> Unit = {
+                        shareTarget = it
+                        showShareDialog = true
+                    }
+                    val requestToggleFavorite: (FileEntry) -> Unit = { entry ->
+                        viewModel.toggleFavorite(entry)
                     }
                     val toggleEntrySelection: (FileEntry) -> Unit = { entry ->
                         if (canSelectEntry(entry)) {
@@ -908,6 +994,8 @@ fun BrowserScreen(
                                             actionsEnabled = !browsingVirtualRoot,
                                             canEditCover = rootAllows(state.roots, auth.enabled, entry.root, "WRITE"),
                                             canDelete = rootAllows(state.roots, auth.enabled, entry.root, "DELETE"),
+                                            canWrite = rootAllows(state.roots, auth.enabled, entry.root, "WRITE"),
+                                            isFavorite = "${entry.root}\u0000${entry.path}" in favoriteKeys,
                                             selectionMode = selectionMode,
                                             selected = isSelected,
                                             selectable = canSelectEntry(entry),
@@ -916,8 +1004,15 @@ fun BrowserScreen(
                                             onToggleSelect = { handleEntryClick(entry) },
                                             onViewImage = { viewModel.openImage(entry) },
                                             onPlayVideo = { viewModel.openVideo(entry) },
+                                            onPlayAudio = { viewModel.openAudio(entry) },
+                                            onPreviewText = { viewModel.openTextPreview(entry) },
                                             onEditCover = { coverTarget = entry },
                                             onDownload = { viewModel.downloadFile(entry) },
+                                            onRename = { requestRename(entry) },
+                                            onMove = { requestMove(entry) },
+                                            onCopy = { requestCopy(entry) },
+                                            onToggleFavorite = { requestToggleFavorite(entry) },
+                                            onShare = { requestShare(entry) },
                                             onDelete = { requestDelete(entry) }
                                         )
                                     }
@@ -1040,6 +1135,8 @@ fun BrowserScreen(
                                         actionsEnabled = !browsingVirtualRoot,
                                         canEditCover = rootAllows(state.roots, auth.enabled, entry.root, "WRITE"),
                                         canDelete = rootAllows(state.roots, auth.enabled, entry.root, "DELETE"),
+                                        canWrite = rootAllows(state.roots, auth.enabled, entry.root, "WRITE"),
+                                        isFavorite = "${entry.root}\u0000${entry.path}" in favoriteKeys,
                                         selectionMode = selectionMode,
                                         selected = isSelected,
                                         selectable = canSelectEntry(entry),
@@ -1048,8 +1145,15 @@ fun BrowserScreen(
                                         onToggleSelect = { handleEntryClick(entry) },
                                         onViewImage = { viewModel.openImage(entry) },
                                         onPlayVideo = { viewModel.openVideo(entry) },
+                                        onPlayAudio = { viewModel.openAudio(entry) },
+                                        onPreviewText = { viewModel.openTextPreview(entry) },
                                         onEditCover = { coverTarget = entry },
                                         onDownload = { viewModel.downloadFile(entry) },
+                                        onRename = { requestRename(entry) },
+                                        onMove = { requestMove(entry) },
+                                        onCopy = { requestCopy(entry) },
+                                        onToggleFavorite = { requestToggleFavorite(entry) },
+                                        onShare = { requestShare(entry) },
                                         onDelete = { requestDelete(entry) }
                                     )
                                 }
@@ -1173,6 +1277,82 @@ fun BrowserScreen(
             }
         )
     }
+
+    renameTarget?.let { target ->
+        RenameDialog(
+            entry = target,
+            onDismiss = { renameTarget = null },
+            onConfirm = { newName, resultCallback ->
+                viewModel.renameEntry(target, newName) { result ->
+                    resultCallback(result)
+                    if (result.isSuccess) {
+                        renameTarget = null
+                    }
+                }
+            }
+        )
+    }
+
+    moveCopyRequest?.let { (mode, entries) ->
+        MoveCopyDialog(
+            viewModel = viewModel,
+            entries = entries,
+            mode = mode,
+            onDismiss = { moveCopyRequest = null },
+            onFinished = {
+                moveCopyRequest = null
+                exitSelection()
+            }
+        )
+    }
+
+    if (showShareDialog) {
+        ShareDialog(
+            viewModel = viewModel,
+            entry = shareTarget,
+            onDismiss = {
+                showShareDialog = false
+                shareTarget = null
+            }
+        )
+    }
+
+    if (showTrashDialog) {
+        TrashDialog(
+            viewModel = viewModel,
+            onDismiss = { showTrashDialog = false }
+        )
+    }
+
+    if (showFavoritesDialog) {
+        FavoritesDialog(
+            favorites = favorites,
+            onOpen = { item ->
+                showFavoritesDialog = false
+                viewModel.openFavorite(item)
+            },
+            onRemove = { item -> viewModel.removeFavoriteItem(item) },
+            onDismiss = { showFavoritesDialog = false }
+        )
+    }
+
+    if (showUpdateDialog) {
+        UpdateDialog(
+            viewModel = viewModel,
+            state = updateState,
+            currentVersion = viewModel.currentVersionName(),
+            onDismiss = {
+                showUpdateDialog = false
+                viewModel.resetUpdateDialogState()
+            }
+        )
+    }
+
+    LaunchedEffect(updateState.hasUpdate) {
+        if (updateState.hasUpdate && updateState.info != null) {
+            showUpdateDialog = true
+        }
+    }
 }
 
 @Composable
@@ -1253,38 +1433,87 @@ private fun BreadcrumbChevron() {
     )
 }
 
-/** 多选模式底部操作栏：只保留最主要的「删除所选」，拇指可达。 */
+/** 多选模式底部操作栏：移动 / 复制 / 打包下载 / 删除所选，拇指可达。 */
 @Composable
 private fun SelectionActionBar(
     selectedCount: Int,
+    onMove: () -> Unit,
+    onCopy: () -> Unit,
+    onArchive: () -> Unit,
     onDelete: () -> Unit
 ) {
+    val enabled = selectedCount > 0
     Surface(
         color = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f),
         tonalElevation = 3.dp,
         shadowElevation = 12.dp
     ) {
-        Button(
-            onClick = onDelete,
-            enabled = selectedCount > 0,
+        Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .navigationBarsPadding()
-                .padding(horizontal = 16.dp, vertical = 10.dp)
-                .height(50.dp),
-            shape = RoundedCornerShape(14.dp),
-            colors = ButtonDefaults.buttonColors(
-                containerColor = MaterialTheme.colorScheme.error,
-                contentColor = MaterialTheme.colorScheme.onError
-            )
+                .padding(horizontal = 8.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            Icon(Icons.Default.Delete, contentDescription = null, modifier = Modifier.size(18.dp))
-            Spacer(Modifier.width(8.dp))
-            Text(
-                if (selectedCount > 0) "删除所选（$selectedCount）" else "请选择要删除的条目",
-                fontWeight = FontWeight.SemiBold
+            SelectionActionItem(
+                label = "移动",
+                icon = Icons.AutoMirrored.Filled.DriveFileMove,
+                enabled = enabled,
+                onClick = onMove,
+                modifier = Modifier.weight(1f)
+            )
+            SelectionActionItem(
+                label = "复制",
+                icon = Icons.Default.ContentCopy,
+                enabled = enabled,
+                onClick = onCopy,
+                modifier = Modifier.weight(1f)
+            )
+            SelectionActionItem(
+                label = "打包下载",
+                icon = Icons.Default.FolderZip,
+                enabled = enabled,
+                onClick = onArchive,
+                modifier = Modifier.weight(1f)
+            )
+            SelectionActionItem(
+                label = if (enabled) "删除($selectedCount)" else "删除",
+                icon = Icons.Default.Delete,
+                enabled = enabled,
+                onClick = onDelete,
+                tint = MaterialTheme.colorScheme.error,
+                modifier = Modifier.weight(1f)
             )
         }
+    }
+}
+
+@Composable
+private fun SelectionActionItem(
+    label: String,
+    icon: ImageVector,
+    enabled: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    tint: Color = MaterialTheme.colorScheme.onSurface
+) {
+    val contentColor = if (enabled) tint else tint.copy(alpha = 0.38f)
+    Column(
+        modifier = modifier
+            .clip(RoundedCornerShape(12.dp))
+            .clickable(enabled = enabled, onClick = onClick)
+            .padding(vertical = 8.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(2.dp)
+    ) {
+        Icon(icon, contentDescription = label, tint = contentColor, modifier = Modifier.size(22.dp))
+        Text(
+            label,
+            style = MaterialTheme.typography.labelSmall,
+            color = contentColor,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
     }
 }
 
@@ -1542,11 +1771,20 @@ private fun FileRow(
     actionsEnabled: Boolean,
     canEditCover: Boolean,
     canDelete: Boolean,
+    canWrite: Boolean,
+    isFavorite: Boolean,
     onClick: () -> Unit,
     onViewImage: () -> Unit,
     onPlayVideo: () -> Unit,
+    onPlayAudio: () -> Unit,
+    onPreviewText: () -> Unit,
     onEditCover: () -> Unit,
     onDownload: () -> Unit,
+    onRename: () -> Unit,
+    onMove: () -> Unit,
+    onCopy: () -> Unit,
+    onToggleFavorite: () -> Unit,
+    onShare: () -> Unit,
     onDelete: () -> Unit,
     selectionMode: Boolean = false,
     selected: Boolean = false,
@@ -1664,13 +1902,24 @@ private fun FileRow(
         }
         Spacer(Modifier.width(12.dp))
         Column(modifier = Modifier.weight(1f)) {
-            Text(
-                entry.name,
-                style = MaterialTheme.typography.bodyLarge,
-                fontWeight = FontWeight.Medium,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis
-            )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                if (isFavorite) {
+                    Icon(
+                        Icons.Default.Star,
+                        contentDescription = "已收藏",
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(14.dp)
+                    )
+                    Spacer(Modifier.width(4.dp))
+                }
+                Text(
+                    entry.name,
+                    style = MaterialTheme.typography.bodyLarge,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
             Spacer(Modifier.height(2.dp))
             if (!actionsEnabled && entry.isDirectory()) {
                 Text(
@@ -1707,7 +1956,7 @@ private fun FileRow(
                 )
             }
         }
-        if (actionsEnabled && !selectionMode && (!entry.isDirectory() || canDelete)) {
+        if (actionsEnabled && !selectionMode && (!entry.isDirectory() || canDelete || canWrite)) {
             Box {
                 IconButton(onClick = { menuExpanded = true }) {
                     Icon(Icons.Default.MoreVert, contentDescription = "更多操作")
@@ -1717,11 +1966,20 @@ private fun FileRow(
                     expanded = menuExpanded,
                     canEditCover = canEditCover,
                     canDelete = canDelete,
+                    canWrite = canWrite,
+                    isFavorite = isFavorite,
                     onDismiss = { menuExpanded = false },
                     onViewImage = onViewImage,
                     onPlayVideo = onPlayVideo,
+                    onPlayAudio = onPlayAudio,
+                    onPreviewText = onPreviewText,
                     onEditCover = onEditCover,
                     onDownload = onDownload,
+                    onRename = onRename,
+                    onMove = onMove,
+                    onCopy = onCopy,
+                    onToggleFavorite = onToggleFavorite,
+                    onShare = onShare,
                     onDelete = onDelete
                 )
             }
@@ -1771,11 +2029,20 @@ private fun FileCard(
     actionsEnabled: Boolean,
     canEditCover: Boolean,
     canDelete: Boolean,
+    canWrite: Boolean,
+    isFavorite: Boolean,
     onClick: () -> Unit,
     onViewImage: () -> Unit,
     onPlayVideo: () -> Unit,
+    onPlayAudio: () -> Unit,
+    onPreviewText: () -> Unit,
     onEditCover: () -> Unit,
     onDownload: () -> Unit,
+    onRename: () -> Unit,
+    onMove: () -> Unit,
+    onCopy: () -> Unit,
+    onToggleFavorite: () -> Unit,
+    onShare: () -> Unit,
     onDelete: () -> Unit,
     selectionMode: Boolean = false,
     selected: Boolean = false,
@@ -1941,7 +2208,7 @@ private fun FileCard(
                         )
                     }
                 }
-                if (actionsEnabled && !selectionMode && (!entry.isDirectory() || canDelete)) {
+                if (actionsEnabled && !selectionMode && (!entry.isDirectory() || canDelete || canWrite)) {
                     Box(modifier = Modifier.align(Alignment.TopEnd)) {
                         IconButton(onClick = { menuExpanded = true }) {
                             Surface(
@@ -1966,11 +2233,20 @@ private fun FileCard(
                             expanded = menuExpanded,
                             canEditCover = canEditCover,
                             canDelete = canDelete,
+                            canWrite = canWrite,
+                            isFavorite = isFavorite,
                             onDismiss = { menuExpanded = false },
                             onViewImage = onViewImage,
                             onPlayVideo = onPlayVideo,
+                            onPlayAudio = onPlayAudio,
+                            onPreviewText = onPreviewText,
                             onEditCover = onEditCover,
                             onDownload = onDownload,
+                            onRename = onRename,
+                            onMove = onMove,
+                            onCopy = onCopy,
+                            onToggleFavorite = onToggleFavorite,
+                            onShare = onShare,
                             onDelete = onDelete
                         )
                     }
@@ -2034,11 +2310,20 @@ private fun EntryActionMenu(
     expanded: Boolean,
     canEditCover: Boolean,
     canDelete: Boolean,
+    canWrite: Boolean,
+    isFavorite: Boolean,
     onDismiss: () -> Unit,
     onViewImage: () -> Unit,
     onPlayVideo: () -> Unit,
+    onPlayAudio: () -> Unit,
+    onPreviewText: () -> Unit,
     onEditCover: () -> Unit,
     onDownload: () -> Unit,
+    onRename: () -> Unit,
+    onMove: () -> Unit,
+    onCopy: () -> Unit,
+    onToggleFavorite: () -> Unit,
+    onShare: () -> Unit,
     onDelete: () -> Unit
 ) {
     DropdownMenu(
@@ -2076,6 +2361,28 @@ private fun EntryActionMenu(
                     )
                 }
             }
+            if (entry.isAudio()) {
+                DropdownMenuItem(
+                    text = { Text("播放音频") },
+                    leadingIcon = { Icon(Icons.Default.PlayArrow, contentDescription = null) },
+                    onClick = {
+                        onDismiss()
+                        onPlayAudio()
+                    }
+                )
+            }
+            if (entry.isTextPreviewable()) {
+                DropdownMenuItem(
+                    text = { Text("预览文本") },
+                    leadingIcon = {
+                        Icon(Icons.AutoMirrored.Filled.InsertDriveFile, contentDescription = null)
+                    },
+                    onClick = {
+                        onDismiss()
+                        onPreviewText()
+                    }
+                )
+            }
             DropdownMenuItem(
                 text = { Text("下载到本地") },
                 leadingIcon = { Icon(Icons.Default.Download, contentDescription = null) },
@@ -2085,7 +2392,61 @@ private fun EntryActionMenu(
                 }
             )
         }
+        if (canWrite) {
+            HorizontalDivider()
+            DropdownMenuItem(
+                text = { Text("重命名") },
+                leadingIcon = { Icon(Icons.Default.Edit, contentDescription = null) },
+                onClick = {
+                    onDismiss()
+                    onRename()
+                }
+            )
+            DropdownMenuItem(
+                text = { Text("移动到…") },
+                leadingIcon = { Icon(Icons.AutoMirrored.Filled.DriveFileMove, contentDescription = null) },
+                onClick = {
+                    onDismiss()
+                    onMove()
+                }
+            )
+        }
+        HorizontalDivider()
+        DropdownMenuItem(
+            text = { Text("复制到…") },
+            leadingIcon = { Icon(Icons.Default.ContentCopy, contentDescription = null) },
+            onClick = {
+                onDismiss()
+                onCopy()
+            }
+        )
+        if (entry.path.isNotBlank()) {
+            DropdownMenuItem(
+                text = { Text(if (isFavorite) "取消收藏" else "收藏") },
+                leadingIcon = {
+                    Icon(
+                        if (isFavorite) Icons.Default.Star else Icons.Default.StarBorder,
+                        contentDescription = null
+                    )
+                },
+                onClick = {
+                    onDismiss()
+                    onToggleFavorite()
+                }
+            )
+        }
+        if (!entry.isDirectory()) {
+            DropdownMenuItem(
+                text = { Text("分享") },
+                leadingIcon = { Icon(Icons.Default.Share, contentDescription = null) },
+                onClick = {
+                    onDismiss()
+                    onShare()
+                }
+            )
+        }
         if (canDelete) {
+            HorizontalDivider()
             DropdownMenuItem(
                 text = { Text("删除") },
                 leadingIcon = { Icon(Icons.Default.Delete, contentDescription = null) },
@@ -2354,7 +2715,7 @@ private fun DeleteFileDialog(
                     }
                     Text(
                         if (recursive) {
-                            "将递归删除该文件夹及其中全部内容，删除后无法恢复。"
+                            "将递归删除该文件夹及其中全部内容；服务端开启回收站时会移入回收站，可在回收站中还原，否则无法恢复。"
                         } else {
                             "不勾选时只能删除空文件夹；非空文件夹会提示错误，可勾选递归删除后重试。"
                         },
@@ -2367,7 +2728,7 @@ private fun DeleteFileDialog(
                     )
                 } else {
                     Text(
-                        "文件删除后无法恢复。",
+                        "删除后将移入服务端回收站，可在回收站中还原（需服务端开启回收站）。",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -2421,7 +2782,7 @@ private fun BatchDeleteDialog(
         title = { Text("确认批量删除") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("确定删除所选的 ${entries.size} 项吗？删除后无法恢复。")
+                Text("确定删除所选的 ${entries.size} 项吗？服务端开启回收站时会移入回收站，可稍后还原。")
                 Text(
                     entries.take(5).joinToString("、") { it.name } +
                         if (entries.size > 5) " 等 ${entries.size} 项" else "",
@@ -2446,7 +2807,7 @@ private fun BatchDeleteDialog(
                     }
                     Text(
                         if (recursive) {
-                            "将递归删除所选文件夹及其中全部内容（不可恢复）。"
+                            "将递归删除所选文件夹及其中全部内容（移入回收站或直接删除，取决于服务端回收站开关）。"
                         } else {
                             "未勾选时，非空文件夹会保留并作为失败项返回。"
                         },
