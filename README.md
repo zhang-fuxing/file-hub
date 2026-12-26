@@ -767,6 +767,17 @@ mvn test -Dfile-hub.test.redis=true -Dfile-hub.test.redis.port=6379 -Dfile-hub.t
 
 > 服务连接带密码的 Redis 时，通过环境变量 `SPRING_DATA_REDIS_PASSWORD` 传入密码（Spring Boot 标准配置），可选 `SPRING_DATA_REDIS_DATABASE` 指定数据库编号。
 
+PostgreSQL 实机集成测试默认跳过（会清空并重建目标 schema，请勿指向生产 schema）：
+
+```powershell
+$env:JAVA_HOME = "D:\env\java\21"
+mvn test -Dfile-hub.test.postgres=true `
+  -Dfile-hub.test.postgres.url=jdbc:postgresql://127.0.0.1:5432/file_hub `
+  -Dfile-hub.test.postgres.username=file_hub -Dfile-hub.test.postgres.password=filehub
+```
+
+> 生成的自增主键、`LOWER(username)` 唯一索引、`RETURNING id`、SQLite→PostgreSQL 全表迁移与序列重置由 `PostgresIntegrationTest`、`PostgresMigrationTest` 实机覆盖。
+
 测试覆盖：三种存储下的注册/下载、HEAD、Range（首段/中段/末尾/开放区间/后缀/越界 416/非法 Range/多段/If-Range）、多共享目录、共享目录缺失策略（全局策略、单目录覆盖、非法策略与副作用顺序）、鉴权与路径越界校验、TTL 默认值/上限/过期 404、文件变化 410、过期记录物理清理、`ForwardedUrlApiTest` 验证单端口代理场景下按 `X-Forwarded-*` 生成外部短链、`SyncFileHubApiTest` 验证慢速下载超过异步超时配置时不会被截断、`AdminFileUploadApiTest` 验证目录浏览/创建/删除/越界拦截、递归删除与批量删除（非递归删非空目录 409、`recursive=true` 删除整棵目录、越界/内部目录/空路径 400、批量部分失败含 `CONFLICT`/`NOT_FOUND`、批量递归父子项与重复项、空 items/空 root/越界项 400）、管理下载 Range、分片断点上传（乱序、重复幂等、缺片 409、短分片 400）、覆盖写入冲突 409 与 `overwrite=true` 覆盖、取消会话、视频上传完成后自动抽帧并持久化封面；`AdminFileBrowseSearchTest` 验证分页、三种搜索范围、大小写不敏感、目录匹配、跨共享目录结果、排序升降序、隐藏目录排除和非法参数 400，以及文件类型分类/`fileType` 字段、按类型排序（升降序与别名）、类型筛选（含与关键字/范围/分页组合、跨共享目录）和非法 `fileType` 400；`NaturalSortBrowseTest` 验证名称自然排序 `c1,c2,c3,c12,c23,c33` 及降序；`NaturalOrderTest` 验证数字段/内嵌数字/大小写比较；`FolderThumbnailServiceTest` 验证文件夹封面开关、直接图片优先、自然名称顺序、递归开关、内部目录跳过与无图场景；`FolderThumbnailApiTest` 验证文件夹缩略图接口返回第一张图片、递归子目录、无图/仅内部目录返回 404 以及 `folderThumbnailsEnabled` 标记；`AdminMediaApiTest` 额外验证文件夹缩略图默认关闭返回 404；`AdminMediaApiTest` 验证安卓客户端依赖的 `/api/admin/files/content`（inline、HEAD、Range、ETag 缓存响应）与 `/api/admin/files/thumbnail`（图片 JPEG 缩略图、视频 H.264 抽帧封面持久化与复用、删除视频同步清理封面与元数据、参数校验、不支持的格式回退、损坏视频返回 400 并持久化失败状态），以及 `/api/admin/files/thumbnail/meta` 与 `/api/admin/files/thumbnail/refresh`（MISSING→READY 状态、指定 0 秒与 1 秒抽帧得到不同颜色帧并持久化 `frame_time_ms/custom_time`、恢复自动抽帧、非法时间/非视频/不存在文件校验、失败请求不破坏已有封面、损坏视频重抽记录 FAILED）；`VideoThumbnailMetadataStoreTest` 验证旧表结构自动迁移与抽帧时间/手动标记/抽帧方案持久化；`FfmpegFrameExtractorTest` 验证外部 ffmpeg 抽帧与异常输入（本机未安装 ffmpeg 时自动跳过）；`VideoThumbnailScanTest` 验证启动后台线程扫描多个共享目录预生成封面、记录失败视频、清理失效元数据与孤立封面文件；`DynamicRootStartupTest` 验证动态配置加载、缺失策略/损坏配置与启动行为，`DynamicRootDisabledTest` 验证关闭开关后的只读限制，`DynamicRootApiTest` 验证动态目录完整生命周期（静态只读、增删改落盘、旧链接与上传清理、业务文件保留、参数/冲突/失败回滚），以及三种存储下按目录删除映射；`AuthApiTest` 验证认证开关下的 401、登录/Cookie/Bearer、媒体端点 query token 限制、目录权限过滤、READ/WRITE/DELETE 越权 403（含递归删除与批量删除的权限校验：无权限 403、批量含无权限目录整体 403 且不删除任何项）、短链免登录、可信 API Key 登记、上传会话越权、权限即时生效、禁用后 Token 失效、最后一个管理员保护、重置/修改密码与用户管理校验，以及公钥绑定/列表/移除、重复与跨用户公钥冲突、未登录上传 401、非法公钥 400、挑战登录成功、错误签名 401、挑战重放 401、删除密钥后密钥会话失效而密码会话保留、管理员清除密钥及普通用户 403、禁用用户密钥登录 403（默认共 96 个测试，其中 12 个 Redis 测试跳过、84 个通过；启用 Redis 后 Redis 相关测试全部执行，本机未安装 ffmpeg 时 `FfmpegFrameExtractorTest` 自动跳过）。
 
 前端管理页构建校验（Vue 3 + Vite）：
