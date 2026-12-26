@@ -113,6 +113,10 @@ public class AdminFileController {
             @RequestParam(required = false, defaultValue = "name") String sort,
             @RequestParam(required = false, defaultValue = "asc") String order,
             @RequestParam(required = false, defaultValue = "") String fileType,
+            @RequestParam(required = false) Long minSize,
+            @RequestParam(required = false) Long maxSize,
+            @RequestParam(required = false) Long modifiedAfter,
+            @RequestParam(required = false) Long modifiedBefore,
             @RequestParam(required = false, defaultValue = "0") int page,
             @RequestParam(required = false, defaultValue = "200") int size) {
         boolean allRoots = "all".equalsIgnoreCase(scope == null ? "" : scope.trim());
@@ -122,7 +126,9 @@ public class AdminFileController {
         }
         FileBrowserService.EntryFilter filter = permissionService.isAuthEnabled()
                 ? permissionService::canBrowsePath : null;
-        return fileBrowserService.browse(root, path, keyword, scope, sort, order, fileType, page, size,
+        FileBrowserService.BrowseFilter browseFilter = new FileBrowserService.BrowseFilter(
+                fileType, minSize, maxSize, modifiedAfter, modifiedBefore);
+        return fileBrowserService.browse(root, path, keyword, scope, sort, order, browseFilter, page, size,
                 allowedRoots, filter);
     }
 

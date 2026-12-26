@@ -105,6 +105,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SmallFloatingActionButton
+import androidx.compose.material3.SuggestionChip
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -151,6 +152,8 @@ import cn.com.zhangfuxing.filehub.client.ui.AppViewModel
 import cn.com.zhangfuxing.filehub.client.ui.components.TransferDialog
 import cn.com.zhangfuxing.filehub.client.util.ScrollAnchor
 import cn.com.zhangfuxing.filehub.client.util.ScrollRestoreAction
+import cn.com.zhangfuxing.filehub.client.util.SearchFilters
+import cn.com.zhangfuxing.filehub.client.util.SearchHistoryEntry
 import cn.com.zhangfuxing.filehub.client.util.buildBrowseScrollKey
 import cn.com.zhangfuxing.filehub.client.util.formatModifiedShort
 import cn.com.zhangfuxing.filehub.client.util.parentPath
@@ -199,6 +202,7 @@ fun BrowserScreen(
     val baseUrl by viewModel.baseUrl.collectAsState()
     val favorites by viewModel.favorites.collectAsState()
     val updateState by viewModel.updateState.collectAsState()
+    val searchHistory by viewModel.searchHistory.collectAsState()
     val favoriteKeys = remember(favorites) {
         favorites.map { "${it.root}\u0000${it.path}" }.toSet()
     }
@@ -212,7 +216,9 @@ fun BrowserScreen(
         sort = state.sort,
         order = state.order,
         mode = viewMode,
-        fileType = state.fileType
+        fileType = state.fileType,
+        sizePreset = state.sizePreset,
+        timePreset = state.timePreset
     )
     // 按目录 + 搜索/排序条件 + 视图模式缓存滚动位置，进入子目录再返回时恢复原位置。
     val scrollUiState = remember(activeScrollKey) {
@@ -229,6 +235,8 @@ fun BrowserScreen(
 
     var scopeMenuExpanded by remember { mutableStateOf(false) }
     var fileTypeMenuExpanded by remember { mutableStateOf(false) }
+    var sizeMenuExpanded by remember { mutableStateOf(false) }
+    var timeMenuExpanded by remember { mutableStateOf(false) }
     var sortMenuExpanded by remember { mutableStateOf(false) }
     var showSearch by remember { mutableStateOf(false) }
     var showNewFolderDialog by remember { mutableStateOf(false) }
@@ -298,7 +306,17 @@ fun BrowserScreen(
     val selectedEntries = state.entries.filter { canSelectEntry(it) && browserSelectionKey(it) in selectedKeys }
 
     // 切换目录、搜索或排序时退出多选；仅保留当前列表中仍可删除的已选项
-    LaunchedEffect(state.selectedRoot, state.path, state.keyword, state.scope, state.fileType, state.sort, state.order) {
+    LaunchedEffect(
+        state.selectedRoot,
+        state.path,
+        state.keyword,
+        state.scope,
+        state.fileType,
+        state.sizePreset,
+        state.timePreset,
+        state.sort,
+        state.order
+    ) {
         selectionMode = false
         selectedKeys = emptySet()
         fabExpanded = false
@@ -688,7 +706,9 @@ fun BrowserScreen(
                                     sort = state.sort,
                                     order = state.order,
                                     mode = nextMode,
-                                    fileType = state.fileType
+                                    fileType = state.fileType,
+                                    sizePreset = state.sizePreset,
+                                    timePreset = state.timePreset
                                 )
                                 viewModel.recordBrowserScroll(
                                     nextKey,
@@ -720,11 +740,16 @@ fun BrowserScreen(
                     keyword = state.keyword,
                     scope = state.scope,
                     fileType = state.fileType,
+                    sizePreset = state.sizePreset,
+                    timePreset = state.timePreset,
                     total = state.total,
                     scopeMenuExpanded = scopeMenuExpanded,
                     scopeSelectable = state.selectedRoot != null,
                     fileTypeMenuExpanded = fileTypeMenuExpanded,
                     fileTypeSelectable = state.selectedRoot != null,
+                    sizeMenuExpanded = sizeMenuExpanded,
+                    timeMenuExpanded = timeMenuExpanded,
+                    history = searchHistory,
                     onKeywordChange = viewModel::updateKeyword,
                     onSubmitSearch = viewModel::submitSearch,
                     onClearSearch = viewModel::clearSearch,
@@ -739,7 +764,22 @@ fun BrowserScreen(
                     onSelectFileType = {
                         fileTypeMenuExpanded = false
                         viewModel.updateFileType(it)
-                    }
+                    },
+                    onToggleSizeMenu = { sizeMenuExpanded = !sizeMenuExpanded },
+                    onDismissSizeMenu = { sizeMenuExpanded = false },
+                    onSelectSizePreset = {
+                        sizeMenuExpanded = false
+                        viewModel.updateSizePreset(it)
+                    },
+                    onToggleTimeMenu = { timeMenuExpanded = !timeMenuExpanded },
+                    onDismissTimeMenu = { timeMenuExpanded = false },
+                    onSelectTimePreset = {
+                        timeMenuExpanded = false
+                        viewModel.updateTimePreset(it)
+                    },
+                    onApplyHistory = viewModel::applySearchHistory,
+                    onRemoveHistory = viewModel::removeSearchHistory,
+                    onClearHistory = viewModel::clearSearchHistory
                 )
                 }
             }
@@ -1615,11 +1655,16 @@ private fun SearchPanel(
     keyword: String,
     scope: String,
     fileType: String,
+    sizePreset: String,
+    timePreset: String,
     total: Long,
     scopeMenuExpanded: Boolean,
     scopeSelectable: Boolean,
     fileTypeMenuExpanded: Boolean,
     fileTypeSelectable: Boolean,
+    sizeMenuExpanded: Boolean,
+    timeMenuExpanded: Boolean,
+    history: List<SearchHistoryEntry>,
     onKeywordChange: (String) -> Unit,
     onSubmitSearch: () -> Unit,
     onClearSearch: () -> Unit,
@@ -1628,7 +1673,16 @@ private fun SearchPanel(
     onSelectScope: (String) -> Unit,
     onToggleFileTypeMenu: () -> Unit,
     onDismissFileTypeMenu: () -> Unit,
-    onSelectFileType: (String) -> Unit
+    onSelectFileType: (String) -> Unit,
+    onToggleSizeMenu: () -> Unit,
+    onDismissSizeMenu: () -> Unit,
+    onSelectSizePreset: (String) -> Unit,
+    onToggleTimeMenu: () -> Unit,
+    onDismissTimeMenu: () -> Unit,
+    onSelectTimePreset: (String) -> Unit,
+    onApplyHistory: (SearchHistoryEntry) -> Unit,
+    onRemoveHistory: (SearchHistoryEntry) -> Unit,
+    onClearHistory: () -> Unit
 ) {
     val keyboardController = LocalSoftwareKeyboardController.current
     Column(
@@ -1749,6 +1803,62 @@ private fun SearchPanel(
                     }
                 }
             }
+            Box {
+                OutlinedButton(
+                    onClick = onToggleSizeMenu,
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                ) {
+                    Text(
+                        "大小: ${SearchFilters.sizeLabel(sizePreset)}",
+                        maxLines = 1,
+                        style = MaterialTheme.typography.labelMedium
+                    )
+                    Icon(
+                        Icons.Default.ArrowDropDown,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+                DropdownMenu(
+                    expanded = sizeMenuExpanded,
+                    onDismissRequest = onDismissSizeMenu
+                ) {
+                    SearchFilters.sizePresets.forEach { preset ->
+                        DropdownMenuItem(
+                            text = { Text(preset.label) },
+                            onClick = { onSelectSizePreset(preset.id) }
+                        )
+                    }
+                }
+            }
+            Box {
+                OutlinedButton(
+                    onClick = onToggleTimeMenu,
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                ) {
+                    Text(
+                        "时间: ${SearchFilters.timeLabel(timePreset)}",
+                        maxLines = 1,
+                        style = MaterialTheme.typography.labelMedium
+                    )
+                    Icon(
+                        Icons.Default.ArrowDropDown,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+                DropdownMenu(
+                    expanded = timeMenuExpanded,
+                    onDismissRequest = onDismissTimeMenu
+                ) {
+                    SearchFilters.timePresets.forEach { preset ->
+                        DropdownMenuItem(
+                            text = { Text(preset.label) },
+                            onClick = { onSelectTimePreset(preset.id) }
+                        )
+                    }
+                }
+            }
             if (keyword.isNotBlank()) {
                 Text(
                     "共 $total 项",
@@ -1756,6 +1866,41 @@ private fun SearchPanel(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1
                 )
+            }
+        }
+        if (history.isNotEmpty()) {
+            Row(
+                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    "最近搜索",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1
+                )
+                history.forEach { entry ->
+                    SuggestionChip(
+                        onClick = { onApplyHistory(entry) },
+                        label = {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(entry.keyword, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Spacer(Modifier.width(2.dp))
+                                Icon(
+                                    Icons.Default.Close,
+                                    contentDescription = "删除历史记录 ${entry.keyword}",
+                                    modifier = Modifier
+                                        .size(14.dp)
+                                        .clickable { onRemoveHistory(entry) }
+                                )
+                            }
+                        }
+                    )
+                }
+                TextButton(onClick = onClearHistory) {
+                    Text("清空历史", maxLines = 1)
+                }
             }
         }
     }

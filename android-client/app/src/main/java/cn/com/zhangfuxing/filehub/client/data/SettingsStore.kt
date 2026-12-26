@@ -1,6 +1,7 @@
 package cn.com.zhangfuxing.filehub.client.data
 
 import android.content.Context
+import cn.com.zhangfuxing.filehub.client.util.SearchHistoryEntry
 import com.google.gson.Gson
 import com.google.gson.reflect.TypeToken
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
@@ -10,6 +11,7 @@ class SettingsStore(context: Context) {
     private val prefs = context.getSharedPreferences("file_hub_client_settings", Context.MODE_PRIVATE)
     private val gson = Gson()
     private val loginKeysType = object : TypeToken<List<LocalLoginKey>>() {}.type
+    private val searchHistoryType = object : TypeToken<List<SearchHistoryEntry>>() {}.type
 
     var baseUrl: String
         get() = prefs.getString("base_url", "") ?: ""
@@ -86,6 +88,17 @@ class SettingsStore(context: Context) {
 
     fun saveServerHistory(history: List<String>) {
         prefs.edit().putString("server_history", history.joinToString("\n")).apply()
+    }
+
+    fun loadSearchHistory(): List<SearchHistoryEntry> {
+        val raw = prefs.getString("search_history_json", null) ?: return emptyList()
+        return runCatching {
+            gson.fromJson<List<SearchHistoryEntry>>(raw, searchHistoryType) ?: emptyList()
+        }.getOrDefault(emptyList()).filter { it.keyword.isNotBlank() }
+    }
+
+    fun saveSearchHistory(history: List<SearchHistoryEntry>) {
+        prefs.edit().putString("search_history_json", gson.toJson(history)).apply()
     }
 
     var autoClearCompletedTransfers: Boolean

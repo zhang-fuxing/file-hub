@@ -78,7 +78,7 @@ curl -X POST http://127.0.0.1:22222/api/download-links \
 ### 4. 体验安卓客户端
 
 1. 准备一台 Android 10（API 29）及以上的手机，与后端服务处于同一局域网；
-2. 安装 APK：如果已有构建产物，可直接安装共享目录中的 `data/files/file-hub-client-v1.30.0-release.apk`（该文件属于构建产物，不纳入 Git；其他机器从源码构建的方法见下文）；
+2. 安装 APK：如果已有构建产物，可直接安装共享目录中的 `data/files/file-hub-client-v1.31.0-release.apk`（该文件属于构建产物，不纳入 Git；其他机器从源码构建的方法见下文）；
 3. 首次启动填写服务器地址：直连后端填 `http://<电脑局域网IP>:22222`；如果经过单端口路径前缀代理填 `http://<域名或IP>:<端口>/file-hub`；
 4. 点击“测试连接”，通过后保存即可浏览共享目录、上传/下载文件、查看图片和播放视频。
 
@@ -159,9 +159,9 @@ export ANDROID_HOME=/path/to/android-sdk
 ./gradlew :app:testDebugUnitTest :app:assembleRelease :app:lintRelease
 ```
 
-- 发布 APK 输出：`android-client/app/build/outputs/apk/release/file-hub-client-v1.30.0-release.apk`；
+- 发布 APK 输出：`android-client/app/build/outputs/apk/release/file-hub-client-v1.31.0-release.apk`；
 - 版本号在 `android-client/app/build.gradle.kts` 的 `appVersionName` / `appVersionCode` 中修改，APK 文件名自动带版本号；
-- 真机安装：开启 USB 调试后执行 `adb install -r android-client\app\build\outputs\apk\release\file-hub-client-v1.30.0-release.apk`；
+- 真机安装：开启 USB 调试后执行 `adb install -r android-client\app\build\outputs\apk\release\file-hub-client-v1.31.0-release.apk`；
 - 如需通过共享目录分发 APK：把 APK 复制到 `data/files/`（例如 `Copy-Item ... D:\workspace\kingshine\file-hub\data\files\`），`data/` 不纳入 Git；
 - release 签名：`android-client/app/build.gradle.kts` 会在构建 release 时读取 `android-client/keystore.properties`（`storeFile`/`storePassword`/`keyAlias`/`keyPassword`），使用固定的 4096 位 RSA 密钥（`keystore/file-hub-release.jks`，别名 `file-hub`，有效期 30 年，已纳入 Git）签名并启用 v1/v2/v3 签名；缺少密钥文件时 release 构建会直接报错；以后发布新版本只需递增 `appVersionCode` 并执行 `:app:assembleRelease`；从早期 debug 签名版本切换过来时需先卸载旧应用（签名不同无法覆盖安装），之后同一密钥签名的版本可直接覆盖升级；
 - 客户端图片/视频播放依赖后端 `/api/admin/files/content`（inline + Range）、`/api/admin/files/thumbnail`，以及视频封面调整使用的 `/api/admin/files/thumbnail/meta` 与 `/api/admin/files/thumbnail/refresh` 接口，当前仓库后端代码已包含。
@@ -541,7 +541,7 @@ npm run dev         # 可选：http://localhost:5173，/api 与 /d 代理到 127
 | `POST` | `/api/admin/roots` | 新增动态目录：`{name, path, missingPolicy?}`，成功 `201`；动态关闭返回 `403`，参数/策略/缺失目录校验失败 `400`，重名/路径冲突 `409`；响应含 `action=created`、`root`、`invalidatedLinks`、`removedUploadSessions`、`warnings` |
 | `PUT` | `/api/admin/roots/{name}` | 修改动态目录：`{path, missingPolicy?}`；成功 `200`，旧链接与旧目录未完成上传会被清理；静态目录 `403`，不存在 `404`，参数/缺失目录 `400`，路径冲突 `409` |
 | `DELETE` | `/api/admin/roots/{name}` | 删除动态目录，成功 `200`，旧链接立即失效且清理旧目录未完成上传临时文件，业务文件保留；静态目录 `403`，不存在 `404` |
-| `GET` | `/api/admin/files` | 分页浏览/搜索目录。查询参数：`root`、`path`（目录路径，默认空）、`keyword`（文件名关键字，默认空）、`scope=directory\|subtree\|all`（默认 `directory`）、`sort=name\|type\|size\|lastModified`（默认 `name`，`type` 亦可传 `fileType`）、`order=asc\|desc`（默认 `asc`）、`fileType=`（可选筛选：`directory\|image\|video\|audio\|document\|archive\|other`，空或 `all` 不筛选）、`page`（默认 `0`）、`size`（默认 `200`，范围 1–500）。返回 `{root, path, entries:[{root, name, path, type, size, lastModified, fileType, extension}], page, size, total, hasMore, keyword, scope, sort, order, fileType}`；`type` 表示 `directory/file`，`fileType` 为文件类型分类（文件夹/图片/视频/音频/文档/压缩包/其他），`extension` 为小写扩展名（目录或无扩展名时为空串）；`scope=all` 时不要求 `root`，响应 `root`/`path` 为空串，条目携带所属 `root`；目录优先排序，内部目录 `.file-hub` 不可见；先按 `fileType` 筛选再排序分页；`page<0`、`size` 越界或非法枚举/类型参数返回 `400` |
+| `GET` | `/api/admin/files` | 分页浏览/搜索目录。查询参数：`root`、`path`（目录路径，默认空）、`keyword`（文件名关键字，默认空）、`scope=directory\|subtree\|all`（默认 `directory`）、`sort=name\|type\|size\|lastModified`（默认 `name`，`type` 亦可传 `fileType`）、`order=asc\|desc`（默认 `asc`）、`fileType=`（可选筛选：`directory\|image\|video\|audio\|document\|archive\|other`，空或 `all` 不筛选）、`minSize` / `maxSize`（可选，文件大小范围，单位字节，含边界）、`modifiedAfter` / `modifiedBefore`（可选，最后修改时间范围，epoch 毫秒，含边界）、`page`（默认 `0`）、`size`（默认 `200`，范围 1–500）。返回 `{root, path, entries:[{root, name, path, type, size, lastModified, fileType, extension}], page, size, total, hasMore, keyword, scope, sort, order, fileType, folderThumbnailsEnabled, minSize, maxSize, modifiedAfter, modifiedBefore}`；`type` 表示 `directory/file`，`fileType` 为文件类型分类（文件夹/图片/视频/音频/文档/压缩包/其他），`extension` 为小写扩展名（目录或无扩展名时为空串）；`scope=all` 时不要求 `root`，响应 `root`/`path` 为空串，条目携带所属 `root`；目录优先排序，内部目录 `.file-hub` 不可见；先按 `fileType` 筛选再排序分页，大小与修改时间筛选只作用于文件（目录始终保留以便继续导航）；`page<0`、`size` 越界、非法枚举/类型参数、大小或时间为负、`minSize>maxSize`、`modifiedAfter>modifiedBefore` 返回 `400` |
 | `POST` | `/api/admin/directories` | 请求体 `{root, path}` 创建目录，成功 `201`，已存在返回 `409`；创建时校验父目录真实路径，防止符号链接逃出共享目录 |
 | `DELETE` | `/api/admin/files?root=&path=&recursive=` | 删除文件或目录，成功 `204`；`recursive` 默认 `false`（非空目录返回 `409`），`recursive=true` 递归删除文件夹及其全部内容（不跟随符号链接）；删除文件/递归目录时立即清理对应图片缩略图/视频封面元数据与磁盘文件；越界路径返回 `400` |
 | `POST` | `/api/admin/files/batch-delete` | 请求体 `{items:[{root,path}], recursive?}`（最多 1000 项），成功 `200` 返回 `{deleted:[{root,path}], failed:[{root,path,code,message}]}`；先整体校验参数与 `DELETE` 权限，任一项不合法/无权限则整个请求 4xx 且不删除任何项；执行阶段逐项容错；`recursive=true` 按路径深度降序删除 |
@@ -881,7 +881,7 @@ FileHub 已为 Web、桌面端与安卓端统一使用同一套定制图标（�
 
 - 服务器连接配置：填写基础地址（支持单端口反向代理路径前缀，例如 `http://192.168.1.10:22222/file-hub`），支持测试连接与保存；自动记录最近保存或测试成功的服务器地址（去重、最近使用在前、最多 8 个），连接页可点击历史地址填入、点「连接」一键切换或删除记录；服务地址页面与浏览页统一设计语言：透明背景 + 半透明圆角卡片，轻量品牌头部、18dp 圆角地址卡片（标签 + 带链接图标与一键清空按钮的输入框，键盘 Done 直接保存并连接）、同一行「测试连接 / 保存并连接」双按钮（52dp 高）、结果以带图标的成功/失败提示条展示在卡片内；历史服务器每条为独立圆角行（当前连接项浅蓝底 + 勾选图标 + 「当前已连接」，整行点击填入、右侧「连接」按钮直接切换、关闭按钮删除），标题旁显示数量；允许内网 HTTP 明文访问；启动时的登录状态探测与“测试连接”使用独立的 5 秒超时（连接/读写/整次调用均限制 5 秒），连接的服务掉线或网络不可达时约 5 秒内展示连接错误与重试，不会长时间停在“正在检查登录状态…”；从错误页点击重试会重新走 5 秒探测
 - 共享目录：以虚拟根目录 `/` 统一展示所有静态/动态共享目录（根目录下以文件夹形式列出，点击进入具体共享目录后才允许上传与新建文件夹）；固定面包屑从 `/` 开始；支持返回上级（共享目录根目录返回 `/`，在 `/` 再按返回才询问是否退出）与下拉刷新
-- 文件浏览：分页加载、虚拟滚动（`LazyColumn` 列表 / `LazyVerticalGrid` 卡片）、列表与卡片视图切换（按钮位于排序/升序工具区，切换时保留首个可见条目位置，选择持久化到本地设置，默认列表视图）、搜索（在具体共享目录内可选当前目录/当前目录及子目录/全部共享目录；在 `/` 下固定搜索所有共享目录）、排序（名称/文件类型/大小/修改时间，升降序；名称使用自然排序如 `c1,c2,c3,c12`；按文件类型排序时目录在前，其后按图片/视频/音频/文档/压缩包/其他分组，同组按扩展名、名称排序）；搜索面板支持「类型」筛选（全部/文件夹/图片/视频/音频/文档/压缩包/其他，可与范围、关键字组合，进入共享目录后可用）；列表与卡片均显示文件类型（如 `PNG 图片`、`文档`、`文件夹`，无扩展名显示分类名）；卡片视图自适应列宽约 132dp（手机约 2–3 列，平板/横屏更多列），目录使用文件夹渐变卡片（服务端启用 `file-hub.thumbnail.folder.enabled` 时显示文件夹缩略图，否则/失败时显示文件夹图标），图片/视频显示缩略图或封面（视频叠加播放角标），名称最多两行，右上角常驻更多操作菜单；列表项与卡片均加载缩略图/封面（图片缩略图与视频封面都走 `/api/admin/files/thumbnail`，服务端持久化到磁盘与 SQLite，加载中或无法抽取时显示占位图标）；`/` 下的共享目录条目隐藏下载、删除、封面与更多操作菜单；列表与卡片元信息单行显示「类型 · 大小 · 短日期（同年 `MM-dd`，跨年 `yyyy-MM-dd`）」
+- 文件浏览：分页加载、虚拟滚动（`LazyColumn` 列表 / `LazyVerticalGrid` 卡片）、列表与卡片视图切换（按钮位于排序/升序工具区，切换时保留首个可见条目位置，选择持久化到本地设置，默认列表视图）、搜索（在具体共享目录内可选当前目录/当前目录及子目录/全部共享目录；在 `/` 下固定搜索所有共享目录）、排序（名称/文件类型/大小/修改时间，升降序；名称使用自然排序如 `c1,c2,c3,c12`；按文件类型排序时目录在前，其后按图片/视频/音频/文档/压缩包/其他分组，同组按扩展名、名称排序）；搜索面板支持「类型」筛选（全部/文件夹/图片/视频/音频/文档/压缩包/其他）、文件大小预设（不限/小于 1 MB/1–10 MB/10–100 MB/100 MB–1 GB/大于 1 GB）与修改时间预设（不限/今天/近 7 天/近 30 天/近 1 年），可与范围、关键字自由组合（大小/时间只过滤文件，目录保留以便继续导航）；搜索面板下方展示最近搜索记录（保存关键字 + 范围 + 类型 + 大小/时间筛选，去重、最近在前、最多 10 条，可一键回填、单条删除或清空，持久化到本地设置）；列表与卡片均显示文件类型（如 `PNG 图片`、`文档`、`文件夹`，无扩展名显示分类名）；卡片视图自适应列宽约 132dp（手机约 2–3 列，平板/横屏更多列），目录使用文件夹渐变卡片（服务端启用 `file-hub.thumbnail.folder.enabled` 时显示文件夹缩略图，否则/失败时显示文件夹图标），图片/视频显示缩略图或封面（视频叠加播放角标），名称最多两行，右上角常驻更多操作菜单；列表项与卡片均加载缩略图/封面（图片缩略图与视频封面都走 `/api/admin/files/thumbnail`，服务端持久化到磁盘与 SQLite，加载中或无法抽取时显示占位图标）；`/` 下的共享目录条目隐藏下载、删除、封面与更多操作菜单；列表与卡片元信息单行显示「类型 · 大小 · 短日期（同年 `MM-dd`，跨年 `yyyy-MM-dd`）」
 - 文件操作：新建文件夹、删除文件/空目录（需确认，文件夹可勾选「强制递归删除」删除全部内容）、多选批量删除（长按列表项/卡片直接进入多选并选中该项，也可从「更多」菜单选「多选批量删除」进入；多选模式下点击条目切换选中，顶栏变为主题色并显示「已选 N 项」+ 关闭 + 全选/取消全选，底部固定「删除所选（N）」按钮，选中条目为浅蓝底 + 主题色边框 + 勾选框；支持批量删除确认弹窗；所选含文件夹时可勾选强制递归删除；部分失败时仅保留失败项选中；返回键/切换目录/搜索/排序/刷新后无可删除条目自动退出多选）、下载到系统下载目录；视频条目更多菜单提供「调整视频封面」，弹窗展示当前封面与状态，可输入抽帧秒数重新抽帧或恢复自动抽帧，成功后通过版本参数刷新列表/卡片封面缩略图
 - 上传：选择文件或文件夹（SAF）、按服务端分片大小分片断点上传、暂停/继续/取消/重试、409 冲突提供“覆盖并重试”、任务持久化到本地，未完成任务重启后可继续；上传完成自动刷新目录
 - 动态共享目录管理：查看静态/动态目录与缺失策略、动态开关状态与配置文件路径；动态开启时支持新增、编辑、删除，删除/修改后提示失效链接数、清理上传任务数，静态目录只读
@@ -897,6 +897,6 @@ FileHub 已为 Web、桌面端与安卓端统一使用同一套定制图标（�
 
 Android 客户端所需 JDK 17 / Android SDK 35 / Gradle Wrapper 环境要求、命令行构建与测试命令、APK 输出路径及真机安装步骤见上文 [构建与运行](#构建与运行) 中的“Android 客户端”小节。
 
-- 发布 APK 输出：`android-client/app/build/outputs/apk/release/file-hub-client-v1.30.0-release.apk`（版本号由 `app/build.gradle.kts` 的 `appVersionName` / `appVersionCode` 控制，文件名自动带版本；使用固定的 release 签名密钥，`keystore.properties` 与 `keystore/file-hub-release.jks` 已纳入 Git，构建前无需额外配置）。
+- 发布 APK 输出：`android-client/app/build/outputs/apk/release/file-hub-client-v1.31.0-release.apk`（版本号由 `app/build.gradle.kts` 的 `appVersionName` / `appVersionCode` 控制，文件名自动带版本；使用固定的 release 签名密钥，`keystore.properties` 与 `keystore/file-hub-release.jks` 已纳入 Git，构建前无需额外配置）。
 - 运行单元测试与静态检查：`cd android-client` 后执行 `.\gradlew.bat :app:testDebugUnitTest :app:lintDebug`（Linux/macOS 使用 `./gradlew`）。
 - 当前验证环境无 Android 模拟器/真机，已完成 Gradle 构建、单元测试、Android Lint 以及后端接口契约联调；安装到真机后可直接在首次启动页填写服务地址使用。正式环境建议在服务端前加 HTTPS 反向代理，客户端默认允许 HTTP 仅用于内网联调。

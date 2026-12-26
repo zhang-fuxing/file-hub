@@ -64,6 +64,8 @@ import cn.com.zhangfuxing.filehub.client.data.UploadTask
 import cn.com.zhangfuxing.filehub.client.util.BrowseScrollMemory
 import cn.com.zhangfuxing.filehub.client.util.NaturalOrder
 import cn.com.zhangfuxing.filehub.client.util.ScrollAnchor
+import cn.com.zhangfuxing.filehub.client.util.SearchFilters
+import cn.com.zhangfuxing.filehub.client.util.SearchHistoryEntry
 import cn.com.zhangfuxing.filehub.client.util.ServerHistory
 import cn.com.zhangfuxing.filehub.client.util.TransferKeepAlive
 import cn.com.zhangfuxing.filehub.client.util.extension
@@ -116,6 +118,8 @@ data class BrowserState(
     val sort: String = "name",
     val order: String = "asc",
     val fileType: String = "",
+    val sizePreset: String = "",
+    val timePreset: String = "",
     val page: Int = 0,
     val total: Long = 0L,
     val hasMore: Boolean = false,
@@ -219,6 +223,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _showTransferDialog = MutableStateFlow(false)
     val showTransferDialog: StateFlow<Boolean> = _showTransferDialog.asStateFlow()
+
+    private val _searchHistory = MutableStateFlow(graph.settingsStore.loadSearchHistory())
+    val searchHistory: StateFlow<List<SearchHistoryEntry>> = _searchHistory.asStateFlow()
 
     private val messageChannel = Channel<String>(Channel.BUFFERED)
     val messages = messageChannel.receiveAsFlow()
@@ -953,6 +960,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                         keyword = if (rootRemoved) "" else it.keyword,
                         scope = if (selected == null) "all" else it.scope,
                         fileType = if (selected == null) "" else it.fileType,
+                        sizePreset = if (selected == null) "" else it.sizePreset,
+                        timePreset = if (selected == null) "" else it.timePreset,
                         entries = if (rootRemoved) emptyList() else it.entries,
                         page = if (rootRemoved) 0 else it.page,
                         total = if (rootRemoved) 0L else it.total,
@@ -995,6 +1004,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 keyword = "",
                 scope = "directory",
                 fileType = "",
+                sizePreset = "",
+                timePreset = "",
                 entries = emptyList(),
                 page = 0,
                 total = 0,
@@ -1008,7 +1019,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     fun navigateToVirtualRoot() {
         val current = _browser.value
         if (current.selectedRoot == null && current.path.isEmpty() && current.keyword.isEmpty() &&
-            current.scope == "all" && current.fileType.isEmpty()
+            current.scope == "all" && current.fileType.isEmpty() &&
+            current.sizePreset.isEmpty() && current.timePreset.isEmpty()
         ) {
             return
         }
@@ -1019,6 +1031,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 keyword = "",
                 scope = "all",
                 fileType = "",
+                sizePreset = "",
+                timePreset = "",
                 entries = emptyList(),
                 page = 0,
                 total = 0,
@@ -1038,6 +1052,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 keyword = "",
                 scope = "directory",
                 fileType = "",
+                sizePreset = "",
+                timePreset = "",
                 entries = emptyList(),
                 page = 0,
                 total = 0,
@@ -1056,6 +1072,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 keyword = "",
                 scope = "directory",
                 fileType = "",
+                sizePreset = "",
+                timePreset = "",
                 entries = emptyList(),
                 page = 0,
                 total = 0,
@@ -1082,6 +1100,16 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         reload()
     }
 
+    fun updateSizePreset(id: String) {
+        _browser.update { it.copy(sizePreset = id) }
+        reload()
+    }
+
+    fun updateTimePreset(id: String) {
+        _browser.update { it.copy(timePreset = id) }
+        reload()
+    }
+
     fun updateSort(sort: String) {
         _browser.update { it.copy(sort = sort) }
         reload()
@@ -1096,7 +1124,52 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         if (_browser.value.selectedRoot == null) {
             _browser.update { it.copy(scope = "all") }
         }
+        recordSearchHistory()
         reload()
+    }
+
+    private fun recordSearchHistory() {
+        val state = _browser.value
+        val keyword = state.keyword.trim()
+        if (keyword.isEmpty()) return
+        val updated = SearchFilters.addHistory(
+            _searchHistory.value,
+            SearchHistoryEntry(
+                keyword = keyword,
+                scope = state.scope,
+                fileType = state.fileType,
+                sizePreset = state.sizePreset,
+                timePreset = state.timePreset
+            )
+        )
+        _searchHistory.value = updated
+        graph.settingsStore.saveSearchHistory(updated)
+    }
+
+    fun applySearchHistory(entry: SearchHistoryEntry) {
+        val atVirtualRoot = _browser.value.selectedRoot == null
+        _browser.update {
+            it.copy(
+                keyword = entry.keyword,
+                scope = if (atVirtualRoot) "all" else entry.scope.ifBlank { "directory" },
+                fileType = if (atVirtualRoot) "" else entry.fileType,
+                sizePreset = entry.sizePreset,
+                timePreset = entry.timePreset
+            )
+        }
+        recordSearchHistory()
+        reload()
+    }
+
+    fun removeSearchHistory(entry: SearchHistoryEntry) {
+        val updated = _searchHistory.value.filterNot { SearchFilters.historyKey(it) == SearchFilters.historyKey(entry) }
+        _searchHistory.value = updated
+        graph.settingsStore.saveSearchHistory(updated)
+    }
+
+    fun clearSearchHistory() {
+        _searchHistory.value = emptyList()
+        graph.settingsStore.saveSearchHistory(emptyList())
     }
 
     fun clearSearch() {
@@ -1104,7 +1177,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             it.copy(
                 keyword = "",
                 scope = if (it.selectedRoot == null) "all" else "directory",
-                fileType = ""
+                fileType = "",
+                sizePreset = "",
+                timePreset = ""
             )
         }
         reload()
@@ -1167,6 +1242,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                         sort = state.sort,
                         order = state.order,
                         fileType = state.fileType,
+                        minSize = SearchFilters.minSize(state.sizePreset),
+                        maxSize = SearchFilters.maxSize(state.sizePreset),
+                        modifiedAfter = SearchFilters.modifiedAfter(state.timePreset, System.currentTimeMillis()),
                         page = 0,
                         size = PAGE_SIZE
                     )
@@ -1209,6 +1287,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     sort = state.sort,
                     order = state.order,
                     fileType = state.fileType,
+                    minSize = SearchFilters.minSize(state.sizePreset),
+                    maxSize = SearchFilters.maxSize(state.sizePreset),
+                    modifiedAfter = SearchFilters.modifiedAfter(state.timePreset, System.currentTimeMillis()),
                     page = 0,
                     size = PAGE_SIZE
                 )
@@ -1261,6 +1342,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                         sort = state.sort,
                         order = state.order,
                         fileType = state.fileType,
+                        minSize = SearchFilters.minSize(state.sizePreset),
+                        maxSize = SearchFilters.maxSize(state.sizePreset),
+                        modifiedAfter = SearchFilters.modifiedAfter(state.timePreset, System.currentTimeMillis()),
                         page = state.page + 1,
                         size = PAGE_SIZE
                     )
@@ -1630,6 +1714,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 keyword = "",
                 scope = "directory",
                 fileType = "",
+                sizePreset = "",
+                timePreset = "",
                 entries = emptyList(),
                 page = 0,
                 total = 0,
@@ -2067,6 +2153,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                         keyword = if (rootRemoved) "" else it.keyword,
                         scope = if (selected == null) "all" else it.scope,
                         fileType = if (selected == null) "" else it.fileType,
+                        sizePreset = if (selected == null) "" else it.sizePreset,
+                        timePreset = if (selected == null) "" else it.timePreset,
                         entries = entries,
                         total = when {
                             rootRemoved -> 0L
@@ -2115,6 +2203,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                         keyword = keyword,
                         scope = scope,
                         fileType = if (selected == null) "" else current.fileType,
+                        sizePreset = if (selected == null) "" else current.sizePreset,
+                        timePreset = if (selected == null) "" else current.timePreset,
                         entries = if (selected == current.selectedRoot && path == current.path) it.entries else emptyList()
                     )
                 }

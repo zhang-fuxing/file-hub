@@ -63,7 +63,9 @@ fun buildBrowseScrollKey(
     sort: String,
     order: String,
     mode: BrowserViewMode,
-    fileType: String = ""
+    fileType: String = "",
+    sizePreset: String = "",
+    timePreset: String = ""
 ): String {
     return listOf(
         server.trim().trimEnd('/'),
@@ -74,7 +76,9 @@ fun buildBrowseScrollKey(
         sort.trim().lowercase(),
         order.trim().lowercase(),
         mode.name,
-        fileType.trim().lowercase()
+        fileType.trim().lowercase(),
+        sizePreset.trim().lowercase(),
+        timePreset.trim().lowercase()
     ).joinToString("\u001f")
 }
 

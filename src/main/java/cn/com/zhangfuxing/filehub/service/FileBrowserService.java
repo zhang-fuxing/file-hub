@@ -91,18 +91,40 @@ public class FileBrowserService {
     public BrowseResponse browse(String root, String path, String keyword, String scope,
                                  String sort, String order, String fileType, int page, int size,
                                  java.util.Set<String> allowedRoots, EntryFilter entryFilter) {
+        return browse(root, path, keyword, scope, sort, order,
+                new BrowseFilter(fileType, null, null, null, null), page, size, allowedRoots, entryFilter);
+    }
+
+    /**
+     * filter 为空等同于不筛选；大小与修改时间筛选只作用于文件，目录始终保留以便继续导航。
+     */
+    public BrowseResponse browse(String root, String path, String keyword, String scope,
+                                 String sort, String order, BrowseFilter filter, int page, int size,
+                                 java.util.Set<String> allowedRoots, EntryFilter entryFilter) {
         return rootPathRegistry.withReadLock(
-                () -> browseLocked(root, path, keyword, scope, sort, order, fileType, page, size, allowedRoots,
+                () -> browseLocked(root, path, keyword, scope, sort, order, filter, page, size, allowedRoots,
                         entryFilter));
     }
 
     private BrowseResponse browseLocked(String root, String path, String keyword, String scope,
-                                        String sort, String order, String fileType, int page, int size,
+                                        String sort, String order, BrowseFilter filter, int page, int size,
                                         java.util.Set<String> allowedRoots, EntryFilter entryFilter) {
         String normalizedScope = normalizeScope(scope);
         String normalizedSort = normalizeSort(sort);
         String normalizedOrder = normalizeOrder(order);
-        String normalizedFileType = normalizeFileType(fileType);
+        String normalizedFileType = normalizeFileType(filter == null ? "" : filter.fileType());
+        Long minSize = normalizeNonNegative(filter == null ? null : filter.minSize(), "minSize");
+        Long maxSize = normalizeNonNegative(filter == null ? null : filter.maxSize(), "maxSize");
+        Long modifiedAfter = normalizeNonNegative(
+                filter == null ? null : filter.modifiedAfter(), "modifiedAfter");
+        Long modifiedBefore = normalizeNonNegative(
+                filter == null ? null : filter.modifiedBefore(), "modifiedBefore");
+        if (minSize != null && maxSize != null && minSize > maxSize) {
+            throw new InvalidDownloadRequestException("minSize 不能大于 maxSize");
+        }
+        if (modifiedAfter != null && modifiedBefore != null && modifiedAfter > modifiedBefore) {
+            throw new InvalidDownloadRequestException("modifiedAfter 不能大于 modifiedBefore");
+        }
         if (page < 0) {
             throw new InvalidDownloadRequestException("page 不能小于 0");
         }
@@ -145,8 +167,27 @@ public class FileBrowserService {
             entries.removeIf(entry -> !entryFilter.visible(entry.root(), entry.path(),
                     "directory".equals(entry.type())));
         }
-        if (!normalizedFileType.isEmpty()) {
-            entries.removeIf(entry -> !normalizedFileType.equals(entry.fileType()));
+        if (!normalizedFileType.isEmpty() || minSize != null || maxSize != null
+                || modifiedAfter != null || modifiedBefore != null) {
+            entries.removeIf(entry -> {
+                if (!normalizedFileType.isEmpty() && !normalizedFileType.equals(entry.fileType())) {
+                    return true;
+                }
+                if ("directory".equals(entry.type())) {
+                    return false;
+                }
+                if (minSize != null && entry.size() < minSize) {
+                    return true;
+                }
+                if (maxSize != null && entry.size() > maxSize) {
+                    return true;
+                }
+                long modified = entry.lastModified().toEpochMilli();
+                if (modifiedAfter != null && modified < modifiedAfter) {
+                    return true;
+                }
+                return modifiedBefore != null && modified > modifiedBefore;
+            });
         }
         entries.sort(buildComparator(normalizedSort, normalizedOrder));
         long total = entries.size();
@@ -158,7 +199,7 @@ public class FileBrowserService {
 
         return new BrowseResponse(responseRoot, responsePath, paged, page, size, total, hasMore,
                 trimmedKeyword, normalizedScope, normalizedSort, normalizedOrder, normalizedFileType,
-                folderThumbnailService.isEnabled());
+                folderThumbnailService.isEnabled(), minSize, maxSize, modifiedAfter, modifiedBefore);
     }
 
     private void collectDirectory(String rootName, Path rootPath, Path directory,
@@ -282,6 +323,16 @@ public class FileBrowserService {
             throw new InvalidDownloadRequestException("sort 仅支持 name、size、lastModified、type");
         }
         return canonical;
+    }
+
+    private static Long normalizeNonNegative(Long value, String name) {
+        if (value == null) {
+            return null;
+        }
+        if (value < 0) {
+            throw new InvalidDownloadRequestException(name + " 不能小于 0");
+        }
+        return value;
     }
 
     private static String normalizeFileType(String fileType) {
@@ -427,7 +478,19 @@ public class FileBrowserService {
     public record BrowseResponse(String root, String path, List<FileEntry> entries,
                                  int page, int size, long total, boolean hasMore,
                                  String keyword, String scope, String sort, String order,
-                                 String fileType, boolean folderThumbnailsEnabled) {
+                                 String fileType, boolean folderThumbnailsEnabled,
+                                 Long minSize, Long maxSize, Long modifiedAfter, Long modifiedBefore) {
+    }
+
+    /**
+     * 浏览/搜索筛选条件：文件类型 + 文件大小范围（字节，含边界）+ 修改时间范围（epoch 毫秒，含边界）。
+     * 各字段为空表示不限制；大小与修改时间只过滤文件，目录不受影响。
+     */
+    public record BrowseFilter(String fileType, Long minSize, Long maxSize,
+                               Long modifiedAfter, Long modifiedBefore) {
+        public static BrowseFilter none() {
+            return new BrowseFilter(null, null, null, null, null);
+        }
     }
 
     public record FileEntry(String root, String name, String path, String type, long size, Instant lastModified,

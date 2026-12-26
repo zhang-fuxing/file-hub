@@ -107,7 +107,11 @@ data class BrowseResponse(
     val sort: String = "name",
     val order: String = "asc",
     val fileType: String = "",
-    val folderThumbnailsEnabled: Boolean = false
+    val folderThumbnailsEnabled: Boolean = false,
+    val minSize: Long? = null,
+    val maxSize: Long? = null,
+    val modifiedAfter: Long? = null,
+    val modifiedBefore: Long? = null
 )
 
 data class ThumbnailInfo(

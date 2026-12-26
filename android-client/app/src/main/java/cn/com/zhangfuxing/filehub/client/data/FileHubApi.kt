@@ -61,6 +61,10 @@ interface FileHubApi {
         @Query("sort") sort: String,
         @Query("order") order: String,
         @Query("fileType") fileType: String = "",
+        @Query("minSize") minSize: Long? = null,
+        @Query("maxSize") maxSize: Long? = null,
+        @Query("modifiedAfter") modifiedAfter: Long? = null,
+        @Query("modifiedBefore") modifiedBefore: Long? = null,
         @Query("page") page: Int,
         @Query("size") size: Int = 100
     ): BrowseResponse
