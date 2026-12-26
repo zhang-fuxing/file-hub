@@ -2,7 +2,7 @@
 
 > 面向后续接手本仓库的 AI / 开发者。**请先读完本文，再按“按任务找文件”只读相关文件，不要先全仓库扫描。**
 >
-> 本文以 2026-12-26 的代码状态为准：后端 `0.0.1`（Spring Boot `4.2.1` / Java 21），Android 客户端 `1.25.0`（versionCode `29`）。
+> 本文以 2026-12-26 的代码状态为准：后端 `0.0.1`（Spring Boot `4.2.1` / Java 21），Android 客户端 `1.26.0`（versionCode `30`）。
 
 ---
 
@@ -312,6 +312,7 @@ Android 客户端（用户对交互有明确要求）：
 - 外观背景：默认渐变 / 纯色（预设色板 + 色相饱和度亮度滑杆）/ 本地图片（系统选择器，透明度 0%–100%），持久化并实时生效。
 - 列表/卡片视图自适应列宽（约 132dp），切换保留首个可见条目位置，选择持久化；目录卡片/列表、图片/视频缩略图、加载占位与失败回退都要保持。
 - **浏览页布局与多选交互**：顶栏普通模式只保留 传输（异常/进行中角标）/ 搜索 / 更多（⋮）三个入口，标题固定单行不换行；「多选批量删除」、外观与背景、管理共享目录（管理员）、服务器设置、退出登录（认证时）收进「更多」菜单。新建文件夹/上传文件/上传文件夹收进右下角可展开 FAB（虚拟根目录、无 WRITE 权限或多选模式隐藏；列表底部预留 96dp 防止遮挡）。顶部只保留一条工具条：面包屑（`根目录 › 共享目录 › 子目录`，路径变化自动滚到最右端保住当前目录）、排序字段下拉（当前项带对勾）、升降序、列表/卡片切换。多选：长按列表项/卡片进入并选中该项（`LocalHapticFeedback` 振动反馈），多选模式下点击/长按切换选中；顶栏变为主题色显示「已选 N 项」+ 左侧关闭 + 右侧全选/取消全选，同时隐藏工具条/搜索面板/FAB，底部固定操作栏「删除所选（N）」；选中卡片为 `primaryContainer` 底 + 1.5dp `primary` 边框 + 蓝色勾选框。返回键、切换目录/搜索/排序、刷新后无可删除条目都会退出多选；无 DELETE 权限条目与虚拟根目录 `/` 不可选。列表/卡片元信息为单行「类型 · 大小 · 短日期」（`formatModifiedShort`：同年 `MM-dd`，跨年 `yyyy-MM-dd`），避免出现 `2026-...` 截断。选中计算抽在 `util/Selection.kt`（`selectOnLongPress` / `toggleSelectionKey`），有单测 `SelectionTest`。
+- **连接 FileHub 服务页**：与浏览页统一风格（透明 Scaffold + 半透明 surface 卡片、18dp 圆角、1dp elevation、单行顶栏）。顶部为轻量品牌头部（46dp 圆角 `primaryContainer` 云图标 + 「FileHub 文件管理」+ 说明），历史页不再用大块色卡；地址卡片内为「服务器地址」标签 + 圆角 14dp 的 `OutlinedTextField`（前置 `Link` 图标、有内容时右侧 40dp 清空按钮、URI 键盘 Done 直接保存并连接，无浮动 label），测试成功/失败结果以带 `CheckCircle`/`ErrorOutline` 图标的 `ConnectionResultBanner` 显示在卡片内；操作按钮同一行：`测试连接`（`OutlinedButton`，weight 0.42，`NetworkCheck` 图标，测试中显示 16dp 进度圈与「测试中…」）+ `保存并连接`（`Button`，weight 0.58，`Check` 图标），高度 52dp、圆角 14dp。历史服务器卡片：标题 + 数量徽标 + 副说明「点地址填入输入框，点「连接」直接切换」；每条为圆角 14dp `Surface(onClick)` 行，当前连接项用 `primaryContainer` 底 + `CheckCircle` + 主色粗体 + 「当前已连接」，其余用 `surfaceVariant` 底 + `Dns` 图标，整行点击填入输入框，`FilledTonalButton`「连接」直接切换，右侧 36dp 关闭按钮删除记录。免密登录卡片与底部提示（`Info` 图标 + 小字）沿用同一圆角与配色；地址校验、5 秒测试超时、历史去重/删除、清理免密确认弹窗等原有逻辑不变。
 - 允许明文 HTTP（内网自用），`usesCleartextTraffic="true"`，不要随意移除；后端地址支持带路径前缀。
 - 包名/数据隔离：当前包名 `cn.com.zhangfuxing.filehub.client`，SharedPreferences 文件名仍为 `file_hub_client_*`。从旧包 `cn.com.kingshine.filehub.client` 切换过来是全新应用，旧设置/任务不会继承。
 - **启动连接检测固定 5 秒超时**：`ApiClient.probeApi(...)` 使用独立 OkHttp 客户端（connect/read/write/callTimeout 均为 5 秒），`checkAuth()` 启动探测和 `testServer()` 测试连接必须走 `probeApi`，不要改回 `api()`（普通业务请求 15s connect / 60s read 是为大文件与慢网络准备）。`checkAuth()` 遇到 `IOException`（掉线/超时）时直接置 `BrowserState(error=连接错误, initialized=true, loading=false)`，不能再调用 `refreshRootsAndBrowse()` 触发第二轮等待；HTTP 异常（如旧服务的 404）仍按无认证回退浏览。浏览页错误条「重试」调用 `retryConnection()`，未认证/离线回退状态重新走 5 秒 `checkAuth()` 探测。

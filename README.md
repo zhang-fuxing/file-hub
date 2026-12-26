@@ -78,7 +78,7 @@ curl -X POST http://127.0.0.1:22222/api/download-links \
 ### 4. 体验安卓客户端
 
 1. 准备一台 Android 10（API 29）及以上的手机，与后端服务处于同一局域网；
-2. 安装 APK：如果已有构建产物，可直接安装共享目录中的 `data/files/file-hub-client-v1.25.0-release.apk`（该文件属于构建产物，不纳入 Git；其他机器从源码构建的方法见下文）；
+2. 安装 APK：如果已有构建产物，可直接安装共享目录中的 `data/files/file-hub-client-v1.26.0-release.apk`（该文件属于构建产物，不纳入 Git；其他机器从源码构建的方法见下文）；
 3. 首次启动填写服务器地址：直连后端填 `http://<电脑局域网IP>:22222`；如果经过单端口路径前缀代理填 `http://<域名或IP>:<端口>/file-hub`；
 4. 点击“测试连接”，通过后保存即可浏览共享目录、上传/下载文件、查看图片和播放视频。
 
@@ -159,9 +159,9 @@ export ANDROID_HOME=/path/to/android-sdk
 ./gradlew :app:testDebugUnitTest :app:assembleRelease :app:lintRelease
 ```
 
-- 发布 APK 输出：`android-client/app/build/outputs/apk/release/file-hub-client-v1.25.0-release.apk`；
+- 发布 APK 输出：`android-client/app/build/outputs/apk/release/file-hub-client-v1.26.0-release.apk`；
 - 版本号在 `android-client/app/build.gradle.kts` 的 `appVersionName` / `appVersionCode` 中修改，APK 文件名自动带版本号；
-- 真机安装：开启 USB 调试后执行 `adb install -r android-client\app\build\outputs\apk\release\file-hub-client-v1.25.0-release.apk`；
+- 真机安装：开启 USB 调试后执行 `adb install -r android-client\app\build\outputs\apk\release\file-hub-client-v1.26.0-release.apk`；
 - 如需通过共享目录分发 APK：把 APK 复制到 `data/files/`（例如 `Copy-Item ... D:\workspace\kingshine\file-hub\data\files\`），`data/` 不纳入 Git；
 - release 签名：`android-client/app/build.gradle.kts` 会在构建 release 时读取 `android-client/keystore.properties`（`storeFile`/`storePassword`/`keyAlias`/`keyPassword`），使用固定的 4096 位 RSA 密钥（`keystore/file-hub-release.jks`，别名 `file-hub`，有效期 30 年，已纳入 Git）签名并启用 v1/v2/v3 签名；缺少密钥文件时 release 构建会直接报错；以后发布新版本只需递增 `appVersionCode` 并执行 `:app:assembleRelease`；从早期 debug 签名版本切换过来时需先卸载旧应用（签名不同无法覆盖安装），之后同一密钥签名的版本可直接覆盖升级；
 - 客户端图片/视频播放依赖后端 `/api/admin/files/content`（inline + Range）、`/api/admin/files/thumbnail`，以及视频封面调整使用的 `/api/admin/files/thumbnail/meta` 与 `/api/admin/files/thumbnail/refresh` 接口，当前仓库后端代码已包含。
@@ -738,7 +738,7 @@ FileHub 已为 Web、桌面端与安卓端统一使用同一套定制图标（�
 
 ### 已实现功能
 
-- 服务器连接配置：填写基础地址（支持单端口反向代理路径前缀，例如 `http://192.168.1.10:22222/file-hub`），支持测试连接与保存；自动记录最近保存或测试成功的服务器地址（去重、最近使用在前、最多 8 个），连接页可点击历史地址填入、点「连接」一键切换或删除记录；允许内网 HTTP 明文访问；启动时的登录状态探测与“测试连接”使用独立的 5 秒超时（连接/读写/整次调用均限制 5 秒），连接的服务掉线或网络不可达时约 5 秒内展示连接错误与重试，不会长时间停在“正在检查登录状态…”；从错误页点击重试会重新走 5 秒探测
+- 服务器连接配置：填写基础地址（支持单端口反向代理路径前缀，例如 `http://192.168.1.10:22222/file-hub`），支持测试连接与保存；自动记录最近保存或测试成功的服务器地址（去重、最近使用在前、最多 8 个），连接页可点击历史地址填入、点「连接」一键切换或删除记录；服务地址页面与浏览页统一设计语言：透明背景 + 半透明圆角卡片，轻量品牌头部、18dp 圆角地址卡片（标签 + 带链接图标与一键清空按钮的输入框，键盘 Done 直接保存并连接）、同一行「测试连接 / 保存并连接」双按钮（52dp 高）、结果以带图标的成功/失败提示条展示在卡片内；历史服务器每条为独立圆角行（当前连接项浅蓝底 + 勾选图标 + 「当前已连接」，整行点击填入、右侧「连接」按钮直接切换、关闭按钮删除），标题旁显示数量；允许内网 HTTP 明文访问；启动时的登录状态探测与“测试连接”使用独立的 5 秒超时（连接/读写/整次调用均限制 5 秒），连接的服务掉线或网络不可达时约 5 秒内展示连接错误与重试，不会长时间停在“正在检查登录状态…”；从错误页点击重试会重新走 5 秒探测
 - 共享目录：以虚拟根目录 `/` 统一展示所有静态/动态共享目录（根目录下以文件夹形式列出，点击进入具体共享目录后才允许上传与新建文件夹）；固定面包屑从 `/` 开始；支持返回上级（共享目录根目录返回 `/`，在 `/` 再按返回才询问是否退出）与下拉刷新
 - 文件浏览：分页加载、虚拟滚动（`LazyColumn` 列表 / `LazyVerticalGrid` 卡片）、列表与卡片视图切换（按钮位于排序/升序工具区，切换时保留首个可见条目位置，选择持久化到本地设置，默认列表视图）、搜索（在具体共享目录内可选当前目录/当前目录及子目录/全部共享目录；在 `/` 下固定搜索所有共享目录）、排序（名称/文件类型/大小/修改时间，升降序；名称使用自然排序如 `c1,c2,c3,c12`；按文件类型排序时目录在前，其后按图片/视频/音频/文档/压缩包/其他分组，同组按扩展名、名称排序）；搜索面板支持「类型」筛选（全部/文件夹/图片/视频/音频/文档/压缩包/其他，可与范围、关键字组合，进入共享目录后可用）；列表与卡片均显示文件类型（如 `PNG 图片`、`文档`、`文件夹`，无扩展名显示分类名）；卡片视图自适应列宽约 132dp（手机约 2–3 列，平板/横屏更多列），目录使用文件夹渐变卡片（服务端启用 `file-hub.thumbnail.folder.enabled` 时显示文件夹缩略图，否则/失败时显示文件夹图标），图片/视频显示缩略图或封面（视频叠加播放角标），名称最多两行，右上角常驻更多操作菜单；列表项与卡片均加载缩略图/封面（图片缩略图与视频封面都走 `/api/admin/files/thumbnail`，服务端持久化到磁盘与 SQLite，加载中或无法抽取时显示占位图标）；`/` 下的共享目录条目隐藏下载、删除、封面与更多操作菜单；列表与卡片元信息单行显示「类型 · 大小 · 短日期（同年 `MM-dd`，跨年 `yyyy-MM-dd`）」
 - 文件操作：新建文件夹、删除文件/空目录（需确认，文件夹可勾选「强制递归删除」删除全部内容）、多选批量删除（长按列表项/卡片直接进入多选并选中该项，也可从「更多」菜单选「多选批量删除」进入；多选模式下点击条目切换选中，顶栏变为主题色并显示「已选 N 项」+ 关闭 + 全选/取消全选，底部固定「删除所选（N）」按钮，选中条目为浅蓝底 + 主题色边框 + 勾选框；支持批量删除确认弹窗；所选含文件夹时可勾选强制递归删除；部分失败时仅保留失败项选中；返回键/切换目录/搜索/排序/刷新后无可删除条目自动退出多选）、下载到系统下载目录；视频条目更多菜单提供「调整视频封面」，弹窗展示当前封面与状态，可输入抽帧秒数重新抽帧或恢复自动抽帧，成功后通过版本参数刷新列表/卡片封面缩略图
@@ -756,6 +756,6 @@ FileHub 已为 Web、桌面端与安卓端统一使用同一套定制图标（�
 
 Android 客户端所需 JDK 17 / Android SDK 35 / Gradle Wrapper 环境要求、命令行构建与测试命令、APK 输出路径及真机安装步骤见上文 [构建与运行](#构建与运行) 中的“Android 客户端”小节。
 
-- 发布 APK 输出：`android-client/app/build/outputs/apk/release/file-hub-client-v1.25.0-release.apk`（版本号由 `app/build.gradle.kts` 的 `appVersionName` / `appVersionCode` 控制，文件名自动带版本；使用固定的 release 签名密钥，`keystore.properties` 与 `keystore/file-hub-release.jks` 已纳入 Git，构建前无需额外配置）。
+- 发布 APK 输出：`android-client/app/build/outputs/apk/release/file-hub-client-v1.26.0-release.apk`（版本号由 `app/build.gradle.kts` 的 `appVersionName` / `appVersionCode` 控制，文件名自动带版本；使用固定的 release 签名密钥，`keystore.properties` 与 `keystore/file-hub-release.jks` 已纳入 Git，构建前无需额外配置）。
 - 运行单元测试与静态检查：`cd android-client` 后执行 `.\gradlew.bat :app:testDebugUnitTest :app:lintDebug`（Linux/macOS 使用 `./gradlew`）。
 - 当前验证环境无 Android 模拟器/真机，已完成 Gradle 构建、单元测试、Android Lint 以及后端接口契约联调；安装到真机后可直接在首次启动页填写服务地址使用。正式环境建议在服务端前加 HTTPS 反向代理，客户端默认允许 HTTP 仅用于内网联调。
