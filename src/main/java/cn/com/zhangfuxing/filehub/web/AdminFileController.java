@@ -3,7 +3,9 @@ package cn.com.zhangfuxing.filehub.web;
 import cn.com.zhangfuxing.filehub.auth.PermissionService;
 import cn.com.zhangfuxing.filehub.auth.RootPermission;
 import cn.com.zhangfuxing.filehub.config.RootPathRegistry;
+import cn.com.zhangfuxing.filehub.exception.ConflictException;
 import cn.com.zhangfuxing.filehub.exception.DownloadLinkNotFoundException;
+import cn.com.zhangfuxing.filehub.exception.ForbiddenException;
 import cn.com.zhangfuxing.filehub.exception.InvalidDownloadRequestException;
 import cn.com.zhangfuxing.filehub.service.DownloadStreamer;
 import cn.com.zhangfuxing.filehub.service.FileBrowserService;
@@ -41,7 +43,11 @@ import java.time.Instant;
 import java.time.ZonedDateTime;
 import java.time.format.DateTimeFormatter;
 import java.time.format.DateTimeParseException;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 
@@ -55,6 +61,7 @@ public class AdminFileController {
 
     private static final MediaType DEFAULT_MEDIA_TYPE = MediaType.APPLICATION_OCTET_STREAM;
     private static final long THUMBNAIL_FALLBACK_MAX_BYTES = 50L * 1024 * 1024;
+    private static final int MAX_BATCH_DELETE = 1000;
     private static final MediaType IMAGE_JPEG = MediaType.IMAGE_JPEG;
 
     private final RootPathRegistry rootPathRegistry;
@@ -110,10 +117,84 @@ public class AdminFileController {
     }
 
     @DeleteMapping("/files")
-    public ResponseEntity<Void> delete(@RequestParam String root, @RequestParam String path) {
+    public ResponseEntity<Void> delete(@RequestParam String root,
+                                       @RequestParam String path,
+                                       @RequestParam(required = false, defaultValue = "false") boolean recursive) {
         permissionService.requireRoot(root, RootPermission.DELETE);
-        fileBrowserService.delete(root, path);
+        fileBrowserService.delete(root, path, recursive);
         return ResponseEntity.noContent().build();
+    }
+
+    /**
+     * 多选批量删除：逐项返回成功/失败结果；参数非法或任一共享目录缺少 DELETE 权限时整体返回 4xx 且不删除任何条目。
+     * recursive=true 时对目录递归删除，且先删除更深层路径，避免同时选中文件夹与其子项时出现误报失败。
+     */
+    @PostMapping("/files/batch-delete")
+    public BatchDeleteResponse batchDelete(@RequestBody BatchDeleteRequest request) {
+        if (request == null || request.items() == null || request.items().isEmpty()) {
+            throw new InvalidDownloadRequestException("items 不能为空");
+        }
+        if (request.items().size() > MAX_BATCH_DELETE) {
+            throw new InvalidDownloadRequestException("单次批量删除最多 " + MAX_BATCH_DELETE + " 项");
+        }
+        // 先统一校验参数与权限，避免删除部分条目后才发现越权
+        Map<String, BatchDeleteRequest.Item> uniqueItems = new LinkedHashMap<>();
+        for (BatchDeleteRequest.Item item : request.items()) {
+            if (item == null || item.root() == null || item.root().isBlank()
+                    || item.path() == null || item.path().isBlank()) {
+                throw new InvalidDownloadRequestException("每个删除项都需要 root 与 path");
+            }
+            permissionService.requireRoot(item.root(), RootPermission.DELETE);
+            String root = item.root().trim();
+            String path = item.path().trim();
+            uniqueItems.putIfAbsent(root + "\u0000" + path, new BatchDeleteRequest.Item(root, path));
+        }
+        List<BatchDeleteRequest.Item> ordered = new ArrayList<>(uniqueItems.values());
+        if (request.recursiveEnabled()) {
+            ordered.sort(Comparator.comparingInt((BatchDeleteRequest.Item item) -> pathDepth(item.path())).reversed());
+        }
+        List<BatchDeleteResponse.DeletedItem> deleted = new ArrayList<>();
+        List<BatchDeleteResponse.FailedItem> failed = new ArrayList<>();
+        for (BatchDeleteRequest.Item item : ordered) {
+            try {
+                fileBrowserService.delete(item.root(), item.path(), request.recursiveEnabled());
+                deleted.add(new BatchDeleteResponse.DeletedItem(item.root(), item.path()));
+            } catch (RuntimeException e) {
+                failed.add(new BatchDeleteResponse.FailedItem(item.root(), item.path(), errorCode(e), errorMessage(e)));
+            }
+        }
+        return new BatchDeleteResponse(deleted, failed);
+    }
+
+    private static int pathDepth(String path) {
+        int depth = 0;
+        for (int i = 0; i < path.length(); i++) {
+            if (path.charAt(i) == '/') {
+                depth++;
+            }
+        }
+        return depth;
+    }
+
+    private static String errorCode(RuntimeException e) {
+        if (e instanceof ConflictException) {
+            return "CONFLICT";
+        }
+        if (e instanceof DownloadLinkNotFoundException) {
+            return "NOT_FOUND";
+        }
+        if (e instanceof InvalidDownloadRequestException) {
+            return "BAD_REQUEST";
+        }
+        if (e instanceof ForbiddenException) {
+            return "FORBIDDEN";
+        }
+        return "OPERATION_FAILED";
+    }
+
+    private static String errorMessage(RuntimeException e) {
+        String message = e.getMessage();
+        return message == null || message.isBlank() ? "删除失败" : message;
     }
 
     @RequestMapping(path = "/files/download", method = RequestMethod.HEAD)

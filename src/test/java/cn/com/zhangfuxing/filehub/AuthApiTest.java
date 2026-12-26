@@ -204,6 +204,47 @@ class AuthApiTest {
     }
 
     @Test
+    void batchAndRecursiveDeleteRequireDeletePermission() throws Exception {
+        String adminToken = adminToken();
+        String suffix = String.valueOf(System.nanoTime() % 100_000_000L);
+        String username = "deleter" + suffix;
+        String dir = "perm-delete-" + suffix;
+        Files.createDirectories(ROOT_A.resolve(dir + "/sub"));
+        Files.writeString(ROOT_A.resolve(dir + "/sub/file.txt"), "data");
+
+        long userId = createUser(adminToken, username, "delete-pass", "{\"rootA\":[\"READ\"]}");
+        String token = extractToken(login(username, "delete-pass").body());
+
+        // 只有 READ 权限时单条递归删除与批量删除都被拒绝
+        assertThat(send("DELETE", API_BASE + "/files?root=rootA&path=" + encode(dir) + "&recursive=true",
+                token, null).statusCode()).isEqualTo(403);
+        assertThat(send("POST", API_BASE + "/files/batch-delete", token,
+                "{\"recursive\":true,\"items\":[{\"root\":\"rootA\",\"path\":\"" + dir + "\"}]}").statusCode())
+                .isEqualTo(403);
+        assertThat(Files.exists(ROOT_A.resolve(dir + "/sub/file.txt"))).isTrue();
+
+        // 授予 rootA 的 DELETE；跨目录请求中只要有一项无权限就整体 403 且不删除任何条目
+        HttpResponse<String> grant = send("PUT", API_BASE + "/users/" + userId + "/permissions", adminToken,
+                "{\"permissions\":{\"rootA\":[\"READ\",\"DELETE\"]}}");
+        assertThat(grant.statusCode()).isEqualTo(200);
+        Files.createDirectories(ROOT_B.resolve(dir));
+        Files.writeString(ROOT_B.resolve(dir + "/b.txt"), "b");
+        assertThat(send("POST", API_BASE + "/files/batch-delete", token,
+                "{\"recursive\":true,\"items\":[{\"root\":\"rootA\",\"path\":\"" + dir + "\"},"
+                        + "{\"root\":\"rootB\",\"path\":\"" + dir + "\"}]}").statusCode()).isEqualTo(403);
+        assertThat(Files.exists(ROOT_A.resolve(dir + "/sub/file.txt"))).isTrue();
+        assertThat(Files.exists(ROOT_B.resolve(dir + "/b.txt"))).isTrue();
+
+        // 仅操作 rootA 时递归批量删除成功
+        HttpResponse<String> ok = send("POST", API_BASE + "/files/batch-delete", token,
+                "{\"recursive\":true,\"items\":[{\"root\":\"rootA\",\"path\":\"" + dir + "\"}]}");
+        assertThat(ok.statusCode()).isEqualTo(200);
+        assertThat(ok.body()).contains("\"failed\":[]");
+        assertThat(Files.exists(ROOT_A.resolve(dir))).isFalse();
+        assertThat(Files.exists(ROOT_B.resolve(dir + "/b.txt"))).isTrue();
+    }
+
+    @Test
     void userManagementGuardsAndPasswordFlowsWork() throws Exception {
         String adminToken = adminToken();
         long adminId = currentUserId(adminToken);

@@ -123,6 +123,61 @@ class AdminFileUploadApiTest {
     }
 
     @Test
+    void recursiveDeleteAndBatchDeleteWork() throws Exception {
+        Path tree = ROOT.resolve("delete-tree");
+        Files.createDirectories(tree.resolve("nested/empty"));
+        Files.writeString(tree.resolve("a.txt"), "a");
+        Files.writeString(tree.resolve("nested/b.txt"), "b");
+
+        // 非递归删除非空目录仍返回 409
+        assertThat(delete(API_BASE + "/files?root=rootA&path=delete-tree").statusCode()).isEqualTo(409);
+        // 递归删除目录及其全部内容
+        HttpResponse<String> recursive = delete(API_BASE + "/files?root=rootA&path=delete-tree&recursive=true");
+        assertThat(recursive.statusCode()).isEqualTo(204);
+        assertThat(Files.exists(tree)).isFalse();
+        // 共享目录本身与内部目录不能被递归删除
+        assertThat(delete(API_BASE + "/files?root=rootA&path=&recursive=true").statusCode()).isEqualTo(400);
+        assertThat(delete(API_BASE + "/files?root=rootA&path=" + encode(".file-hub") + "&recursive=true").statusCode())
+                .isEqualTo(400);
+        assertThat(delete(API_BASE + "/files?root=rootA&path=" + encode("../outside") + "&recursive=true").statusCode())
+                .isEqualTo(400);
+        assertThat(Files.isDirectory(ROOT)).isTrue();
+        assertThat(Files.isDirectory(ROOT.resolve(".file-hub"))).isTrue();
+
+        // 批量删除（不递归）：文件与空目录成功，非空目录 CONFLICT、不存在 NOT_FOUND
+        Files.createDirectories(ROOT.resolve("batch/empty"));
+        Files.createDirectories(ROOT.resolve("batch/full/sub"));
+        Files.writeString(ROOT.resolve("batch/full/sub/c.txt"), "c");
+        Files.writeString(ROOT.resolve("batch/f1.txt"), "1");
+        HttpResponse<String> partial = postJson(API_BASE + "/files/batch-delete",
+                "{\"items\":[{\"root\":\"rootA\",\"path\":\"batch/f1.txt\"},{\"root\":\"rootA\",\"path\":\"batch/empty\"},"
+                        + "{\"root\":\"rootA\",\"path\":\"batch/full\"},{\"root\":\"rootA\",\"path\":\"batch/missing.txt\"}]}");
+        assertThat(partial.statusCode()).as(partial.body()).isEqualTo(200);
+        assertThat(partial.body()).contains("\"deleted\"").contains("batch/f1.txt").contains("batch/empty");
+        assertThat(partial.body()).contains("\"code\":\"CONFLICT\"").contains("\"code\":\"NOT_FOUND\"");
+        assertThat(Files.exists(ROOT.resolve("batch/f1.txt"))).isFalse();
+        assertThat(Files.exists(ROOT.resolve("batch/empty"))).isFalse();
+        assertThat(Files.exists(ROOT.resolve("batch/full/sub/c.txt"))).isTrue();
+
+        // 递归批量删除：同时选中父目录、子文件与重复项也能全部成功
+        HttpResponse<String> recursiveBatch = postJson(API_BASE + "/files/batch-delete",
+                "{\"recursive\":true,\"items\":[{\"root\":\"rootA\",\"path\":\"batch/full\"},"
+                        + "{\"root\":\"rootA\",\"path\":\"batch/full/sub/c.txt\"},{\"root\":\"rootA\",\"path\":\"batch/full\"}]}");
+        assertThat(recursiveBatch.statusCode()).isEqualTo(200);
+        assertThat(recursiveBatch.body()).contains("\"failed\":[]");
+        assertThat(Files.exists(ROOT.resolve("batch/full"))).isFalse();
+
+        // 参数校验
+        assertThat(postJson(API_BASE + "/files/batch-delete", "{\"items\":[]}").statusCode()).isEqualTo(400);
+        assertThat(postJson(API_BASE + "/files/batch-delete", "{\"items\":[{\"root\":\"\",\"path\":\"x\"}]}").statusCode())
+                .isEqualTo(400);
+        HttpResponse<String> traversalBatch = postJson(API_BASE + "/files/batch-delete",
+                "{\"items\":[{\"root\":\"rootA\",\"path\":\"../outside\"}]}");
+        assertThat(traversalBatch.statusCode()).isEqualTo(200);
+        assertThat(traversalBatch.body()).contains("\"code\":\"BAD_REQUEST\"");
+    }
+
+    @Test
     void directDownloadSupportsHeadAndRange() throws Exception {
         byte[] content = deterministicBytes(4096);
         Files.createDirectories(ROOT.resolve("download-docs"));

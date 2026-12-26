@@ -2890,3 +2890,186 @@ button {
     transition-duration: 0.001ms !important;
   }
 }
+/* 多选批量删除与递归删除文件夹 */
+.btn.ghost.active {
+  background: #e8eef8;
+  color: var(--primary);
+  border-color: #bfdbfe;
+}
+
+.selection-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 14px;
+  padding: 9px 12px;
+  border: 1px solid #bfdbfe;
+  border-radius: 12px;
+  background: #eff6ff;
+  color: #1e3a8a;
+  font-size: 13px;
+}
+
+.selection-all {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-weight: 650;
+  cursor: pointer;
+}
+
+.selection-count {
+  font-weight: 650;
+}
+
+.selection-actions {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.entry-checkbox {
+  width: 17px;
+  height: 17px;
+  accent-color: var(--primary);
+  cursor: pointer;
+}
+
+.entry-checkbox:disabled {
+  cursor: not-allowed;
+  opacity: 0.45;
+}
+
+.cell-check {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.file-scroll.select-mode .file-list-head,
+.file-scroll.select-mode .file-row {
+  grid-template-columns: 36px 48px minmax(0, 1fr) 110px 162px 128px;
+}
+
+.file-row.selected,
+.file-card.selected {
+  background: #eff6ff;
+}
+
+.file-row.selected {
+  box-shadow: inset 3px 0 0 var(--primary);
+}
+
+.file-card.selected {
+  border-color: #93c5fd;
+  box-shadow: 0 0 0 1px #93c5fd, 0 6px 18px rgba(37, 99, 235, 0.12);
+}
+
+.card-check {
+  position: absolute;
+  top: 6px;
+  left: 6px;
+  z-index: 3;
+  width: 30px;
+  height: 30px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 9px;
+  background: rgba(255, 255, 255, 0.94);
+  border: 1px solid rgba(226, 232, 240, 0.9);
+  box-shadow: 0 2px 8px rgba(15, 23, 42, 0.16);
+  backdrop-filter: blur(4px);
+  cursor: pointer;
+}
+
+.danger-check {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin-top: 10px;
+  padding: 10px 12px;
+  border: 1px solid #fecaca;
+  border-radius: 10px;
+  background: #fef2f2;
+  color: #991b1b;
+  font-size: 13px;
+  line-height: 1.5;
+  cursor: pointer;
+}
+
+.danger-check input {
+  margin-top: 2px;
+  width: 16px;
+  height: 16px;
+  accent-color: #dc2626;
+  flex: 0 0 auto;
+  cursor: pointer;
+}
+
+.batch-delete-list {
+  list-style: none;
+  margin: 10px 0 0;
+  padding: 0;
+  max-height: 220px;
+  overflow: auto;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: #f8fafc;
+  font-size: 12.5px;
+}
+
+.batch-delete-list li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 10px;
+  border-bottom: 1px solid #eef2f7;
+  color: #334155;
+}
+
+.batch-delete-list li:last-child {
+  border-bottom: none;
+}
+
+.batch-delete-name {
+  font-weight: 650;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 55%;
+}
+
+.batch-delete-location {
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.batch-delete-more {
+  color: var(--muted);
+}
+
+@media (max-width: 1100px) and (min-width: 901px) {
+  .file-scroll.select-mode .file-list-head,
+  .file-scroll.select-mode .file-row {
+    grid-template-columns: 34px 46px minmax(0, 1fr) 90px 132px 120px;
+  }
+}
+
+@media (max-width: 900px) {
+  .file-scroll.select-mode .file-row {
+    grid-template-columns: auto 44px minmax(0, 1fr);
+    grid-template-areas: "check icon name";
+  }
+
+  .file-scroll.select-mode .cell-check {
+    grid-area: check;
+  }
+
+  .selection-actions {
+    margin-left: 0;
+  }
+}

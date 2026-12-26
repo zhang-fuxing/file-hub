@@ -19,6 +19,9 @@ import cn.com.zhangfuxing.filehub.client.data.ApiException
 import cn.com.zhangfuxing.filehub.client.data.AppearanceSettings
 import cn.com.zhangfuxing.filehub.client.data.AuthUser
 import cn.com.zhangfuxing.filehub.client.data.BackgroundMode
+import cn.com.zhangfuxing.filehub.client.data.BatchDeleteItem
+import cn.com.zhangfuxing.filehub.client.data.BatchDeleteRequest
+import cn.com.zhangfuxing.filehub.client.data.BatchDeleteResponse
 import cn.com.zhangfuxing.filehub.client.data.BrowseResponse
 import cn.com.zhangfuxing.filehub.client.data.BrowserViewMode
 import cn.com.zhangfuxing.filehub.client.data.CreateDirectoryRequest
@@ -1237,14 +1240,14 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun deleteFile(entry: FileEntry, onResult: (Result<Unit>) -> Unit) {
+    fun deleteFile(entry: FileEntry, recursive: Boolean = false, onResult: (Result<Unit>) -> Unit) {
         if (!canDeleteEntry(entry)) {
             onResult(Result.failure(ApiException(403, "当前共享目录没有删除权限")))
             return
         }
         viewModelScope.launch {
             val result = runCatching {
-                val response = api().deleteFile(entry.root, entry.path)
+                val response = api().deleteFile(entry.root, entry.path, recursive)
                 if (!response.isSuccessful) {
                     throw graph.apiClient.parseError(HttpException(response))
                 }
@@ -1254,7 +1257,45 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 onFailure = { Result.failure(mapFailure(it)) }
             )
             if (result.isSuccess) {
-                postMessage("已删除：${entry.name}")
+                postMessage(if (recursive && entry.isDirectory()) "已递归删除：${entry.name}" else "已删除：${entry.name}")
+                reload()
+            }
+            onResult(result)
+        }
+    }
+
+    fun deleteFiles(entries: List<FileEntry>, recursive: Boolean, onResult: (Result<BatchDeleteResponse>) -> Unit) {
+        if (entries.isEmpty()) {
+            onResult(Result.failure(IllegalArgumentException("请选择要删除的项目")))
+            return
+        }
+        if (entries.any { !canDeleteEntry(it) }) {
+            onResult(Result.failure(ApiException(403, "所选项目中包含没有删除权限的共享目录")))
+            return
+        }
+        viewModelScope.launch {
+            val result = runCatching {
+                apiCall {
+                    this.deleteFiles(
+                        BatchDeleteRequest(
+                            items = entries.map { BatchDeleteItem(it.root, it.path) },
+                            recursive = recursive
+                        )
+                    )
+                }
+            }.fold(
+                onSuccess = { Result.success(it) },
+                onFailure = { Result.failure(mapFailure(it)) }
+            )
+            result.getOrNull()?.let { response ->
+                val failed = response.failed
+                postMessage(
+                    if (failed.isEmpty()) {
+                        "已删除 ${response.deleted.size} 项"
+                    } else {
+                        "已删除 ${response.deleted.size} 项，${failed.size} 项失败：${failed.first().message}"
+                    }
+                )
                 reload()
             }
             onResult(result)

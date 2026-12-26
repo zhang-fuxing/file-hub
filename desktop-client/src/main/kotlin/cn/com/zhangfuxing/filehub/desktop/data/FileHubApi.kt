@@ -67,7 +67,14 @@ interface FileHubApi {
     suspend fun createDirectory(@Body request: CreateDirectoryRequest): FileEntry
 
     @DELETE("api/admin/files")
-    suspend fun deleteFile(@Query("root") root: String, @Query("path") path: String): Response<Unit>
+    suspend fun deleteFile(
+        @Query("root") root: String,
+        @Query("path") path: String,
+        @Query("recursive") recursive: Boolean = false
+    ): Response<Unit>
+
+    @POST("api/admin/files/batch-delete")
+    suspend fun deleteFiles(@Body request: BatchDeleteRequest): BatchDeleteResponse
 
     @GET("api/admin/files/thumbnail/meta")
     suspend fun thumbnailMeta(

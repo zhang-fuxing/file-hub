@@ -3,6 +3,9 @@ package cn.com.zhangfuxing.filehub.desktop.app
 import cn.com.zhangfuxing.filehub.desktop.data.ApiClient
 import cn.com.zhangfuxing.filehub.desktop.data.ApiException
 import cn.com.zhangfuxing.filehub.desktop.data.AppearanceSettings
+import cn.com.zhangfuxing.filehub.desktop.data.BatchDeleteItem
+import cn.com.zhangfuxing.filehub.desktop.data.BatchDeleteRequest
+import cn.com.zhangfuxing.filehub.desktop.data.BatchDeleteResponse
 import cn.com.zhangfuxing.filehub.desktop.data.AuthUser
 import cn.com.zhangfuxing.filehub.desktop.data.BackgroundMode
 import cn.com.zhangfuxing.filehub.desktop.data.BrowserViewMode
@@ -1123,12 +1126,12 @@ class AppState(
         return result
     }
 
-    suspend fun deleteFile(entry: FileEntry): Result<Unit> {
+    suspend fun deleteFile(entry: FileEntry, recursive: Boolean = false): Result<Unit> {
         if (!canDeleteEntry(entry)) {
             return Result.failure(ApiException(403, "当前共享目录没有删除权限"))
         }
         val result = runCatching {
-            val response = api().deleteFile(entry.root, entry.path)
+            val response = api().deleteFile(entry.root, entry.path, recursive)
             if (!response.isSuccessful) {
                 throw apiClient.parseError(HttpException(response))
             }
@@ -1138,7 +1141,40 @@ class AppState(
             onFailure = { Result.failure(mapFailure(it)) }
         )
         if (result.isSuccess) {
-            postMessage("已删除：${entry.name}")
+            postMessage(if (recursive && entry.isDirectory()) "已递归删除：${entry.name}" else "已删除：${entry.name}")
+            reload()
+        }
+        return result
+    }
+
+    suspend fun deleteFiles(entries: List<FileEntry>, recursive: Boolean): Result<BatchDeleteResponse> {
+        if (entries.isEmpty()) {
+            return Result.failure(IllegalArgumentException("请选择要删除的项目"))
+        }
+        if (entries.any { !canDeleteEntry(it) }) {
+            return Result.failure(ApiException(403, "所选项目中包含没有删除权限的共享目录"))
+        }
+        val result = runCatching {
+            apiCall {
+                this.deleteFiles(
+                    BatchDeleteRequest(
+                        items = entries.map { BatchDeleteItem(it.root, it.path) },
+                        recursive = recursive
+                    )
+                )
+            }
+        }.fold(
+            onSuccess = { Result.success(it) },
+            onFailure = { Result.failure(mapFailure(it)) }
+        )
+        result.getOrNull()?.let { response ->
+            postMessage(
+                if (response.failed.isEmpty()) {
+                    "已删除 ${response.deleted.size} 项"
+                } else {
+                    "已删除 ${response.deleted.size} 项，${response.failed.size} 项失败：${response.failed.first().message}"
+                }
+            )
             reload()
         }
         return result

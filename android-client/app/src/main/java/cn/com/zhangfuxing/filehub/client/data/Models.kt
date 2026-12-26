@@ -122,6 +122,28 @@ data class RefreshThumbnailRequest(
     val timeSeconds: Double? = null
 )
 
+data class BatchDeleteItem(
+    val root: String,
+    val path: String
+)
+
+data class BatchDeleteRequest(
+    val items: List<BatchDeleteItem>,
+    val recursive: Boolean = false
+)
+
+data class BatchDeleteFailure(
+    val root: String = "",
+    val path: String = "",
+    val code: String = "",
+    val message: String = ""
+)
+
+data class BatchDeleteResponse(
+    val deleted: List<BatchDeleteItem> = emptyList(),
+    val failed: List<BatchDeleteFailure> = emptyList()
+)
+
 data class CreateDirectoryRequest(
     val root: String,
     val path: String

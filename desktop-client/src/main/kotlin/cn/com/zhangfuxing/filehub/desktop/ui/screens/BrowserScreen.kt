@@ -39,10 +39,13 @@ import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.ArrowDownward
 import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.BrokenImage
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.ChevronRight
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.CreateNewFolder
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.FolderOpen
@@ -57,8 +60,10 @@ import androidx.compose.material.icons.filled.SwapVert
 import androidx.compose.material.icons.filled.Upload
 import androidx.compose.material.icons.automirrored.filled.ViewList
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -97,6 +102,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import cn.com.zhangfuxing.filehub.desktop.app.AppState
 import cn.com.zhangfuxing.filehub.desktop.app.BrowserState
+import cn.com.zhangfuxing.filehub.desktop.data.BatchDeleteResponse
 import cn.com.zhangfuxing.filehub.desktop.data.BrowserViewMode
 import cn.com.zhangfuxing.filehub.desktop.data.DownloadStatus
 import cn.com.zhangfuxing.filehub.desktop.data.FileEntry
@@ -145,7 +151,11 @@ fun BrowserScreen(
     }
 
     var showNewFolder by remember { mutableStateOf(false) }
-        var deleteTarget by remember { mutableStateOf<FileEntry?>(null) }
+    var deleteTarget by remember { mutableStateOf<FileEntry?>(null) }
+    var deleteRecursive by remember { mutableStateOf(false) }
+    var selectionMode by remember { mutableStateOf(false) }
+    var selectedKeys by remember { mutableStateOf(setOf<String>()) }
+    var showBatchDelete by remember { mutableStateOf(false) }
     var coverTarget by remember { mutableStateOf<FileEntry?>(null) }
     var lastUploadDir by remember { mutableStateOf<String?>(null) }
 
@@ -155,6 +165,31 @@ fun BrowserScreen(
     val isVirtualRoot = browser.selectedRoot == null && browser.keyword.isBlank()
     val crossRootSearch = browser.keyword.isNotBlank() &&
         (browser.selectedRoot == null || browser.scope == "all")
+    val canSelectEntry: (FileEntry) -> Boolean = { entry ->
+        browser.selectedRoot != null && entry.root == browser.selectedRoot &&
+            rootAllows(browser.roots, auth.enabled, entry.root, "DELETE")
+    }
+    val selectableEntries = browser.entries.filter(canSelectEntry)
+    val selectedEntries = browser.entries.filter { canSelectEntry(it) && desktopSelectionKey(it) in selectedKeys }
+
+    // 切换目录、搜索或排序时退出多选；仅保留当前列表中仍可删除的已选项
+    LaunchedEffect(browser.selectedRoot, browser.path, browser.keyword, browser.scope, browser.sort, browser.order) {
+        selectionMode = false
+        selectedKeys = emptySet()
+    }
+    LaunchedEffect(browser.entries) {
+        val validKeys = browser.entries
+            .filter {
+                browser.selectedRoot != null && it.root == browser.selectedRoot &&
+                    rootAllows(browser.roots, auth.enabled, it.root, "DELETE")
+            }
+            .map { desktopSelectionKey(it) }
+            .toSet()
+        val pruned = selectedKeys.filter { it in validKeys }.toSet()
+        if (pruned != selectedKeys) {
+            selectedKeys = pruned
+        }
+    }
 
     val attentionTransfers = uploads.count {
         it.status == UploadStatus.FAILED || it.status == UploadStatus.CONFLICT
@@ -202,6 +237,20 @@ fun BrowserScreen(
             entry.isImage() -> state.openImage(entry)
             entry.isVideo() -> state.openVideo(entry)
             else -> state.downloadFile(entry)
+        }
+    }
+    val requestDelete: (FileEntry) -> Unit = { entry ->
+        deleteRecursive = false
+        deleteTarget = entry
+    }
+    val handleEntryClick: (FileEntry) -> Unit = { entry ->
+        if (selectionMode) {
+            if (canSelectEntry(entry)) {
+                val key = desktopSelectionKey(entry)
+                selectedKeys = if (key in selectedKeys) selectedKeys - key else selectedKeys + key
+            }
+        } else {
+            openEntry(entry)
         }
     }
 
@@ -307,6 +356,22 @@ fun BrowserScreen(
                         if (isAdmin) {
                             IconButton(onClick = onOpenRoots) {
                                 Icon(Icons.Default.FolderOpen, contentDescription = "共享目录管理")
+                            }
+                        }
+                        if (selectionMode || selectableEntries.isNotEmpty()) {
+                            IconButton(onClick = {
+                                if (selectionMode) {
+                                    selectionMode = false
+                                    selectedKeys = emptySet()
+                                } else {
+                                    selectionMode = true
+                                    selectedKeys = emptySet()
+                                }
+                            }) {
+                                Icon(
+                                    if (selectionMode) Icons.Default.Close else Icons.Default.CheckCircle,
+                                    contentDescription = if (selectionMode) "退出多选" else "多选批量删除"
+                                )
                             }
                         }
                         IconButton(onClick = onOpenAppearance) {
@@ -436,6 +501,56 @@ fun BrowserScreen(
                 }
             }
 
+            if (selectionMode) {
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.9f),
+                    tonalElevation = 1.dp
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        val allSelected = selectableEntries.isNotEmpty() &&
+                            selectableEntries.all { desktopSelectionKey(it) in selectedKeys }
+                        Checkbox(
+                            checked = allSelected,
+                            onCheckedChange = {
+                                selectedKeys = if (allSelected) {
+                                    emptySet()
+                                } else {
+                                    selectableEntries.map { desktopSelectionKey(it) }.toSet()
+                                }
+                            },
+                            enabled = selectableEntries.isNotEmpty()
+                        )
+                        Text(
+                            "已选 ${selectedEntries.size} / ${selectableEntries.size} 项",
+                            style = MaterialTheme.typography.labelLarge
+                        )
+                        Spacer(Modifier.weight(1f))
+                        TextButton(onClick = {
+                            selectionMode = false
+                            selectedKeys = emptySet()
+                        }) { Text("退出多选") }
+                        Button(
+                            onClick = { showBatchDelete = true },
+                            enabled = selectedEntries.isNotEmpty(),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = MaterialTheme.colorScheme.error,
+                                contentColor = MaterialTheme.colorScheme.onError
+                            )
+                        ) {
+                            Icon(Icons.Default.Delete, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("删除所选")
+                        }
+                    }
+                }
+            }
+
             // 文件列表 / 网格
             Surface(
                 modifier = Modifier.fillMaxWidth().weight(1f),
@@ -521,18 +636,22 @@ fun BrowserScreen(
                                     browser.entries,
                                     key = { index, entry -> "${entry.root}|${entry.path}|${entry.name}|$index" }
                                 ) { _, entry ->
+                                    val isSelected = selectionMode && desktopSelectionKey(entry) in selectedKeys
                                     FileRow(
                                         state = state,
                                         browser = browser,
                                         entry = entry,
                                         isVirtualRoot = isVirtualRoot,
                                         canOperate = !isVirtualRoot,
-                                        canDelete = browser.selectedRoot != null && entry.root == browser.selectedRoot &&
-                                            rootAllows(browser.roots, auth.enabled, entry.root, "DELETE"),
+                                        canDelete = canSelectEntry(entry),
                                         canEditCover = rootAllows(browser.roots, auth.enabled, entry.root, "WRITE"),
-                                        onOpen = { openEntry(entry) },
+                                        selectionMode = selectionMode,
+                                        selected = isSelected,
+                                        selectable = canSelectEntry(entry),
+                                        onOpen = { handleEntryClick(entry) },
+                                        onToggleSelect = { handleEntryClick(entry) },
                                         onDownload = { state.downloadFile(entry) },
-                                        onDelete = { deleteTarget = entry },
+                                        onDelete = { requestDelete(entry) },
                                         onCover = { coverTarget = entry }
                                     )
                                 }
@@ -559,18 +678,22 @@ fun BrowserScreen(
                                     browser.entries,
                                     key = { index, entry -> "${entry.root}|${entry.path}|${entry.name}|$index" }
                                 ) { _, entry ->
+                                    val isSelected = selectionMode && desktopSelectionKey(entry) in selectedKeys
                                     FileCard(
                                         state = state,
                                         browser = browser,
                                         entry = entry,
                                         isVirtualRoot = isVirtualRoot,
                                         canOperate = !isVirtualRoot,
-                                        canDelete = browser.selectedRoot != null && entry.root == browser.selectedRoot &&
-                                            rootAllows(browser.roots, auth.enabled, entry.root, "DELETE"),
+                                        canDelete = canSelectEntry(entry),
                                         canEditCover = rootAllows(browser.roots, auth.enabled, entry.root, "WRITE"),
-                                        onOpen = { openEntry(entry) },
+                                        selectionMode = selectionMode,
+                                        selected = isSelected,
+                                        selectable = canSelectEntry(entry),
+                                        onOpen = { handleEntryClick(entry) },
+                                        onToggleSelect = { handleEntryClick(entry) },
                                         onDownload = { state.downloadFile(entry) },
-                                        onDelete = { deleteTarget = entry },
+                                        onDelete = { requestDelete(entry) },
                                         onCover = { coverTarget = entry }
                                     )
                                 }
@@ -599,8 +722,34 @@ fun BrowserScreen(
         if (showNewFolder) {
             NewFolderDialog(state = state, onDismiss = { showNewFolder = false })
         }
-                deleteTarget?.let { target ->
-            DeleteConfirmDialog(state = state, entry = target, onDismiss = { deleteTarget = null })
+        deleteTarget?.let { target ->
+            DeleteConfirmDialog(
+                state = state,
+                entry = target,
+                recursive = deleteRecursive,
+                onRecursiveChange = { deleteRecursive = it },
+                onDismiss = { deleteTarget = null }
+            )
+        }
+        if (showBatchDelete) {
+            val targets = selectedEntries
+            BatchDeleteDialog(
+                state = state,
+                entries = targets,
+                onDismiss = { showBatchDelete = false },
+                onDeleted = { response ->
+                    val failedPairs = response.failed.map { it.root to it.path }.toSet()
+                    val remaining = targets
+                        .filter { (it.root to it.path) in failedPairs }
+                        .map { desktopSelectionKey(it) }
+                        .toSet()
+                    selectedKeys = remaining
+                    showBatchDelete = false
+                    if (remaining.isEmpty()) {
+                        selectionMode = false
+                    }
+                }
+            )
         }
         coverTarget?.let { target ->
             VideoCoverDialog(
@@ -762,7 +911,11 @@ private fun FileRow(
     onOpen: () -> Unit,
     onDownload: () -> Unit,
     onDelete: () -> Unit,
-    onCover: () -> Unit
+    onCover: () -> Unit,
+    selectionMode: Boolean = false,
+    selected: Boolean = false,
+    selectable: Boolean = true,
+    onToggleSelect: () -> Unit = {}
 ) {
     val interaction = remember { MutableInteractionSource() }
     val hovered by interaction.collectIsHoveredAsState()
@@ -771,11 +924,25 @@ private fun FileRow(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(12.dp))
-            .background(if (hovered) MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f) else Color.Transparent)
+            .background(
+                when {
+                    selected -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f)
+                    hovered -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
+                    else -> Color.Transparent
+                }
+            )
             .clickable(interactionSource = interaction, indication = null, onClick = onOpen)
             .padding(horizontal = 10.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
+        if (selectionMode) {
+            Checkbox(
+                checked = selected,
+                onCheckedChange = { if (selectable) onToggleSelect() },
+                enabled = selectable,
+                modifier = Modifier.padding(end = 6.dp)
+            )
+        }
         FileThumbnail(entry = entry, url = thumbUrl, modifier = Modifier.size(46.dp), iconSize = 24.dp)
         Spacer(Modifier.width(12.dp))
         Column(modifier = Modifier.weight(1f)) {
@@ -825,6 +992,8 @@ private fun FileRow(
                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.size(20.dp)
             )
+        } else if (selectionMode) {
+            Spacer(Modifier.width(116.dp))
         } else {
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.width(116.dp), horizontalArrangement = Arrangement.End) {
                 if (!entry.isDirectory()) {
@@ -865,7 +1034,11 @@ private fun FileCard(
     onOpen: () -> Unit,
     onDownload: () -> Unit,
     onDelete: () -> Unit,
-    onCover: () -> Unit
+    onCover: () -> Unit,
+    selectionMode: Boolean = false,
+    selected: Boolean = false,
+    selectable: Boolean = true,
+    onToggleSelect: () -> Unit = {}
 ) {
     val interaction = remember { MutableInteractionSource() }
     val hovered by interaction.collectIsHoveredAsState()
@@ -877,17 +1050,37 @@ private fun FileCard(
             .clickable(interactionSource = interaction, indication = null, onClick = onOpen),
         shape = RoundedCornerShape(16.dp),
         colors = CardDefaults.cardColors(
-            containerColor = if (hovered) MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f) else MaterialTheme.colorScheme.surface.copy(alpha = 0.92f)
+            containerColor = when {
+                selected -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f)
+                hovered -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f)
+                else -> MaterialTheme.colorScheme.surface.copy(alpha = 0.92f)
+            }
         ),
-        elevation = CardDefaults.cardElevation(defaultElevation = if (hovered) 3.dp else 1.dp)
+        elevation = CardDefaults.cardElevation(defaultElevation = if (selected || hovered) 3.dp else 1.dp)
     ) {
         Column(modifier = Modifier.padding(8.dp)) {
-            FileThumbnail(
-                entry = entry,
-                url = thumbUrl,
-                modifier = Modifier.fillMaxWidth().height(116.dp),
-                iconSize = 40.dp
-            )
+            Box {
+                FileThumbnail(
+                    entry = entry,
+                    url = thumbUrl,
+                    modifier = Modifier.fillMaxWidth().height(116.dp),
+                    iconSize = 40.dp
+                )
+                if (selectionMode) {
+                    Surface(
+                        modifier = Modifier.align(Alignment.TopStart).padding(4.dp),
+                        shape = RoundedCornerShape(10.dp),
+                        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.88f),
+                        tonalElevation = 1.dp
+                    ) {
+                        Checkbox(
+                            checked = selected,
+                            onCheckedChange = { if (selectable) onToggleSelect() },
+                            enabled = selectable
+                        )
+                    }
+                }
+            }
             Spacer(Modifier.height(7.dp))
             Text(
                 entry.name,
@@ -936,14 +1129,16 @@ private fun FileCard(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.weight(1f)
                     )
-                    if (!entry.isDirectory()) {
-                        RowActionButton(Icons.Default.Download, "下载到本地", onDownload)
-                    }
-                    if (entry.isVideo() && canEditCover) {
-                        RowActionButton(Icons.Default.Movie, "调整视频封面", onCover)
-                    }
-                    if (canDelete) {
-                        RowActionButton(Icons.Default.Delete, "删除", onDelete)
+                    if (!selectionMode) {
+                        if (!entry.isDirectory()) {
+                            RowActionButton(Icons.Default.Download, "下载到本地", onDownload)
+                        }
+                        if (entry.isVideo() && canEditCover) {
+                            RowActionButton(Icons.Default.Movie, "调整视频封面", onCover)
+                        }
+                        if (canDelete) {
+                            RowActionButton(Icons.Default.Delete, "删除", onDelete)
+                        }
                     }
                 }
             }
@@ -1009,23 +1204,61 @@ private fun NewFolderDialog(state: AppState, onDismiss: () -> Unit) {
 }
 
 @Composable
-private fun DeleteConfirmDialog(state: AppState, entry: FileEntry, onDismiss: () -> Unit) {
+private fun DeleteConfirmDialog(
+    state: AppState,
+    entry: FileEntry,
+    recursive: Boolean,
+    onRecursiveChange: (Boolean) -> Unit,
+    onDismiss: () -> Unit
+) {
     val scope = rememberCoroutineScope()
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
+    val isDirectory = entry.isDirectory()
     ConfirmDialog(
-        title = "删除${if (entry.isDirectory()) "文件夹" else "文件"}",
+        title = "删除${if (isDirectory) "文件夹" else "文件"}",
         message = "确定要删除「${entry.name}」吗？此操作不可撤销。",
-        confirmText = "删除",
+        confirmText = if (isDirectory && recursive) "递归删除" else "删除",
         danger = true,
         busy = busy,
         error = error,
+        extraContent = {
+            if (isDirectory) {
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable(enabled = !busy) { onRecursiveChange(!recursive) }
+                            .padding(vertical = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Checkbox(checked = recursive, onCheckedChange = null, enabled = !busy)
+                        Text(
+                            "强制递归删除该文件夹及其中的全部内容",
+                            style = MaterialTheme.typography.bodySmall,
+                            fontWeight = FontWeight.Medium,
+                            color = if (recursive) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface
+                        )
+                    }
+                    Text(
+                        if (recursive) {
+                            "将删除该文件夹内的所有文件和子文件夹，且无法恢复。"
+                        } else {
+                            "不勾选时只能删除空文件夹；若文件夹非空，请勾选上方选项。"
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (recursive) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+        },
         onConfirm = {
             if (busy) return@ConfirmDialog
             busy = true
             error = null
             scope.launch {
-                val result = state.deleteFile(entry)
+                val result = state.deleteFile(entry, recursive && isDirectory)
                 busy = false
                 result.onSuccess { onDismiss() }
                     .onFailure { error = it.message ?: "删除失败" }
@@ -1034,6 +1267,145 @@ private fun DeleteConfirmDialog(state: AppState, entry: FileEntry, onDismiss: ()
         onDismiss = onDismiss
     )
 }
+
+@Composable
+private fun BatchDeleteDialog(
+    state: AppState,
+    entries: List<FileEntry>,
+    onDismiss: () -> Unit,
+    onDeleted: (BatchDeleteResponse) -> Unit
+) {
+    val scope = rememberCoroutineScope()
+    var busy by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+    var recursive by remember { mutableStateOf(false) }
+    val hasDirectory = entries.any { it.isDirectory() }
+    val count = entries.size
+    ModalOverlay(onDismiss = { if (!busy) onDismiss() }) {
+        Card(
+            modifier = Modifier.widthIn(max = 480.dp).fillMaxWidth().padding(20.dp),
+            shape = RoundedCornerShape(20.dp),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+            elevation = CardDefaults.cardElevation(defaultElevation = 6.dp)
+        ) {
+            Column(modifier = Modifier.padding(22.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    "批量删除 $count 项",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold
+                )
+                Text(
+                    "确定要删除所选的 $count 个项目吗？此操作不可撤销。",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    entries.take(8).forEach { entry ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(
+                                if (entry.isDirectory()) Icons.Default.Folder else Icons.Default.Description,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp),
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Text(
+                                entry.name,
+                                style = MaterialTheme.typography.bodySmall,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Text(
+                                "${entry.root} / ${entry.path.ifBlank { "/" }}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                    if (count > 8) {
+                        Text(
+                            "等共 $count 项…",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+                if (hasDirectory) {
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Row(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable(enabled = !busy) { recursive = !recursive }
+                                .padding(vertical = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Checkbox(checked = recursive, onCheckedChange = null, enabled = !busy)
+                            Text(
+                                "强制递归删除所选文件夹及其中的全部内容",
+                                style = MaterialTheme.typography.bodySmall,
+                                fontWeight = FontWeight.Medium,
+                                color = if (recursive) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+                        Text(
+                            if (recursive) {
+                                "将删除所选文件夹内的所有文件和子文件夹，且无法恢复。"
+                            } else {
+                                "不勾选时只能删除空文件夹；若所选文件夹非空，请勾选上方选项。"
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (recursive) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+                if (error != null) {
+                    Text(error!!, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End)
+                ) {
+                    TextButton(onClick = onDismiss, enabled = !busy) { Text("取消") }
+                    Button(
+                        onClick = {
+                            if (busy) return@Button
+                            busy = true
+                            error = null
+                            scope.launch {
+                                val result = state.deleteFiles(entries, recursive && hasDirectory)
+                                busy = false
+                                result.onSuccess { onDeleted(it) }
+                                    .onFailure { error = it.message ?: "批量删除失败" }
+                            }
+                        },
+                        enabled = !busy && entries.isNotEmpty(),
+                        colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
+                    ) {
+                        if (busy) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(16.dp),
+                                strokeWidth = 2.dp,
+                                color = MaterialTheme.colorScheme.onPrimary
+                            )
+                            Spacer(Modifier.width(8.dp))
+                        }
+                        Text(if (hasDirectory && recursive) "递归删除 $count 项" else "删除 $count 项")
+                    }
+                }
+            }
+        }
+    }
+}
+
+private fun desktopSelectionKey(entry: FileEntry): String =
+    "${entry.root}\u0000${entry.path}\u0000${entry.type}"
 
 @Composable
 private fun VideoCoverDialog(

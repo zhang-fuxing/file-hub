@@ -301,25 +301,32 @@ public class FileBrowserService {
     }
 
     public void delete(String root, String path) {
+        delete(root, path, false);
+    }
+
+    /**
+     * 删除文件或目录。recursive=true 时递归删除非空目录内的全部内容（不跟随目录内的符号链接）。
+     */
+    public void delete(String root, String path, boolean recursive) {
         rootPathRegistry.withReadLock(() -> {
-            deleteLocked(root, path);
+            deleteLocked(root, path, recursive);
             return null;
         });
     }
 
-    private void deleteLocked(String root, String path) {
+    private void deleteLocked(String root, String path, boolean recursive) {
         if (root == null || root.isBlank()) {
             throw new InvalidDownloadRequestException("root 不能为空");
         }
         String rootName = root.trim();
         Path target = rootPathRegistry.resolveExisting(rootName, path);
+        Path rootPath = rootPathRegistry.rootPath(rootName);
         boolean directory = Files.isDirectory(target);
-        String relativePath = null;
-        if (!directory) {
-            Path rootPath = rootPathRegistry.rootPath(rootName);
-            relativePath = rootPathRegistry.relativePath(rootPath, target);
-        }
         if (directory) {
+            if (recursive) {
+                deleteDirectoryRecursively(rootName, rootPath, target);
+                return;
+            }
             try (DirectoryStream<Path> stream = Files.newDirectoryStream(target)) {
                 if (stream.iterator().hasNext()) {
                     throw new ConflictException("目录非空，请先删除目录内文件");
@@ -328,6 +335,7 @@ public class FileBrowserService {
                 throw new IllegalStateException("读取目录失败: " + e.getMessage(), e);
             }
         }
+        String relativePath = directory ? null : rootPathRegistry.relativePath(rootPath, target);
         try {
             Files.delete(target);
         } catch (IOException e) {
@@ -337,6 +345,33 @@ public class FileBrowserService {
             // 文件被删除后立即清理对应的封面/缩略图元数据与文件，避免留下无效记录
             videoThumbnailService.deleteMetadata(rootName, relativePath);
             imageThumbnailService.deleteMetadata(rootName, relativePath);
+        }
+    }
+
+    private void deleteDirectoryRecursively(String rootName, Path rootPath, Path directory) {
+        try {
+            Files.walkFileTree(directory, new SimpleFileVisitor<>() {
+                @Override
+                public FileVisitResult visitFile(Path file, BasicFileAttributes attrs) throws IOException {
+                    Files.delete(file);
+                    // 每个文件删除后立即清理对应封面/缩略图元数据，失败中断时也不会留下指向已删除文件的记录
+                    String relativePath = rootPathRegistry.relativePath(rootPath, file);
+                    videoThumbnailService.deleteMetadata(rootName, relativePath);
+                    imageThumbnailService.deleteMetadata(rootName, relativePath);
+                    return FileVisitResult.CONTINUE;
+                }
+
+                @Override
+                public FileVisitResult postVisitDirectory(Path dir, IOException exc) throws IOException {
+                    if (exc != null) {
+                        throw exc;
+                    }
+                    Files.delete(dir);
+                    return FileVisitResult.CONTINUE;
+                }
+            });
+        } catch (IOException e) {
+            throw new IllegalStateException("删除失败: " + e.getMessage(), e);
         }
     }
 

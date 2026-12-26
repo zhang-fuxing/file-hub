@@ -68,6 +68,14 @@ const creatingFolder = ref(false)
 
 const pendingDelete = ref(null)
 const deleting = ref(false)
+const deleteRecursive = ref(false)
+const deleteError = ref('')
+
+const selectMode = ref(false)
+const selectedKeys = ref(new Set())
+const pendingBatchDelete = ref(false)
+const batchDeleteRecursive = ref(false)
+const batchDeleting = ref(false)
 
 const VIDEO_EXTENSIONS = new Set([
   'mp4', 'm4v', 'mov', 'mkv', 'webm', '3gp', 'avi', 'flv', 'ts', 'mpg', 'mpeg', 'wmv'
@@ -228,6 +236,85 @@ function canWriteCurrentRoot() {
 
 function canDeleteEntry(entry) {
   return canRoot(entryRoot(entry), 'DELETE')
+}
+
+function entryKey(entry) {
+  return `${entryRoot(entry)}\u0000${entry.path || ''}`
+}
+
+function canSelectEntry(entry) {
+  return Boolean(entry) && !entry.isVirtualRootEntry && canDeleteEntry(entry)
+}
+
+const selectableEntries = computed(() => entries.value.filter((entry) => canSelectEntry(entry)))
+
+const selectedEntries = computed(() => entries.value.filter(
+  (entry) => canSelectEntry(entry) && selectedKeys.value.has(entryKey(entry))
+))
+
+const allSelectableSelected = computed(() => selectableEntries.value.length > 0
+  && selectableEntries.value.every((entry) => selectedKeys.value.has(entryKey(entry))))
+
+const someSelectableSelected = computed(() => !allSelectableSelected.value && selectedEntries.value.length > 0)
+
+const batchDeleteHasDirectory = computed(() => selectedEntries.value.some((entry) => entry.type === 'directory'))
+
+function isSelected(entry) {
+  return selectedKeys.value.has(entryKey(entry))
+}
+
+function clearSelection() {
+  selectedKeys.value = new Set()
+  selectMode.value = false
+}
+
+function pruneSelection() {
+  const available = new Set(selectableEntries.value.map(entryKey))
+  const next = new Set([...selectedKeys.value].filter((key) => available.has(key)))
+  selectedKeys.value = next
+  if (selectMode.value && !selectableEntries.value.length) {
+    selectMode.value = false
+  }
+}
+
+function toggleSelectMode() {
+  if (selectMode.value) {
+    clearSelection()
+    return
+  }
+  if (!selectableEntries.value.length) {
+    showToast('当前列表没有可删除的项目，或缺少删除权限', 'error')
+    return
+  }
+  selectMode.value = true
+}
+
+function toggleSelect(entry) {
+  if (!canSelectEntry(entry)) return
+  const key = entryKey(entry)
+  const next = new Set(selectedKeys.value)
+  if (next.has(key)) {
+    next.delete(key)
+  } else {
+    next.add(key)
+  }
+  selectedKeys.value = next
+}
+
+function toggleSelectAll() {
+  if (allSelectableSelected.value) {
+    selectedKeys.value = new Set()
+    return
+  }
+  selectedKeys.value = new Set(selectableEntries.value.map(entryKey))
+}
+
+function handleEntryClick(entry) {
+  if (selectMode.value) {
+    toggleSelect(entry)
+    return
+  }
+  openEntry(entry)
 }
 
 function canManageCurrentRoot() {
@@ -663,6 +750,7 @@ async function reloadEntries() {
     loadedPage.value = 0
     loadMoreError.value = ''
     errorMessage.value = ''
+    clearSelection()
     scrollTop.value = 0
     await nextTick()
     if (scrollContainer.value) scrollContainer.value.scrollTop = 0
@@ -702,6 +790,7 @@ async function reloadEntries() {
     if (activeQuery.scope !== 'all' && typeof data.path === 'string') {
       currentPath.value = data.path
     }
+    pruneSelection()
   } catch (error) {
     if (error?.name === 'AbortError' || token !== browseToken) return
     errorMessage.value = error.message || '加载失败'
@@ -781,6 +870,8 @@ function resetWorkspaceState() {
   userManageModal.value = false
   newFolderModal.value = false
   pendingDelete.value = null
+  pendingBatchDelete.value = false
+  clearSelection()
   coverDialog.visible = false
 }
 
@@ -1346,6 +1437,7 @@ async function refreshView() {
 }
 
 async function navigateTo(rootName, path) {
+  clearSelection()
   const goingToRoot = Boolean(rootName)
   currentRoot.value = goingToRoot ? rootName : ''
   currentPath.value = goingToRoot ? (path || '') : ''
@@ -1386,6 +1478,7 @@ function openEntry(entry) {
 }
 
 function applySearch() {
+  clearSelection()
   activeQuery.keyword = searchInput.value.trim()
   if (!currentRoot.value) {
     scopeInput.value = 'all'
@@ -1405,6 +1498,7 @@ function clearSearch() {
 }
 
 function toggleOrder() {
+  clearSelection()
   orderInput.value = orderInput.value === 'asc' ? 'desc' : 'asc'
   applySearch()
 }
@@ -1522,29 +1616,82 @@ async function createFolder() {
 
 function askDelete(entry) {
   pendingDelete.value = entry
+  deleteRecursive.value = false
+  deleteError.value = ''
 }
 
 function closeDelete() {
   if (deleting.value) return
   pendingDelete.value = null
+  deleteRecursive.value = false
+  deleteError.value = ''
 }
 
 async function confirmDelete() {
   const entry = pendingDelete.value
   if (!entry) return
   deleting.value = true
+  deleteError.value = ''
   try {
-    await adminApi.deleteEntry(entryRoot(entry), entry.path)
+    const recursive = entry.type === 'directory' && deleteRecursive.value
+    await adminApi.deleteEntry(entryRoot(entry), entry.path, recursive)
+    const key = entryKey(entry)
+    if (selectedKeys.value.has(key)) {
+      const next = new Set(selectedKeys.value)
+      next.delete(key)
+      selectedKeys.value = next
+    }
     pendingDelete.value = null
+    deleteRecursive.value = false
     showToast(`已删除：${entry.name}`, 'success')
     await reloadEntries()
   } catch (error) {
-    showToast(error.message || '删除失败', 'error')
-    if (error.status === 409) {
-      pendingDelete.value = null
-    }
+    deleteError.value = error.message || '删除失败'
+    showToast(deleteError.value, 'error')
   } finally {
     deleting.value = false
+  }
+}
+
+function askBatchDelete() {
+  if (!selectedEntries.value.length) return
+  batchDeleteRecursive.value = false
+  pendingBatchDelete.value = true
+}
+
+function closeBatchDelete() {
+  if (batchDeleting.value) return
+  pendingBatchDelete.value = false
+}
+
+async function confirmBatchDelete() {
+  const targets = selectedEntries.value
+  if (!targets.length) return
+  batchDeleting.value = true
+  try {
+    const result = await adminApi.deleteEntries(
+      targets.map((entry) => ({ root: entryRoot(entry), path: entry.path })),
+      batchDeleteRecursive.value
+    )
+    const deleted = Array.isArray(result?.deleted) ? result.deleted : []
+    const failed = Array.isArray(result?.failed) ? result.failed : []
+    const deletedKeys = new Set(deleted.map((item) => `${item.root || ''}\u0000${item.path || ''}`))
+    const remaining = new Set([...selectedKeys.value].filter((key) => !deletedKeys.has(key)))
+    pendingBatchDelete.value = false
+    if (failed.length) {
+      const first = failed[0]
+      selectedKeys.value = remaining
+      selectMode.value = remaining.size > 0
+      showToast(`已删除 ${deleted.length} 项，${failed.length} 项失败：${first.message || '删除失败'}`, 'error')
+    } else {
+      clearSelection()
+      showToast(`已删除 ${deleted.length} 项`, 'success')
+    }
+    await reloadEntries()
+  } catch (error) {
+    showToast(error.message || '批量删除失败', 'error')
+  } finally {
+    batchDeleting.value = false
   }
 }
 
@@ -1589,6 +1736,7 @@ function closeDrawer() {
 function handleKeydown(event) {
   if (event.key !== 'Escape') return
   if (newFolderModal.value) closeNewFolder()
+  else if (pendingBatchDelete.value) closeBatchDelete()
   else if (pendingDelete.value) closeDelete()
   else if (userManageModal.value) closeUserManage()
   else if (rootManageModal.value) closeRootManage()
@@ -1815,6 +1963,16 @@ onBeforeUnmount(() => {
               <AppIcon name="server" :size="17" />
               <span>管理目录</span>
             </button>
+            <button
+              v-if="selectMode || selectableEntries.length"
+              class="btn ghost"
+              :class="{ active: selectMode }"
+              :title="selectMode ? '退出多选模式' : '多选批量删除'"
+              @click="toggleSelectMode"
+            >
+              <AppIcon name="check" :size="17" />
+              <span>{{ selectMode ? '退出多选' : '多选' }}</span>
+            </button>
           </div>
         </div>
 
@@ -1891,6 +2049,28 @@ onBeforeUnmount(() => {
           <button v-if="!loadingInitial" class="link-btn" @click="clearSearch">清除搜索</button>
         </div>
 
+        <div v-if="selectMode" class="selection-bar">
+          <label class="selection-all">
+            <input
+              type="checkbox"
+              class="entry-checkbox"
+              :checked="allSelectableSelected"
+              :indeterminate.prop="someSelectableSelected"
+              :disabled="!selectableEntries.length"
+              @change="toggleSelectAll"
+            />
+            <span>全选（{{ selectableEntries.length }} 项可删除）</span>
+          </label>
+          <span class="selection-count">已选 {{ selectedEntries.length }} 项</span>
+          <div class="selection-actions">
+            <button class="btn ghost" @click="toggleSelectMode">退出多选</button>
+            <button class="btn danger" :disabled="!selectedEntries.length || batchDeleting" @click="askBatchDelete">
+              <AppIcon name="trash" :size="16" />
+              <span>删除所选</span>
+            </button>
+          </div>
+        </div>
+
         <div
           class="file-area"
           :class="{ dragging }"
@@ -1915,8 +2095,19 @@ onBeforeUnmount(() => {
             <button class="btn ghost" @click="retryLoad">重试</button>
           </div>
 
-          <div v-else ref="scrollContainer" class="file-scroll" @scroll.passive="onScroll">
+          <div v-else ref="scrollContainer" class="file-scroll" :class="{ 'select-mode': selectMode }" @scroll.passive="onScroll">
             <div v-if="!loadingInitial && entries.length && viewMode === 'list'" ref="listHead" class="file-list-head">
+              <div v-if="selectMode" class="cell-check">
+                <input
+                  type="checkbox"
+                  class="entry-checkbox"
+                  :checked="allSelectableSelected"
+                  :indeterminate.prop="someSelectableSelected"
+                  :disabled="!selectableEntries.length"
+                  aria-label="全选"
+                  @change="toggleSelectAll"
+                />
+              </div>
               <div class="cell-icon"></div>
               <div class="cell-name">名称</div>
               <div class="cell-size">大小</div>
@@ -1956,13 +2147,23 @@ onBeforeUnmount(() => {
                   v-for="card in visibleCards"
                   :key="card.key"
                   class="file-card virtual-card"
-                  :class="{ 'is-dir': card.entry.type === 'directory', 'is-file': card.entry.type === 'file' }"
+                  :class="{ 'is-dir': card.entry.type === 'directory', 'is-file': card.entry.type === 'file', selected: isSelected(card.entry) }"
                   :style="card.style"
-                  :tabindex="card.entry.type === 'directory' ? 0 : -1"
-                  @click="openEntry(card.entry)"
-                  @keyup.enter="openEntry(card.entry)"
+                  :tabindex="card.entry.type === 'directory' || selectMode ? 0 : -1"
+                  @click="handleEntryClick(card.entry)"
+                  @keyup.enter="handleEntryClick(card.entry)"
                 >
                   <div class="card-preview" :class="card.entry.type" :style="{ height: gridLayout.previewHeight + 'px' }">
+                    <label v-if="selectMode && !card.entry.isVirtualRootEntry" class="card-check" @click.stop>
+                      <input
+                        type="checkbox"
+                        class="entry-checkbox"
+                        :checked="isSelected(card.entry)"
+                        :disabled="!canSelectEntry(card.entry)"
+                        :aria-label="`选择 ${card.entry.name}`"
+                        @change="toggleSelect(card.entry)"
+                      />
+                    </label>
                     <FileThumbnail
                       v-if="card.entry.type !== 'directory' || (folderThumbnailsEnabled && !card.entry.isVirtualRootEntry)"
                       :entry="card.entry"
@@ -1973,7 +2174,7 @@ onBeforeUnmount(() => {
                       :revision="thumbnailRevision(card.entry)"
                     />
                     <AppIcon v-else name="folder" :size="44" />
-                    <div v-if="!card.entry.isVirtualRootEntry" class="card-actions" @click.stop @keyup.enter.stop>
+                    <div v-if="!card.entry.isVirtualRootEntry && !selectMode" class="card-actions" @click.stop @keyup.enter.stop>
                       <button
                         v-if="isVideoEntry(card.entry) && canRoot(entryRoot(card.entry), 'WRITE')"
                         class="card-action-btn"
@@ -2013,12 +2214,23 @@ onBeforeUnmount(() => {
                   v-for="row in visibleRows"
                   :key="row.key"
                   class="file-row virtual-row"
-                  :class="{ 'is-dir': row.entry.type === 'directory', 'is-file': row.entry.type === 'file' }"
+                  :class="{ 'is-dir': row.entry.type === 'directory', 'is-file': row.entry.type === 'file', selected: isSelected(row.entry) }"
                   :style="row.style"
-                  :tabindex="row.entry.type === 'directory' ? 0 : -1"
-                  @click="openEntry(row.entry)"
-                  @keyup.enter="openEntry(row.entry)"
+                  :tabindex="row.entry.type === 'directory' || selectMode ? 0 : -1"
+                  @click="handleEntryClick(row.entry)"
+                  @keyup.enter="handleEntryClick(row.entry)"
                 >
+                  <div v-if="selectMode" class="cell-check">
+                    <input
+                      type="checkbox"
+                      class="entry-checkbox"
+                      :checked="isSelected(row.entry)"
+                      :disabled="!canSelectEntry(row.entry)"
+                      :aria-label="`选择 ${row.entry.name}`"
+                      @click.stop
+                      @change="toggleSelect(row.entry)"
+                    />
+                  </div>
                   <div class="cell-icon" :class="row.entry.type">
                     <FileThumbnail
                       v-if="row.entry.type !== 'directory' || (folderThumbnailsEnabled && !row.entry.isVirtualRootEntry)"
@@ -2045,7 +2257,7 @@ onBeforeUnmount(() => {
                   </div>
                   <div class="cell-size">{{ row.entry.type === 'directory' ? '—' : formatBytes(row.entry.size) }}</div>
                   <div class="cell-time">{{ formatTime(row.entry.lastModified) }}</div>
-                  <div v-if="!row.entry.isVirtualRootEntry" class="cell-actions" @click.stop>
+                  <div v-if="!row.entry.isVirtualRootEntry && !selectMode" class="cell-actions" @click.stop>
                     <button
                       v-if="isVideoEntry(row.entry) && canRoot(entryRoot(row.entry), 'WRITE')"
                       class="icon-action"
@@ -2620,13 +2832,58 @@ onBeforeUnmount(() => {
           <p>确定删除「<strong>{{ pendingDelete.name }}</strong>」吗？</p>
           <p class="form-hint">
             路径：{{ entryLocation(pendingDelete) }}
-            <template v-if="pendingDelete.type === 'directory'">（只能删除空文件夹，请先删除其中文件）</template>
+            <template v-if="pendingDelete.type !== 'directory'">（删除后不可恢复）</template>
           </p>
+          <label v-if="pendingDelete.type === 'directory'" class="danger-check">
+            <input v-model="deleteRecursive" type="checkbox" />
+            <span>强制递归删除该文件夹及其中的全部内容（不可恢复）</span>
+          </label>
+          <p v-if="pendingDelete.type === 'directory' && !deleteRecursive" class="form-hint">
+            不勾选时只能删除空文件夹，非空文件夹会被保留并提示错误。
+          </p>
+          <p v-if="deleteError" class="form-error">{{ deleteError }}</p>
         </div>
         <div class="modal-actions">
           <button class="btn ghost" :disabled="deleting" @click="closeDelete">取消</button>
           <button class="btn danger" :disabled="deleting" @click="confirmDelete">
-            {{ deleting ? '删除中…' : '删除' }}
+            {{ deleting ? '删除中…' : (pendingDelete.type === 'directory' && deleteRecursive ? '递归删除' : '删除') }}
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <div v-if="pendingBatchDelete" class="modal-backdrop" @click.self="closeBatchDelete">
+      <div class="modal-card danger-modal" role="dialog" aria-modal="true" aria-label="确认批量删除">
+        <div class="modal-head">
+          <h3>确认批量删除</h3>
+          <button class="icon-btn" title="关闭" @click="closeBatchDelete"><AppIcon name="close" :size="18" /></button>
+        </div>
+        <div class="modal-body">
+          <div class="danger-icon"><AppIcon name="trash" :size="22" /></div>
+          <p>确定删除所选的 <strong>{{ selectedEntries.length }}</strong> 项吗？删除后不可恢复。</p>
+          <ul class="batch-delete-list">
+            <li v-for="entry in selectedEntries.slice(0, 8)" :key="entryKey(entry)">
+              <AppIcon :name="entry.type === 'directory' ? 'folder' : 'file'" :size="15" />
+              <span class="batch-delete-name">{{ entry.name }}</span>
+              <span class="batch-delete-location">{{ entryLocation(entry) }}</span>
+            </li>
+            <li v-if="selectedEntries.length > 8" class="batch-delete-more">
+              … 以及另外 {{ selectedEntries.length - 8 }} 项
+            </li>
+          </ul>
+          <label v-if="batchDeleteHasDirectory" class="danger-check">
+            <input v-model="batchDeleteRecursive" type="checkbox" />
+            <span>强制递归删除所选文件夹及其中的全部内容（不可恢复）</span>
+          </label>
+          <p v-if="batchDeleteHasDirectory && !batchDeleteRecursive" class="form-hint">
+            未勾选递归删除时，非空文件夹会保留并作为失败项返回。
+          </p>
+          <p v-else-if="!batchDeleteHasDirectory" class="form-hint">所选项目均为文件。</p>
+        </div>
+        <div class="modal-actions">
+          <button class="btn ghost" :disabled="batchDeleting" @click="closeBatchDelete">取消</button>
+          <button class="btn danger" :disabled="batchDeleting || !selectedEntries.length" @click="confirmBatchDelete">
+            {{ batchDeleting ? '删除中…' : (batchDeleteHasDirectory && batchDeleteRecursive ? `递归删除 ${selectedEntries.length} 项` : `删除 ${selectedEntries.length} 项`) }}
           </button>
         </div>
       </div>

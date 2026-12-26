@@ -75,6 +75,7 @@ fun ConfirmDialog(
     danger: Boolean = false,
     busy: Boolean = false,
     error: String? = null,
+    extraContent: (@Composable () -> Unit)? = null,
     onConfirm: () -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -98,6 +99,7 @@ fun ConfirmDialog(
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
+                extraContent?.invoke()
                 if (error != null) {
                     Text(error, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
                 }

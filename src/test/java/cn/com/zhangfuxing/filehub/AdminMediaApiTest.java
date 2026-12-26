@@ -407,6 +407,40 @@ class AdminMediaApiTest {
     }
 
     @Test
+    void recursiveDirectoryDeleteRemovesNestedThumbnailsAndMetadata() throws Exception {
+        Path folder = Files.createDirectories(ROOT.resolve("recursive-cleanup/sub"));
+        Files.copy(ROOT.resolve("photo.png"), folder.resolve("pic.png"));
+        Files.copy(ROOT.resolve("video.mp4"), folder.resolve("v.mp4"));
+        String imagePath = "recursive-cleanup/sub/pic.png";
+        String videoPath = "recursive-cleanup/sub/v.mp4";
+        assertThat(getBytes("/api/admin/files/thumbnail?root=media&path=" + imagePath + "&size=64", null)
+                .statusCode()).isEqualTo(200);
+        assertThat(getBytes("/api/admin/files/thumbnail?root=media&path=" + videoPath + "&size=64", null)
+                .statusCode()).isEqualTo(200);
+        Path thumbnailFile = IMAGES.resolve(coverFileName("media", imagePath));
+        Path coverFile = COVERS.resolve(coverFileName("media", videoPath));
+        assertThat(thumbnailFile).exists();
+        assertThat(coverFile).exists();
+        assertThat(imageMetadataCount("media", imagePath)).isEqualTo(1);
+        assertThat(metadataCount("media", videoPath)).isEqualTo(1);
+
+        // 非递归删除非空目录失败，不影响元数据；递归删除后缩略图/封面与元数据同步清理
+        HttpResponse<byte[]> rejected = HTTP.send(HttpRequest.newBuilder(
+                        uri("/api/admin/files?root=media&path=recursive-cleanup"))
+                .DELETE().build(), HttpResponse.BodyHandlers.ofByteArray());
+        assertThat(rejected.statusCode()).isEqualTo(409);
+        HttpResponse<byte[]> deleted = HTTP.send(HttpRequest.newBuilder(
+                        uri("/api/admin/files?root=media&path=recursive-cleanup&recursive=true"))
+                .DELETE().build(), HttpResponse.BodyHandlers.ofByteArray());
+        assertThat(deleted.statusCode()).isEqualTo(204);
+        assertThat(ROOT.resolve("recursive-cleanup")).doesNotExist();
+        assertThat(thumbnailFile).doesNotExist();
+        assertThat(coverFile).doesNotExist();
+        assertThat(imageMetadataCount("media", imagePath)).isZero();
+        assertThat(metadataCount("media", videoPath)).isZero();
+    }
+
+    @Test
     void folderThumbnailsAreDisabledByDefault() throws Exception {
         Path folder = Files.createDirectories(ROOT.resolve("album-disabled"));
         Files.copy(ROOT.resolve("photo.png"), folder.resolve("cover.png"));

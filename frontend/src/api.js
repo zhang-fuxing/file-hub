@@ -174,8 +174,20 @@ export const adminApi = {
     })
   },
 
-  deleteEntry(root, path) {
-    return request(`files?${query({ root, path })}`, { method: 'DELETE' })
+  deleteEntry(root, path, recursive = false) {
+    const params = { root, path }
+    if (recursive) {
+      params.recursive = true
+    }
+    return request(`files?${query(params)}`, { method: 'DELETE' })
+  },
+
+  deleteEntries(items, recursive = false) {
+    return request('files/batch-delete', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ items, recursive: Boolean(recursive) })
+    })
   },
 
   downloadUrl(root, path) {

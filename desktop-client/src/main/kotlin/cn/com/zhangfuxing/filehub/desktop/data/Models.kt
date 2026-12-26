@@ -140,6 +140,32 @@ data class RefreshThumbnailRequest(
 )
 
 @Serializable
+data class BatchDeleteItem(
+    val root: String,
+    val path: String
+)
+
+@Serializable
+data class BatchDeleteRequest(
+    val items: List<BatchDeleteItem>,
+    val recursive: Boolean = false
+)
+
+@Serializable
+data class BatchDeleteFailure(
+    val root: String = "",
+    val path: String = "",
+    val code: String = "",
+    val message: String = ""
+)
+
+@Serializable
+data class BatchDeleteResponse(
+    val deleted: List<BatchDeleteItem> = emptyList(),
+    val failed: List<BatchDeleteFailure> = emptyList()
+)
+
+@Serializable
 data class CreateDirectoryRequest(
     val root: String,
     val path: String
