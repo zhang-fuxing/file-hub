@@ -2,7 +2,7 @@
 
 > 面向后续接手本仓库的 AI / 开发者。**请先读完本文，再按“按任务找文件”只读相关文件，不要先全仓库扫描。**
 >
-> 本文以 2026-12-26 的代码状态为准：后端 `0.0.1`（Spring Boot `4.2.1` / Java 21），Android 客户端 `1.29.0`（versionCode `33`），桌面客户端 `1.2.0`。
+> 本文以 2026-12-26 的代码状态为准：后端 `0.0.1`（Spring Boot `4.2.1` / Java 21），Android 客户端 `1.30.0`（versionCode `34`），桌面客户端 `1.2.0`。
 
 ---
 
@@ -216,6 +216,7 @@ Copy-Item 'app\build\outputs\apk\debug\file-hub-client-v1.9.0-debug.apk' `
 | 单端口代理/短链前缀 | `application.yml`、`LinkAdminController.java`、`README.md`「单端口反向代理部署」 | Android 服务器地址配置支持带前缀 baseUrl | `ForwardedUrlApiTest` |
 | 日志/WinSW/jpackage | `logback-spring.xml`、`application.yml` 的 `logging.file.path`、`packaging/` | — | 手工冒烟 |
 | Android 媒体查看器 | — | `MainActivity.kt`（覆盖层保留浏览组合）、`ui/screens/VideoPlayerScreen.kt`、`ImageViewerScreen.kt`、`theme/AppBackground.kt`、`data/AppearanceSettings.kt`、`data/SettingsStore.kt` | `:app:testDebugUnitTest`、真机验证 |
+| Android 传输保活 | — | `TransferKeepAliveService.kt`（前台服务 dataSync + 进度通知 + 唤醒锁）、`util/TransferKeepAlive.kt`、`ui/AppViewModel.kt`（任务变更时 `syncTransferKeepAlive`）、`MainActivity.kt`（请求通知权限）、`AndroidManifest.xml` | `:app:testDebugUnitTest`（`TransferKeepAliveTest`） |
 
 几个“大文件”，改之前先用 Grep 定位函数/模板区块，不要整文件硬读：
 

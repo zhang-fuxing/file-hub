@@ -15,6 +15,7 @@ import androidx.documentfile.provider.DocumentFile
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import cn.com.zhangfuxing.filehub.client.FileHubApplication
+import cn.com.zhangfuxing.filehub.client.TransferKeepAliveService
 import cn.com.zhangfuxing.filehub.client.data.AndroidKeyStoreCrypto
 import cn.com.zhangfuxing.filehub.client.data.ApiClient
 import cn.com.zhangfuxing.filehub.client.data.ApiException
@@ -64,6 +65,7 @@ import cn.com.zhangfuxing.filehub.client.util.BrowseScrollMemory
 import cn.com.zhangfuxing.filehub.client.util.NaturalOrder
 import cn.com.zhangfuxing.filehub.client.util.ScrollAnchor
 import cn.com.zhangfuxing.filehub.client.util.ServerHistory
+import cn.com.zhangfuxing.filehub.client.util.TransferKeepAlive
 import cn.com.zhangfuxing.filehub.client.util.extension
 import cn.com.zhangfuxing.filehub.client.util.isDirectory
 import cn.com.zhangfuxing.filehub.client.util.isImage
@@ -2309,6 +2311,13 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         val updated = transform(_uploadTasks.value)
         _uploadTasks.value = updated
         graph.uploadTaskStore.save(updated)
+        syncTransferKeepAlive()
+    }
+
+    /** 根据当前上传/下载任务同步前台保活服务与通知。 */
+    private fun syncTransferKeepAlive() {
+        val state = TransferKeepAlive.compute(_uploadTasks.value, _downloadTasks.value)
+        TransferKeepAliveService.update(getApplication(), state.uploads, state.downloads, state.percent)
     }
 
     private fun updateUploadTask(id: String, transform: (UploadTask) -> UploadTask) {
@@ -2654,6 +2663,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     @Synchronized
     private fun updateDownloadTasks(transform: (List<DownloadTask>) -> List<DownloadTask>) {
         _downloadTasks.value = transform(_downloadTasks.value)
+        syncTransferKeepAlive()
     }
 
     private fun updateDownloadTask(id: String, transform: (DownloadTask) -> DownloadTask) {

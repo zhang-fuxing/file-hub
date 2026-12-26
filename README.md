@@ -78,7 +78,7 @@ curl -X POST http://127.0.0.1:22222/api/download-links \
 ### 4. 体验安卓客户端
 
 1. 准备一台 Android 10（API 29）及以上的手机，与后端服务处于同一局域网；
-2. 安装 APK：如果已有构建产物，可直接安装共享目录中的 `data/files/file-hub-client-v1.29.0-release.apk`（该文件属于构建产物，不纳入 Git；其他机器从源码构建的方法见下文）；
+2. 安装 APK：如果已有构建产物，可直接安装共享目录中的 `data/files/file-hub-client-v1.30.0-release.apk`（该文件属于构建产物，不纳入 Git；其他机器从源码构建的方法见下文）；
 3. 首次启动填写服务器地址：直连后端填 `http://<电脑局域网IP>:22222`；如果经过单端口路径前缀代理填 `http://<域名或IP>:<端口>/file-hub`；
 4. 点击“测试连接”，通过后保存即可浏览共享目录、上传/下载文件、查看图片和播放视频。
 
@@ -159,9 +159,9 @@ export ANDROID_HOME=/path/to/android-sdk
 ./gradlew :app:testDebugUnitTest :app:assembleRelease :app:lintRelease
 ```
 
-- 发布 APK 输出：`android-client/app/build/outputs/apk/release/file-hub-client-v1.29.0-release.apk`；
+- 发布 APK 输出：`android-client/app/build/outputs/apk/release/file-hub-client-v1.30.0-release.apk`；
 - 版本号在 `android-client/app/build.gradle.kts` 的 `appVersionName` / `appVersionCode` 中修改，APK 文件名自动带版本号；
-- 真机安装：开启 USB 调试后执行 `adb install -r android-client\app\build\outputs\apk\release\file-hub-client-v1.29.0-release.apk`；
+- 真机安装：开启 USB 调试后执行 `adb install -r android-client\app\build\outputs\apk\release\file-hub-client-v1.30.0-release.apk`；
 - 如需通过共享目录分发 APK：把 APK 复制到 `data/files/`（例如 `Copy-Item ... D:\workspace\kingshine\file-hub\data\files\`），`data/` 不纳入 Git；
 - release 签名：`android-client/app/build.gradle.kts` 会在构建 release 时读取 `android-client/keystore.properties`（`storeFile`/`storePassword`/`keyAlias`/`keyPassword`），使用固定的 4096 位 RSA 密钥（`keystore/file-hub-release.jks`，别名 `file-hub`，有效期 30 年，已纳入 Git）签名并启用 v1/v2/v3 签名；缺少密钥文件时 release 构建会直接报错；以后发布新版本只需递增 `appVersionCode` 并执行 `:app:assembleRelease`；从早期 debug 签名版本切换过来时需先卸载旧应用（签名不同无法覆盖安装），之后同一密钥签名的版本可直接覆盖升级；
 - 客户端图片/视频播放依赖后端 `/api/admin/files/content`（inline + Range）、`/api/admin/files/thumbnail`，以及视频封面调整使用的 `/api/admin/files/thumbnail/meta` 与 `/api/admin/files/thumbnail/refresh` 接口，当前仓库后端代码已包含。
@@ -888,7 +888,7 @@ FileHub 已为 Web、桌面端与安卓端统一使用同一套定制图标（�
 - 图片查看器：HorizontalPager 无限循环左右滑动切换上一张/下一张（首尾无缝衔接）、双指缩放、双击放大/还原、拖动平移、预组合相邻页面实现相邻图片预加载；目录缩略图走 `/api/admin/files/thumbnail`，大图走 `/api/admin/files/content`，查看器内 `ImageRequest` 显式设置 `Size.ORIGINAL` 按原图尺寸解码；关闭后保留进入前的目录、搜索状态与滚动位置，不再跳回首页
 - 图片自动播放：可开关幻灯片轮播，间隔可选 2/3/5/10 秒，用户手动滑动时自动暂停；翻页动画独立于计时协程执行，避免切换过半时被取消导致画面卡在半页，末张之后无缝回到第一张
 - 视频播放：Media3 ExoPlayer 直接通过服务端 `/api/admin/files/content` 的 Range 接口流式播放 MP4/WebM/MKV 等 Android 支持的格式；支持拖动进度条、播放/暂停、前进/后退 10 秒、音量滑块与静音、倍速（0.5x–2x）、全屏横屏切换、缓冲/错误重试；左右滑动屏幕快进/快退（右滑快进、左滑快退，按滑动距离相对屏幕宽度映射进度，拖动时显示快进/快退秒数与目标时间，松手即跳转）；控制栏提供上一个/下一个视频按钮，播放列表为当前目录中已加载的视频（按列表顺序），在最后一个点下一个会循环到第一个、在第一个点上一个会循环到最后一个，仅有一个视频时重新从头播放；顶部标题显示当前视频在列表中的序号；顶部控制栏提供「设为封面」按钮，把当前播放进度（秒）提交给封面重抽接口并立即刷新缩略图缓存版本；自动记忆播放进度（退出播放器或每 5 秒保存，按根目录 + 路径保存最近 60 个视频），再次打开同一视频时从上次位置续播并提示「已从 xx:xx 继续播放」，观看位置不足 3 秒、距结尾不足 5 秒或已播完则从头播放；关闭后保留进入前的目录、搜索状态与滚动位置
-- 传输任务面板：集中查看上传/下载进度、状态与操作按钮；支持多选文件上传、清空已结束任务；传输完成不再弹出 Snackbar 提示，失败/冲突/下载失败任务在传输按钮上显示红色感叹号角标，打开面板时异常任务优先置顶展示；支持“自动清理已完成任务”开关（持久化保存，开启后完成的上传/下载任务直接静默移除，仅保留异常与进行中的任务）
+- 传输任务面板：集中查看上传/下载进度、状态与操作按钮；支持多选文件上传、清空已结束任务；传输完成不再弹出 Snackbar 提示，失败/冲突/下载失败任务在传输按钮上显示红色感叹号角标，打开面板时异常任务优先置顶展示；支持“自动清理已完成任务”开关（持久化保存，开启后完成的上传/下载任务直接静默移除，仅保留异常与进行中的任务）；大文件上传/下载期间自动启动前台保活服务（类型 `dataSync`，常驻进度通知 + CPU 唤醒锁，通知栏显示进行中任务数与总进度，点击回到应用；Android 13+ 首次传输时请求通知权限），切到后台或锁屏时不易被系统回收，无进行中任务自动停止并释放唤醒锁
 - 界面与交互：顶栏只保留 传输（异常/进行中角标）、搜索、更多（⋮）三个入口，标题固定单行；多选批量删除、外观与背景、管理共享目录、服务器设置、退出登录收进「更多」菜单；新建文件夹/上传文件/上传文件夹收进右下角 FAB（点击展开带文字标签的三个小按钮，虚拟根目录、无写权限或多选模式隐藏）；顶部单条工具条：面包屑（`根目录 › 共享目录 › 子目录`，可点击跳转，路径变化自动滚到最右侧保证当前目录可见）、排序字段下拉（当前项带对勾）、升降序、列表/卡片切换；折叠搜索面板（搜索入口在顶栏，默认不占空间）、列表下拉刷新；长按列表项或卡片进入多选（带振动反馈），多选时顶栏变主题色显示「已选 N 项」、左侧关闭、右侧全选/取消全选，工具条/搜索面板/FAB 隐藏，底部固定「删除所选（N）」操作栏；系统返回键在多选模式下先退出多选，其次关闭搜索/返回上一级目录，在共享目录根目录返回 `/`，位于 `/` 才弹出退出确认；图片/视频查看页作为全屏覆盖层显示，底层浏览界面保持组合，关闭媒体后保留目录、搜索与滚动位置；主界面透明 Scaffold + 半透明圆角卡片
 - 认证与权限：服务器开启认证时展示登录页，Token 持久化保存并自动附加到接口、缩略图与大图请求（ExoPlayer 视频流同样携带 Bearer）；401 自动清除登录态并回到登录页；按共享目录权限禁用上传/新建/封面调整/删除，普通用户隐藏共享目录管理入口，顶栏提供退出登录；切换服务器会清除旧 Token；首次密码登录成功后自动在 Android Keystore 中为当前账号生成不可导出的 ECDSA P-256 密钥并上传公钥绑定，同一设备可静默保存多个账号的密钥；不展示密钥明细列表，设置页提供「清理免密登录」按钮，可一次清除本机当前服务器全部免密密钥并移除当前账号在服务端的全部密钥；退出后登录页密码框下方提供「免密登录」勾选，勾选后若本机已有该用户密钥则直接免密登录，没有则用密码登录并在成功后自动记录密钥；不勾选始终使用密码登录；软键盘支持 Next 跳到密码框、Done 直接登录。
 - 外观与背景：顶栏调色板入口进入“外观与背景”，支持默认渐变背景、纯色背景（预设色板 + 色相/饱和度/亮度滑杆）、本地图片背景（系统文件选择器选择/更换/移除，并支持 0%–100% 透明度滑块）；设置持久化保存并实时生效
@@ -897,6 +897,6 @@ FileHub 已为 Web、桌面端与安卓端统一使用同一套定制图标（�
 
 Android 客户端所需 JDK 17 / Android SDK 35 / Gradle Wrapper 环境要求、命令行构建与测试命令、APK 输出路径及真机安装步骤见上文 [构建与运行](#构建与运行) 中的“Android 客户端”小节。
 
-- 发布 APK 输出：`android-client/app/build/outputs/apk/release/file-hub-client-v1.29.0-release.apk`（版本号由 `app/build.gradle.kts` 的 `appVersionName` / `appVersionCode` 控制，文件名自动带版本；使用固定的 release 签名密钥，`keystore.properties` 与 `keystore/file-hub-release.jks` 已纳入 Git，构建前无需额外配置）。
+- 发布 APK 输出：`android-client/app/build/outputs/apk/release/file-hub-client-v1.30.0-release.apk`（版本号由 `app/build.gradle.kts` 的 `appVersionName` / `appVersionCode` 控制，文件名自动带版本；使用固定的 release 签名密钥，`keystore.properties` 与 `keystore/file-hub-release.jks` 已纳入 Git，构建前无需额外配置）。
 - 运行单元测试与静态检查：`cd android-client` 后执行 `.\gradlew.bat :app:testDebugUnitTest :app:lintDebug`（Linux/macOS 使用 `./gradlew`）。
 - 当前验证环境无 Android 模拟器/真机，已完成 Gradle 构建、单元测试、Android Lint 以及后端接口契约联调；安装到真机后可直接在首次启动页填写服务地址使用。正式环境建议在服务端前加 HTTPS 反向代理，客户端默认允许 HTTP 仅用于内网联调。

@@ -1,10 +1,14 @@
 package cn.com.zhangfuxing.filehub.client
 
+import android.Manifest
+import android.content.pm.PackageManager
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.navigationBarsPadding
@@ -39,8 +43,13 @@ import cn.com.zhangfuxing.filehub.client.ui.screens.TextPreviewScreen
 import cn.com.zhangfuxing.filehub.client.ui.screens.VideoPlayerScreen
 import cn.com.zhangfuxing.filehub.client.ui.theme.AppBackground
 import cn.com.zhangfuxing.filehub.client.ui.theme.FileHubClientTheme
+import cn.com.zhangfuxing.filehub.client.util.TransferKeepAlive
 
 class MainActivity : ComponentActivity() {
+
+    private val notificationPermissionLauncher =
+        registerForActivityResult(ActivityResultContracts.RequestPermission()) { }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
@@ -52,6 +61,18 @@ class MainActivity : ComponentActivity() {
                 val serverHistory by viewModel.serverHistory.collectAsState()
                 val appearance by viewModel.appearance.collectAsState()
                 val mediaTarget by viewModel.mediaTarget.collectAsState()
+                val uploadTasks by viewModel.uploadTasks.collectAsState()
+                val downloadTasks by viewModel.downloadTasks.collectAsState()
+                val transfersActive = remember(uploadTasks, downloadTasks) {
+                    TransferKeepAlive.compute(uploadTasks, downloadTasks).active
+                }
+                LaunchedEffect(transfersActive) {
+                    if (transfersActive && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                        checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+                    ) {
+                        notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                    }
+                }
                 val snackbarHostState = remember { SnackbarHostState() }
                 var showSettings by remember { mutableStateOf(false) }
                 var showAppearance by remember { mutableStateOf(false) }
