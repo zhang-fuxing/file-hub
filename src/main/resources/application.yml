@@ -147,6 +147,17 @@ file-hub:
     # 输入提取密码后访问令牌有效期，且不超过分享本身过期时间
     unlock-ttl: ${FILE_HUB_SHARE_UNLOCK_TTL:30m}
 
+  # 自动备份：定时导出元数据库为压缩文件（SQLite 用 VACUUM INTO，PostgreSQL 用 pg_dump），可手动触发
+  backup:
+    enabled: ${FILE_HUB_BACKUP_ENABLED:false}
+    directory: ${FILE_HUB_BACKUP_DIR:./metadata/backups}
+    # 默认每天 03:30
+    cron: "${FILE_HUB_BACKUP_CRON:0 30 3 * * *}"
+    # 保留最近多少份备份，<=0 不自动清理
+    retention-count: ${FILE_HUB_BACKUP_RETENTION_COUNT:7}
+    # PostgreSQL 模式下 pg_dump 路径；留空按 PATH 查找
+    pg-dump-executable: ${FILE_HUB_BACKUP_PG_DUMP:}
+
   # 缩略图/视频封面持久化：JPEG 文件与 SQLite 元数据保存在 directory 下：
   # 图片缩略图 -> images/ + image-metadata.db；视频封面 -> covers/ + metadata.db；
   # 与原文件大小/修改时间比对，未变化时不再重复生成

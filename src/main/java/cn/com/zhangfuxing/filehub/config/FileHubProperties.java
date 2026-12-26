@@ -54,6 +54,8 @@ public class FileHubProperties {
 
     private Share share = new Share();
 
+    private Backup backup = new Backup();
+
     public String getBaseUrl() {
         return baseUrl;
     }
@@ -214,6 +216,14 @@ public class FileHubProperties {
         this.share = share;
     }
 
+    public Backup getBackup() {
+        return backup;
+    }
+
+    public void setBackup(Backup backup) {
+        this.backup = backup;
+    }
+
     /**
      * 审计日志：记录登录、文件变更、回收站、分享、用户/权限与更新发布等关键操作。
      */
@@ -282,6 +292,68 @@ public class FileHubProperties {
 
         public void setUnlockTtl(Duration unlockTtl) {
             this.unlockTtl = unlockTtl;
+        }
+    }
+
+    /**
+     * 自动备份：定时把元数据库导出为压缩文件（SQLite 使用 VACUUM INTO 快照，PostgreSQL 使用 pg_dump），
+     * 按保留份数清理旧备份；也可在 Web 管理页「备份」中手动触发。
+     */
+    public static class Backup {
+
+        /** 是否启用定时自动备份（手动备份不受此开关限制）。 */
+        private boolean enabled = false;
+
+        /** 备份文件保存目录。 */
+        private String directory = "./metadata/backups";
+
+        /** 自动备份 cron 表达式（默认每天 03:30）。 */
+        private String cron = "0 30 3 * * *";
+
+        /** 保留最近多少份备份，<=0 表示不自动清理。 */
+        private int retentionCount = 7;
+
+        /** PostgreSQL 模式下 pg_dump 可执行文件路径；留空时按系统 PATH 查找 pg_dump。 */
+        private String pgDumpExecutable = "";
+
+        public boolean isEnabled() {
+            return enabled;
+        }
+
+        public void setEnabled(boolean enabled) {
+            this.enabled = enabled;
+        }
+
+        public String getDirectory() {
+            return directory;
+        }
+
+        public void setDirectory(String directory) {
+            this.directory = directory;
+        }
+
+        public String getCron() {
+            return cron;
+        }
+
+        public void setCron(String cron) {
+            this.cron = cron;
+        }
+
+        public int getRetentionCount() {
+            return retentionCount;
+        }
+
+        public void setRetentionCount(int retentionCount) {
+            this.retentionCount = retentionCount;
+        }
+
+        public String getPgDumpExecutable() {
+            return pgDumpExecutable;
+        }
+
+        public void setPgDumpExecutable(String pgDumpExecutable) {
+            this.pgDumpExecutable = pgDumpExecutable;
         }
     }
 

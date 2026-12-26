@@ -400,5 +400,17 @@ export const adminApi = {
 
   storageOverview(refresh = false) {
     return request(`storage/overview${refresh ? '?refresh=true' : ''}`)
+  },
+
+  backups() {
+    return request('backups')
+  },
+
+  createBackup() {
+    return request('backups', { method: 'POST' })
+  },
+
+  deleteBackup(name) {
+    return request(`backups/${encodeURIComponent(name)}`, { method: 'DELETE' })
   }
 }

@@ -224,6 +224,11 @@ export ANDROID_HOME=/path/to/android-sdk
 | `file-hub.storage.cache-seconds` | 存储面板统计结果缓存秒数（`refresh=true` 时强制重算）；环境变量 `FILE_HUB_STORAGE_CACHE_SECONDS` | `60` |
 | `file-hub.share.token-secret` | 密码保护分享的解锁令牌 HMAC 密钥；留空时每次启动随机生成（重启后已解锁的令牌失效，需重新输入密码）；环境变量 `FILE_HUB_SHARE_TOKEN_SECRET` | 空 |
 | `file-hub.share.unlock-ttl` | 输入提取密码后签发访问令牌的有效期（不超过分享本身过期时间）；环境变量 `FILE_HUB_SHARE_UNLOCK_TTL` | `30m` |
+| `file-hub.backup.enabled` | 是否启用定时自动备份元数据库（手动备份不受此开关限制）；环境变量 `FILE_HUB_BACKUP_ENABLED` | `false` |
+| `file-hub.backup.directory` | 备份文件保存目录；环境变量 `FILE_HUB_BACKUP_DIR` | `./metadata/backups` |
+| `file-hub.backup.cron` | 自动备份 cron（默认每天 03:30）；环境变量 `FILE_HUB_BACKUP_CRON` | `0 30 3 * * *` |
+| `file-hub.backup.retention-count` | 保留最近多少份备份文件（`<=0` 表示不自动清理）；环境变量 `FILE_HUB_BACKUP_RETENTION_COUNT` | `7` |
+| `file-hub.backup.pg-dump-executable` | PostgreSQL 模式下 `pg_dump` 可执行文件路径（留空按系统 PATH 查找）；环境变量 `FILE_HUB_BACKUP_PG_DUMP` | 空 |
 | `file-hub.updates.directory` | 客户端自动更新的元数据与资源目录：元数据 `<platform>.json`，资源 `<platform>/<fileName>`；环境变量 `FILE_HUB_UPDATES_DIR` | `./metadata/updates` |
 
 服务端与代理相关的固定配置（`application.yml`）：
@@ -633,9 +638,21 @@ java -jar target/file-hub-0.0.1.jar --spring.main.web-application-type=none \
 
 先 `dry-run=true` 预检各表行数，确认后改为 `false` 执行（可重复运行 dry-run，不会写数据）。回收站文件 payload 仍留在各共享目录 `.file-hub/trash` 中，无需迁移；客户端更新包目录也无需迁移。
 
-### SQLite 备份
+### SQLite 备份与自动备份
 
 停服后直接复制元数据 SQLite 文件即可；不停服可使用 SQLite 的在线备份：`sqlite3 file-hub-meta.db "VACUUM INTO 'backup.db';"`（WAL 模式下请同时保留 `-wal`/`-shm` 或使用该命令生成一致性快照）。
+
+后台内置备份功能（`BackupService` / `BackupJob`）：
+
+- **定时自动备份**：配置 `file-hub.backup.enabled=true`（及可选 `cron`、`directory`、`retention-count`），服务按 cron 自动导出元数据库；默认关闭。每次备份后按 `retention-count` 只保留最近若干份（文件名带毫秒时间戳，不覆盖）。
+- **手动备份 / 管理**：Web 管理页顶栏管理员「备份」弹窗可「立即备份」、查看、删除；对应接口（仅管理员）：
+  - `GET /api/admin/backups`：列出备份文件 `{name, size, createdAt}`，最新在前。
+  - `POST /api/admin/backups`：立即备份，201 返回新备份信息。
+  - `DELETE /api/admin/backups/{name}`：删除指定备份（204）。
+  - 审计动作：`BACKUP_CREATE`（detail 含 `size=`）、`BACKUP_DELETE`。
+- **SQLite 模式**：使用 `VACUUM INTO` 生成一致性快照文件（不停服），gzip 压缩为 `file-hub-meta-<yyyyMMdd-HHmmss-SSS>.db.gz` 存入备份目录，临时文件自动清理。
+- **PostgreSQL 模式**：调用 `pg_dump`（`file-hub.backup.pg-dump-executable` 或 PATH 中的 `pg_dump`，密码通过 `PGPASSWORD` 环境变量传入，`--no-owner --no-privileges`）导出 SQL 并 gzip 为 `file-hub-pg-<yyyyMMdd-HHmmss-SSS>.sql.gz`；连接参数从 `file-hub.database.url/username/password` 解析。
+- **恢复**：SQLite 备份先 `gunzip` 还原为 `.db`，停服后替换元数据库文件（或 `sqlite3 元库 ".restore"` 前先删除原 `-wal`/`-shm`）；PostgreSQL 备份 `gunzip` 后 `psql -U file_hub -d file_hub -f backup.sql` 导入空库。共享目录内的实际文件不在备份范围内，请另行备份共享目录。
 
 ## 文件管理增强与客户端自动更新
 

@@ -2364,6 +2364,60 @@ const STORAGE_TYPES = [
 ]
 const storageDialog = reactive({ visible: false, loading: false, error: '', data: null })
 
+const backupDialog = reactive({ visible: false, loading: false, error: '', items: [], creating: false, deleting: '' })
+
+async function openBackupDialog() {
+  backupDialog.visible = true
+  backupDialog.error = ''
+  await loadBackups()
+}
+
+function closeBackupDialog() {
+  if (backupDialog.creating) return
+  backupDialog.visible = false
+}
+
+async function loadBackups() {
+  backupDialog.loading = true
+  backupDialog.error = ''
+  try {
+    backupDialog.items = (await adminApi.backups()) || []
+  } catch (error) {
+    backupDialog.error = error.message || '加载备份列表失败'
+  } finally {
+    backupDialog.loading = false
+  }
+}
+
+async function createBackupNow() {
+  if (backupDialog.creating) return
+  backupDialog.creating = true
+  backupDialog.error = ''
+  try {
+    const created = await adminApi.createBackup()
+    showToast(`已创建备份：${created.name}`, 'success')
+    await loadBackups()
+  } catch (error) {
+    backupDialog.error = error.message || '创建备份失败'
+  } finally {
+    backupDialog.creating = false
+  }
+}
+
+async function deleteBackupItem(item) {
+  if (!window.confirm(`确定删除备份「${item.name}」？删除后不可恢复。`)) return
+  backupDialog.deleting = item.name
+  try {
+    await adminApi.deleteBackup(item.name)
+    showToast('已删除备份', 'success')
+    await loadBackups()
+  } catch (error) {
+    showToast(error.message || '删除备份失败', 'error')
+  } finally {
+    backupDialog.deleting = ''
+  }
+}
+
 function openStorageDialog() {
   storageDialog.visible = true
   loadStorageOverview(false)
@@ -2412,6 +2466,7 @@ function handleKeydown(event) {
   else if (updateDialog.visible) closeUpdateDialog()
   else if (auditDialog.visible) closeAuditDialog()
   else if (storageDialog.visible) closeStorageDialog()
+  else if (backupDialog.visible) closeBackupDialog()
   else if (uploadState.drawerOpen) closeDrawer()
 }
 
@@ -2542,6 +2597,10 @@ onBeforeUnmount(() => {
         <button v-if="isAdmin" class="btn ghost icon-only-mobile" title="存储面板" @click="openStorageDialog">
           <AppIcon name="storage" :size="18" />
           <span class="btn-label">存储</span>
+        </button>
+        <button v-if="isAdmin" class="btn ghost icon-only-mobile" title="数据备份" @click="openBackupDialog">
+          <AppIcon name="backup" :size="18" />
+          <span class="btn-label">备份</span>
         </button>
         <button v-if="isAdmin" class="btn ghost icon-only-mobile" title="审计日志" @click="openAuditDialog">
           <AppIcon name="audit" :size="18" />
@@ -3928,6 +3987,51 @@ onBeforeUnmount(() => {
       </div>
     </div>
 
+
+    <!-- 数据备份 -->
+    <div v-if="backupDialog.visible" class="modal-backdrop" @click.self="closeBackupDialog">
+      <div class="modal-card share-modal" role="dialog" aria-modal="true" aria-label="数据备份">
+        <div class="modal-head">
+          <h3>数据备份</h3>
+          <button class="icon-btn" title="关闭" @click="closeBackupDialog"><AppIcon name="close" :size="18" /></button>
+        </div>
+        <div class="modal-body share-modal-body">
+          <p class="form-hint">
+            备份内容为元数据库（用户/权限/下载链接/收藏/回收站/审计日志），SQLite 使用 VACUUM INTO 生成一致性快照并 gzip 压缩；开启 file-hub.backup.enabled 后按 cron 定时自动备份，默认每天 03:30，保留最近 7 份。
+          </p>
+          <div class="update-form-row">
+            <button class="btn primary" :disabled="backupDialog.creating" @click="createBackupNow">
+              <AppIcon name="backup" :size="16" />
+              <span>{{ backupDialog.creating ? '备份中…' : '立即备份' }}</span>
+            </button>
+            <button class="btn ghost" :disabled="backupDialog.loading" @click="loadBackups">刷新</button>
+          </div>
+          <p v-if="backupDialog.error" class="form-error">{{ backupDialog.error }}</p>
+          <div class="share-list-head">
+            <strong>已有备份</strong>
+            <span class="form-hint">{{ backupDialog.items.length }} 份</span>
+          </div>
+          <div v-if="backupDialog.loading" class="form-hint">正在加载备份列表…</div>
+          <div v-else-if="!backupDialog.items.length" class="form-hint">暂无备份文件</div>
+          <div v-else class="share-list">
+            <div v-for="item in backupDialog.items" :key="item.name" class="share-item">
+              <div class="share-item-main">
+                <div class="share-item-name">{{ item.name }}</div>
+                <div class="form-hint">{{ formatBytes(item.size) }} · 备份时间：{{ formatTime(item.createdAt) }}</div>
+              </div>
+              <div class="share-item-actions">
+                <button class="btn tiny danger" :disabled="backupDialog.deleting === item.name" @click="deleteBackupItem(item)">
+                  {{ backupDialog.deleting === item.name ? '删除中…' : '删除' }}
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+        <div class="modal-actions">
+          <button class="btn ghost" :disabled="backupDialog.creating" @click="closeBackupDialog">关闭</button>
+        </div>
+      </div>
+    </div>
 
     <!-- 审计日志 -->
     <div v-if="auditDialog.visible" class="modal-backdrop" @click.self="closeAuditDialog">
