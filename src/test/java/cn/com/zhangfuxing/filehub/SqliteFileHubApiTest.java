@@ -27,7 +27,7 @@ class SqliteFileHubApiTest extends AbstractFileHubApiTest {
 
     @DynamicPropertySource
     static void registerProperties(DynamicPropertyRegistry registry) {
-        registry.add("file-hub.store.type", () -> "sqlite");
+        registry.add("file-hub.store.type", () -> "default");
         registry.add("file-hub.store.sqlite.path", () -> WORK.resolve("db/file-hub.db").toString());
         registry.add("file-hub.roots[0].name", () -> "rootA");
         registry.add("file-hub.roots[0].path", () -> ROOT_A.toString());

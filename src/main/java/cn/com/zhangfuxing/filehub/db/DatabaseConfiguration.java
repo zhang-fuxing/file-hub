@@ -92,9 +92,8 @@ public class DatabaseConfiguration {
     /**
      * 解析 SQLite 元数据库路径：
      * 1) file-hub.database.sqlite.path 显式配置优先；
-     * 2) 兼容旧配置：store.type=sqlite 沿用 store.sqlite.path；
-     * 3) store.type=h2 使用 store.h2.path + "-meta.db"；
-     * 4) 默认 ./metadata/file-hub-meta.db。
+     * 2) 兼容旧配置：store.type=default（旧值 sqlite/h2）且未显式配置时沿用 store.sqlite.path；
+     * 3) 默认 ./metadata/file-hub-meta.db。
      */
     public static Path resolveSqlitePath(FileHubProperties properties) {
         String explicit = properties.getDatabase().getSqlite().getPath();
@@ -102,16 +101,11 @@ public class DatabaseConfiguration {
             return Path.of(explicit.trim()).toAbsolutePath().normalize();
         }
         String storeType = properties.getStore().getType() == null ? "" : properties.getStore().getType().trim();
-        if ("sqlite".equalsIgnoreCase(storeType)) {
+        if ("sqlite".equalsIgnoreCase(storeType) || "h2".equalsIgnoreCase(storeType)
+                || "default".equalsIgnoreCase(storeType)) {
             String legacy = properties.getStore().getSqlite().getPath();
             if (legacy != null && !legacy.isBlank()) {
                 return Path.of(legacy.trim()).toAbsolutePath().normalize();
-            }
-        }
-        if ("h2".equalsIgnoreCase(storeType)) {
-            String h2 = properties.getStore().getH2().getPath();
-            if (h2 != null && !h2.isBlank()) {
-                return Path.of(h2.trim() + "-meta.db").toAbsolutePath().normalize();
             }
         }
         return Path.of("./metadata/file-hub-meta.db").toAbsolutePath().normalize();

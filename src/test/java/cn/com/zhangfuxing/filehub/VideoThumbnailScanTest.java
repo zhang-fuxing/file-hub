@@ -40,7 +40,7 @@ import static org.assertj.core.api.Assertions.assertThat;
  * 验证启动后台线程扫描所有共享目录生成视频封面，并清理无效元数据与孤立封面文件。
  */
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT, properties = {
-        "file-hub.store.type=h2",
+        "file-hub.store.type=default",
         "file-hub.cleanup.enabled=false",
         "file-hub.upload.enabled=false"
 })
@@ -125,7 +125,7 @@ class VideoThumbnailScanTest {
 
     @DynamicPropertySource
     static void registerProperties(DynamicPropertyRegistry registry) {
-        registry.add("file-hub.store.h2.path", () -> WORK.resolve("db/file-hub").toString());
+        registry.add("file-hub.store.sqlite.path", () -> WORK.resolve("db/ds-link.db").toString());
         registry.add("file-hub.roots[0].name", () -> "rootA");
         registry.add("file-hub.roots[0].path", ROOT_A::toString);
         registry.add("file-hub.roots[1].name", () -> "rootB");

@@ -10,7 +10,7 @@
 
 1. **后端是 Spring MVC，不是 WebFlux**；下载使用 **同步写出 + JDK 21 虚拟线程**。不要把下载改回 `StreamingResponseBody`、异步 Servlet、WebFlux，也不要试图用 `spring.mvc.async.request-timeout` 控制下载总时长——目标就是支持几百 GB、低带宽、长时间不断开。
 2. **短链 code 是随机 Base62 字符串，不是 MD5 大进制转换**。`md5` 只是可选的上游元数据：只校验 32 位十六进制格式，保存后用于 ETag，服务端不会重新计算文件 MD5；不传也能登记。
-3. **元数据统一走 `MetadataDatabase`（`file-hub.database.type=sqlite|postgresql`），下载映射仍支持 Redis / SQLite / H2（`file-hub.store.type`）**。SQLite（默认）与 PostgreSQL 可选，DDL 集中在 `db/SchemaMigrator`，方言差异集中在 `db/DatabaseType`；新增表/字段必须同时兼容两种数据库并递增迁移版本。文件名/路径等大文件数据不存数据库。
+3. **元数据统一走 `MetadataDatabase`（`file-hub.database.type=sqlite|postgresql`），下载映射支持 default（元数据库）/ Redis（`file-hub.store.type`，旧值 sqlite/h2 兼容等价 default）**。SQLite（默认）与 PostgreSQL 可选，DDL 集中在 `db/SchemaMigrator`，方言差异集中在 `db/DatabaseType`；新增表/字段必须同时兼容两种数据库并递增迁移版本。文件名/路径等大文件数据不存数据库。
 4. **上传是原始请求体分片 PUT，不走 multipart**（`spring.servlet.multipart.enabled=false`）。不要改成 multipart，也不要把大文件整体读进内存。
 5. **共享目录静态配置只读，动态目录可选开启**。`application.yml` 中的 `file-hub.roots` 运行期不可改；只有开启 `file-hub.dynamic-roots.enabled=true` 后，管理页/接口才能增删改动态目录，配置写入 `./config/dynamic-roots.yml`（可配）。
 6. **动态目录修改或删除时：旧下载链接立即删除、旧目录未完成上传临时文件清理、封面元数据清理；但如果旧目录和旧目录里的业务文件保留，不要删除业务文件**。
@@ -82,7 +82,7 @@ FileHub（原名 `download-service`，已重命名并迁移）不是一个单纯
 - JDK **21**（必须；`pom.xml` `<java.version>21</java.version>`，虚拟线程 + jpackage）
 - Spring Boot **4.2.1**（`spring-boot-starter-webmvc`、`spring-boot-starter-data-redis`、`spring-boot-starter-jdbc`）
 - 内嵌 Tomcat，未使用 WebFlux
-- SQLite JDBC `3.53.4.0`、PostgreSQL JDBC `42.6.0`（runtime）、H2（runtime）
+- SQLite JDBC `3.53.4.0`、PostgreSQL JDBC `42.6.0`（runtime）；H2 支持已移除
 - jcodec `0.2.5` / jcodec-javase（视频抽帧，主要支持 H.264 编码的 MP4/MOV/MKV 等）
 - Logback（`logback-spring.xml`，`logging.file.path` 默认 `./logs`）
 - 构建：Maven 3.9+（项目自带 `mvnw` / `mvnw.cmd`）
@@ -204,7 +204,7 @@ Copy-Item 'app\build\outputs\apk\debug\file-hub-client-v1.9.0-debug.apk' `
 |---|---|---|---|
 | 短链登记、TTL、code、MD5、URL 生成 | `service/DownloadLinkService.java`、`web/LinkAdminController.java`、`web/RegisterLinkRequest.java`、`web/RegisterLinkResponse.java`、`domain/DownloadLink.java` | Android `data/Models.kt`、`ui/AppViewModel.kt`、`ui/components/TransferDialog.kt` | `AbstractFileHubApiTest`、`ForwardedUrlApiTest`、`SyncFileHubApiTest` |
 | 下载、HEAD、Range、If-Range、限速 | `web/DownloadController.java`、`service/DownloadStreamer.java`、`domain/DownloadTarget.java` | `service/DownloadStreamer` 与 Web/Android 下载逻辑（Android `FileHubApi.kt`、`ui/AppViewModel.kt`） | `AbstractFileHubApiTest`、`SyncFileHubApiTest`、`DownloadStreamerTest` |
-| 存储切换/Redis/SQLite/H2 | `store/DownloadLinkStore.java`、`JdbcDownloadLinkStore.java`、`RedisDownloadLinkStore.java`、`config/StoreConfiguration.java` | — | `SqliteFileHubApiTest`、`H2FileHubApiTest`、`RedisFileHubApiTest` |
+| 存储切换/default/Redis | `store/DownloadLinkStore.java`、`JdbcDownloadLinkStore.java`、`RedisDownloadLinkStore.java`、`config/StoreConfiguration.java` | — | `SqliteFileHubApiTest`、`RedisFileHubApiTest` |
 | 统一元数据库（SQLite/PostgreSQL）与迁移 | `db/DatabaseType.java`、`MetadataDatabase.java`、`DatabaseConfiguration.java`、`SchemaMigrator.java`、`LegacyDataImporter.java`、`MetadataMigrator.java`、`MetadataMigrationRunner.java`、`TrashRepository.java` | — | `DatabaseBasicsTest`、`LegacyAuthImportTest`、`LegacyDownloadLinkImportTest`、`LegacyFavoritesImportTest`、`LegacyTrashImportApiTest`、`MetadataMigratorTest` |
 | 审计日志与存储面板 | `service/AuditService.java`、`service/AuditLogCleanupJob.java`、`service/StorageStatsService.java`、`web/AuditController.java`、`web/StorageController.java` | — | `AuditLogApiTest`、`StorageOverviewApiTest`、`AuthApiTest` |
 | 分片上传、断点、清理 | `service/UploadService.java`、`web/AdminUploadController.java`、`service/UploadCleanupJob.java` | Web `src/uploadStore.js`、`src/api.js`、`src/App.vue`；Android `data/UploadTaskStore.kt`、`data/FileHubApi.kt`、`ui/AppViewModel.kt` | `AdminFileUploadApiTest` |
@@ -250,7 +250,7 @@ Copy-Item 'app\build\outputs\apk\debug\file-hub-client-v1.9.0-debug.apk' `
 
 - `DownloadLinkStore` 接口：`saveIfAbsent`、`find`、`delete`、`deleteByRoot`、`deleteExpired`。Redis 的过期由 key TTL 实现，`deleteExpired` 可返回 0；JDBC 实现负责物理清理。
 - 统一元数据库：SQLite 用 Hikari `maximumPoolSize=1`（单文件写入串行化，避免 SQLITE_BUSY），WAL + `busy_timeout=5000` + `foreign_keys=ON`；PostgreSQL 用 Hikari 连接池（`maximum-pool-size` 默认 10）。
-- 默认 `store.type=redis`；快速体验可 `sqlite` / `h2`。时间统一截断到毫秒再存，保证 Redis/JDBC 回读与登记返回一致。
+- 默认 `store.type=default`（旧值 sqlite/h2 兼容）；可选 redis。时间统一截断到毫秒再存，保证 Redis/JDBC 回读与登记返回一致。
 - 清理定时任务 `DownloadLinkCleanupJob` / `UploadCleanupJob` 由 `file-hub.cleanup.cron`（默认每 10 分钟）驱动，`file-hub.cleanup.enabled` 可关。修改存储结构时别破坏 `deleteByRoot`（动态目录立即失效链接依赖它）。
 
 ### 6.3 文件浏览与搜索
@@ -278,7 +278,7 @@ Copy-Item 'app\build\outputs\apk\debug\file-hub-client-v1.9.0-debug.apk' `
 
 - 流程：`POST /api/admin/uploads` 初始化 → `PUT /{uploadId}/parts/{partNumber}` 逐片上传 → `POST /{uploadId}/complete` 合并 → 或 `DELETE /{uploadId}` 取消；`GET /{uploadId}` 查状态。
 - 原始请求体上传，请求体必须**恰好等于**预期分片长度（除最后一片按剩余大小）；`partNumber` 从 0 开始，偏移 `partNumber * chunkSize`，乱序可写，重复上传已完成片幂等返回成功，缺片 complete 返回 409，短/长片返回 400。
-- 会话数据保存在目标共享目录的 `.file-hub/uploads/{uploadId}/`：`meta.properties` + `data.part`，**不存 Redis/SQLite/H2，也不存数据库**。初始化会检查磁盘可用空间（含 16MB 余量）、单文件上限、分片数上限 100000；`partNumber` 与 `uploadId` 有格式校验防路径注入。
+- 会话数据保存在目标共享目录的 `.file-hub/uploads/{uploadId}/`：`meta.properties` + `data.part`，**不存数据库也不存 Redis**。初始化会检查磁盘可用空间（含 16MB 余量）、单文件上限、分片数上限 100000；`partNumber` 与 `uploadId` 有格式校验防路径注入。
 - 每片写文件用 `FileChannel` 定位写；每片后保存 meta；同一 uploadId 用内存 `ReentrantLock` 串行化。
 - complete 校验临时文件大小、`force(true)` 刷盘、按 `overwrite` 决定冲突（409）或覆盖、原子移动（不支持原子移动时回退普通替换）到目标目录，删除会话目录并移除锁；完成后如果目标是视频，异步触发抽帧（不阻塞 complete 响应）。
 - 过期会话清理 `session-ttl`（默认 7d）；`UploadCleanupJob` 定期执行。上传功能开关 `file-hub.upload.enabled`。分片大小改变要同步调整 Nginx `client_max_body_size`（需大于 chunk-size）及客户端/测试假设。
@@ -358,9 +358,9 @@ Android 客户端（用户对交互有明确要求）：
 
 ### 6.11 统一元数据库与 PostgreSQL 支持（2026-12-26）
 
-- **数据源**：`DatabaseConfiguration` 创建唯一 `metadataDataSource` 与 `MetadataDatabase`（包装 Hikari + JdbcTemplate + 方言）。SQLite 路径解析：`file-hub.database.sqlite.path` 显式配置 > `store.type=sqlite` 的 `store.sqlite.path` > `store.type=h2` 的 `store.h2.path + "-meta.db"` > `./metadata/file-hub-meta.db`。PostgreSQL 必须配置 `file-hub.database.url`，用户名/密码/连接池来自 `file-hub.database.*`。
+- **数据源**：`DatabaseConfiguration` 创建唯一 `metadataDataSource` 与 `MetadataDatabase`（包装 Hikari + JdbcTemplate + 方言）。SQLite 路径解析：`file-hub.database.sqlite.path` 显式配置 > `store.type=default`（旧值 sqlite/h2）的 `store.sqlite.path` > `store.type=h2` 的 `store.h2.path + "-meta.db"` > `./metadata/file-hub-meta.db`。PostgreSQL 必须配置 `file-hub.database.url`，用户名/密码/连接池来自 `file-hub.database.*`。
 - **表结构**：`SchemaMigrator` 版本迁移（v1 baseline、v2 auth、v3 download_link、v4 favorites_and_trash、v5 audit_log），版本记录在 `metadata_schema_version`。SQLite 自增用 `INTEGER PRIMARY KEY AUTOINCREMENT`，PostgreSQL 用 `BIGSERIAL PRIMARY KEY`；用户名唯一索引用 `LOWER(username)` 表达式索引（两种数据库通用）；插入返回主键统一走 `MetadataDatabase.insertReturningId`（PostgreSQL `RETURNING id`）。新增表/列时在 `SchemaMigrator` 追加新版本，不要改已发布版本。
-- **旧数据导入**：`LegacyDataImporter` 在元数据库初始化后自动执行（幂等：目标表为空才导入，原文件保留）：`auth.db` → auth_* 表（PostgreSQL 导入后 `setval` 重置序列）；旧 `store.sqlite.path`/`store.h2.path` 的 `download_link` → `download_link`；`favorites.json` → `favorite`。回收站旧 `meta.json` 由 `TrashService` 按根目录首次访问时惰性导入 `trash_item`。
+- **旧数据导入**：`LegacyDataImporter` 在元数据库初始化后自动执行（幂等：目标表为空才导入，原文件保留）：`auth.db` → auth_* 表（PostgreSQL 导入后 `setval` 重置序列）；旧 `store.sqlite.path` 的 `download_link` → `download_link`；`favorites.json` → `favorite`。回收站旧 `meta.json` 由 `TrashService` 按根目录首次访问时惰性导入 `trash_item`。
 - **回收站存储**：`trash_item` 为元数据主存储，`TrashService` 同时写 `meta.json` 作为降级备份；`payload` 文件保持在 `根/.file-hub/trash/<id>/payload`。`list`/`find` 时清理缺失 payload 的数据库行；删除/还原/永久删除/清空/过期清理都同步数据库。
 - **一次性迁移命令**：配置 `file-hub.migration.source=<SQLite 元数据库路径>` 时 `MetadataMigrationRunner` 启动后把源库所有表数据复制到当前目标元数据库（支持 `file-hub.migration.dry-run=true` 只统计），目标表非空拒绝执行；完成后退出进程。命令示例见 README。
 - **保留文件形式的数据**：共享文件、缩略图/封面及 `thumbnail.directory` 下的两个 SQLite 元数据、动态共享目录 YAML、回收站 payload、客户端更新包与元数据（`metadata/updates`）不并入统一元数据库。
@@ -428,10 +428,9 @@ Android 客户端（用户对交互有明确要求）：
 | `file-hub.database.type` | `sqlite` | `sqlite` / `postgresql`；统一元数据库（认证、下载记录、收藏、回收站） |
 | `file-hub.database.url` / `username` / `password` | 空 | PostgreSQL JDBC URL 与账号密码（`type=postgresql` 时必填 URL） |
 | `file-hub.database.sqlite.path` | 空 | 统一元数据 SQLite 文件；留空时按 store.type 兼容旧路径，默认 `./metadata/file-hub-meta.db` |
-| `file-hub.store.type` | `sqlite` | `sqlite` / `h2` 统一使用元数据库 `download_link` 表；`redis` 仍走 Redis |
+| `file-hub.store.type` | `default` | 下载链接统一使用元数据库 `download_link` 表（旧值 sqlite/h2 兼容）；`redis` 走 Redis |
 | `file-hub.store.redis.key-prefix` | `file-hub:link:` | 旧部署迁移可指回 `download:link:` |
 | `file-hub.store.sqlite.path` | `./metadata/ds-link.db` | 旧 SQLite 下载库路径；未配 `database.sqlite.path` 时作为元数据文件，旧 `download_link` 自动导入 |
-| `file-hub.store.h2.path` | `./metadata/ds-link` | 旧 H2 下载库前缀；旧数据自动导入元数据库 |
 | `file-hub.roots[]` | `local -> ./data/files` | 静态目录，可配多组；根目录名唯一、路径唯一；`missing-policy` 可单独覆盖 |
 | `file-hub.roots-missing-policy` | `fail` | `fail` / `create` / `ignore` |
 | `file-hub.dynamic-roots.enabled` | `false` | 动态目录总开关；关闭时不读不写配置文件，管理接口 403 |
@@ -459,11 +458,11 @@ Android 客户端（用户对交互有明确要求）：
 
 ## 9. 测试地图与验收口径
 
-测试基类 `AbstractFileHubApiTest` 用集成测试覆盖三种存储的公共行为；`SqliteFileHubApiTest`、`H2FileHubApiTest`、`RedisFileHubApiTest` 分别设置存储；`SyncFileHubApiTest` 专门验证慢速下载不会被异步超时截断；`ForwardedUrlApiTest` 验证代理转发头生成 URL；其余测试按功能命名（见第 5 节表格）。
+测试基类 `AbstractFileHubApiTest` 用集成测试覆盖三种存储的公共行为；`SqliteFileHubApiTest`、`RedisFileHubApiTest` 分别设置存储；`SyncFileHubApiTest` 专门验证慢速下载不会被异步超时截断；`ForwardedUrlApiTest` 验证代理转发头生成 URL；其余测试按功能命名（见第 5 节表格）。
 
 最低验收：
 
-1. 改后端：`mvn clean test`（默认 134 个：11 个 Redis + 2 个 PostgreSQL 条件测试跳过、121 个通过，0 失败）；动到 Redis 或存储层时再用 Redis 跑全量，确认 Redis 相关测试全部执行（本机未安装 ffmpeg 时 `FfmpegFrameExtractorTest` 自动跳过）；改认证/权限必须跑 `AuthApiTest`（含公钥绑定与挑战登录测试 `publicKeyEnrollmentAndChallengeLoginWork`）。本地 `application.yml` 若把 `file-hub.auth.enabled` 改为 `true`，跑旧测试时可临时设置环境变量 `FILE_HUB_AUTH_ENABLED=false` 保持开放模式基线。
+1. 改后端：`mvn clean test`（默认 127 个：11 个 Redis + 2 个 PostgreSQL 条件测试跳过、114 个通过，0 失败）；动到 Redis 或存储层时再用 Redis 跑全量，确认 Redis 相关测试全部执行（本机未安装 ffmpeg 时 `FfmpegFrameExtractorTest` 自动跳过）；改认证/权限必须跑 `AuthApiTest`（含公钥绑定与挑战登录测试 `publicKeyEnrollmentAndChallengeLoginWork`）。本地 `application.yml` 若把 `file-hub.auth.enabled` 改为 `true`，跑旧测试时可临时设置环境变量 `FILE_HUB_AUTH_ENABLED=false` 保持开放模式基线。
 2. 改前端：`cd frontend && npm run build`，检查静态资源生成，再 `mvn package -DskipTests`；页面冒烟（电脑 + 手机视口，至少检查分页/虚拟滚动/搜索/卡片切换/上传队列）。
 3. 改 Android：`gradlew clean :app:testDebugUnitTest :app:lintDebug :app:assembleDebug`，Lint 0 errors 0 warnings；用 `aapt dump badging` 核对包名、版本、入口 Activity；涉及媒体/手势/返回键要真机或模拟器手动验证。
 4. 涉及打包/代理/动态目录/上传完成/缩略图删除等跨模块行为，补对应集成测试，不靠只测单个 Service。

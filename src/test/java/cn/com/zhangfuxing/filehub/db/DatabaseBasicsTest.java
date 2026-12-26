@@ -50,11 +50,18 @@ class DatabaseBasicsTest {
         assertThat(DatabaseConfiguration.resolveSqlitePath(legacySqlite))
                 .isEqualTo(work.resolve("legacy.db").toAbsolutePath().normalize());
 
+        FileHubProperties defaultType = new FileHubProperties();
+        defaultType.getStore().setType("default");
+        defaultType.getStore().getSqlite().setPath(work.resolve("legacy.db").toString());
+        assertThat(DatabaseConfiguration.resolveSqlitePath(defaultType))
+                .isEqualTo(work.resolve("legacy.db").toAbsolutePath().normalize());
+
+        // 旧值 h2 兼容：等价于 default，不再有独立 H2 存储
         FileHubProperties legacyH2 = new FileHubProperties();
         legacyH2.getStore().setType("h2");
-        legacyH2.getStore().getH2().setPath(work.resolve("file-hub").toString());
+        legacyH2.getStore().getSqlite().setPath(work.resolve("legacy.db").toString());
         assertThat(DatabaseConfiguration.resolveSqlitePath(legacyH2))
-                .isEqualTo(work.resolve("file-hub-meta.db").toAbsolutePath().normalize());
+                .isEqualTo(work.resolve("legacy.db").toAbsolutePath().normalize());
     }
 
     @Test

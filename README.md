@@ -2,7 +2,7 @@
 
 FileHub 是一个文件管理与传输服务：上游服务登记共享目录中的文件路径并拿到短链，外部用户通过短链下载；同时提供基于 Vue 3 的响应式管理页面，支持文件浏览、下载、新建/删除目录，以及超大文件分片断点上传（适配电脑、平板和手机）。支持：
 
-- 映射记录存储可配置切换：Redis / SQLite / H2
+- 映射记录存储可配置切换：default（统一元数据库）/ Redis
 - HTTP Range 断点续传（206 / 416 / If-Range / HEAD）
 - 过期时间可配置：全局默认 TTL、上限 TTL、单次登记 `ttlSeconds`
 - 多个共享目录（`file-hub.roots`），登记时按 `root + 相对路径` 定位文件；共享目录不存在时可配置为阻止启动、自动创建或忽略，且支持每个目录单独覆盖策略
@@ -19,7 +19,7 @@ FileHub 是一个文件管理与传输服务：上游服务登记共享目录中
 > **从 download-service 重命名**：项目根目录、Maven artifactId / JAR（`file-hub-0.0.1.jar`）、Java 包（`cn.com.zhangfuxing.filehub`）、配置前缀（`file-hub.*`）、环境变量（`FILE_HUB_*`）、日志文件（`logs/file-hub.log`）、共享目录内部临时目录（`.file-hub`）、jpackage 与 WinSW 默认名称（`file-hub`）均已更新。已有部署升级时请注意：
 > - 环境变量前缀由 `DOWNLOAD_*` 改为 `FILE_HUB_*`；
 > - Redis 默认 key 前缀改为 `file-hub:link:`，如需继续读取旧短链请设置 `FILE_HUB_REDIS_KEY_PREFIX=download:link:`；
-> - SQLite 默认库文件改为 `./data/file-hub.db`，如需沿用旧库请设置 `FILE_HUB_SQLITE_PATH=./data/download.db`；H2 默认前缀改为 `./data/file-hub`，可用 `FILE_HUB_H2_PATH=./data/download` 指回旧路径；
+> - SQLite 默认库文件改为 `./data/file-hub.db`，如需沿用旧库请设置 `FILE_HUB_SQLITE_PATH=./data/download.db`；
 > - 安卓客户端包名改为 `cn.com.zhangfuxing.filehub.client`，与旧版属于不同应用，建议卸载旧版后安装新版，旧版本地设置与未完成任务不会继承；
 > - 动态共享目录配置文件路径保持 `./config/dynamic-roots.yml` 不变，已有配置可继续使用。
 
@@ -27,14 +27,14 @@ FileHub 是一个文件管理与传输服务：上游服务登记共享目录中
 
 ## 快速体验
 
-想最快跑起来可以先不接 Redis，也不改前端：仓库已提交构建好的 Vue 管理页静态资源，只需 JDK 21+ 和 Maven 3.9+（或使用项目内的 `mvnw`/`mvnw.cmd`），数据库先用内置 SQLite 或 H2。
+想最快跑起来可以先不接 Redis，也不改前端：仓库已提交构建好的 Vue 管理页静态资源，只需 JDK 21+ 和 Maven 3.9+（或使用项目内的 `mvnw`/`mvnw.cmd`），数据库先用内置 SQLite。
 
 ### 1. 启动后端
 
 Windows PowerShell：
 
 ```powershell
-$env:FILE_HUB_STORE_TYPE = "sqlite"              # 可选 sqlite / h2 / redis，默认 redis
+$env:FILE_HUB_STORE_TYPE = "default"             # 可选 default / redis（旧值 sqlite / h2 兼容，等价 default）
 $env:FILE_HUB_SQLITE_PATH = "./data/file-hub.db"
 $env:FILE_HUB_ROOTS_MISSING_POLICY = "create"    # 共享目录不存在时自动创建；默认 fail 会阻止启动
 mvn spring-boot:run
@@ -50,7 +50,7 @@ export FILE_HUB_ROOTS_MISSING_POLICY=create
 ```
 
 - 服务默认端口 `22222`，`application.yml` 中 `server.address` 默认 `0.0.0.0`（监听所有网卡），同一局域网的手机可以直接访问；生产环境建议按“单端口反向代理部署”设置 `SERVER_ADDRESS=127.0.0.1` 并由 Nginx 暴露唯一对外端口。
-- 如使用默认的 `redis` 存储，请先启动 Redis 并设置 `REDIS_HOST` / `REDIS_PORT`，有密码时设置 `SPRING_DATA_REDIS_PASSWORD`；也可把 `FILE_HUB_STORE_TYPE` 改为 `h2`。
+- 如使用默认的 `redis` 存储，请先启动 Redis 并设置 `REDIS_HOST` / `REDIS_PORT`，有密码时设置 `SPRING_DATA_REDIS_PASSWORD`；也可把 `FILE_HUB_STORE_TYPE` 改为 `default`。
 - 需要页面动态增删改共享目录时，启动前设置 `FILE_HUB_DYNAMIC_ROOTS_ENABLED=true`（默认关闭）。
 - 默认共享目录为 `local` → `./data/files`；`FILE_HUB_ROOT_PATH` 可覆盖该路径。
 
@@ -88,7 +88,7 @@ curl -X POST http://127.0.0.1:22222/api/download-links \
 |---|---|---|
 | 后端 | JDK | 21+（虚拟线程与 `jpackage` 必需；已用 JDK 21 验证） |
 | 后端 | Maven | 3.9+（也可使用项目内 Maven Wrapper：Windows 用 `mvnw.cmd`，Linux/macOS 用 `./mvnw`） |
-| 后端（可选） | Redis | 默认 `file-hub.store.type=redis` 时需要；快速体验可切换 SQLite/H2。有密码时用 `SPRING_DATA_REDIS_PASSWORD`，可选 `SPRING_DATA_REDIS_DATABASE` |
+| 后端（可选） | Redis | 仅 `file-hub.store.type=redis` 时需要；default 存储无需 Redis。有密码时用 `SPRING_DATA_REDIS_PASSWORD`，可选 `SPRING_DATA_REDIS_DATABASE` |
 | 后端（可选） | ffmpeg | 视频封面抽帧的可选外部工具（默认关闭，使用内置 JCodec，仅支持 H.264）；需要为 HEVC / AV1 / 10bit 等视频生成封面时启用。Windows 可安装到 `D:\env\ffmpeg\bin`，Linux 用系统包管理器或静态构建安装，详见「视频封面抽帧工具（ffmpeg）」一节 |
 | 管理页前端（可选） | Node.js + npm | 仅修改 `frontend/` 源码时需要：Node.js 20 LTS+、npm 9+（已用 Node v22 / npm 10 验证）；只运行后端不需要 Node.js |
 | Android 客户端 | JDK | 17+（Android Gradle Plugin 8.7.3 最低要求；已用 JDK 17 与 JDK 21 验证，可统一使用 JDK 21） |
@@ -112,7 +112,7 @@ java -jar target\file-hub-0.0.1.jar
 ```
 
 - 产物：`target/file-hub-0.0.1.jar`（可执行 fat jar，内置 Tomcat 与管理页静态资源）；
-- `mvn clean package` 会执行默认测试（SQLite/H2 等；Redis 测试默认跳过，开启方式见下文“测试”）；
+- `mvn clean package` 会执行默认测试（SQLite 等；Redis 测试默认跳过，开启方式见下文“测试”）；
 - 本地开发可直接 `mvn spring-boot:run`，通过环境变量或 `src/main/resources/application.yml` 调整配置；
 - 认证、存储、共享目录、过期时间、限速等配置见下文“配置”。
 
@@ -180,11 +180,10 @@ export ANDROID_HOME=/path/to/android-sdk
 | `file-hub.database.url` | PostgreSQL JDBC URL，如 `jdbc:postgresql://127.0.0.1:5432/file-hub` | 空 |
 | `file-hub.database.username` / `password` | PostgreSQL 用户名/密码 | 空 |
 | `file-hub.database.maximum-pool-size` | PostgreSQL 连接池最大连接数（SQLite 固定单连接） | `10` |
-| `file-hub.database.sqlite.path` | 统一元数据 SQLite 文件；留空时兼容旧配置：`store.type=sqlite` 沿用 `store.sqlite.path`，`store.type=h2` 用 `store.h2.path` + `-meta.db`，否则 `./metadata/file-hub-meta.db` | 空 |
-| `file-hub.store.type` | 下载映射存储：`sqlite` / `h2` 统一落在元数据库；`redis` 仍使用 Redis | `sqlite` |
+| `file-hub.database.sqlite.path` | 统一元数据 SQLite 文件；留空时兼容旧配置：`store.type=default`（旧值 sqlite/h2）沿用 `store.sqlite.path`，否则 `./metadata/file-hub-meta.db` | 空 |
+| `file-hub.store.type` | 下载映射存储：`default`（统一落在元数据库，旧值 `sqlite`/`h2` 兼容）或 `redis` | `default` |
 | `file-hub.store.redis.key-prefix` | Redis key 前缀（key = 前缀 + 短码，Hash 结构） | `file-hub:link:` |
 | `file-hub.store.sqlite.path` | 旧 SQLite 下载库文件；未显式配置 `file-hub.database.sqlite.path` 时同时作为元数据库路径，旧库 `download_link` 数据自动导入 | `./metadata/ds-link.db` |
-| `file-hub.store.h2.path` | 旧 H2 下载库文件前缀（生成 `.mv.db`）；对应旧数据自动导入元数据库 | `./metadata/ds-link` |
 | `file-hub.roots[].name` / `path` | 共享目录名称（唯一）与绝对/相对目录路径（不存在时由缺失策略决定） | `local` -> `./data/files` |
 | `file-hub.roots[].missing-policy` | 可选，单个共享目录的缺失策略，覆盖全局 `file-hub.roots-missing-policy`；不配置或留空则继承全局 | 继承全局 |
 | `file-hub.roots-missing-policy` | 共享目录不存在时的默认处理策略：`fail`（阻止启动）/ `create`（启动时自动创建目录）/ `ignore`（忽略该目录继续启动） | `fail` |
@@ -274,7 +273,7 @@ file-hub:
 ```
 
 ```powershell
-$env:FILE_HUB_STORE_TYPE = "h2"
+$env:FILE_HUB_STORE_TYPE = "default"
 ```
 
 > 多实例部署请使用 PostgreSQL 元数据库（认证/下载记录/收藏/回收站共享）；SQLite 仅适合单实例部署（连接池固定为 1）。下载映射仍可选用 Redis。
@@ -437,12 +436,12 @@ roots:
 - 开启时启动过程校验并加载动态配置：名称需满足 1–64 个字符（字母/数字/中文开头，可含 `_.-`），不能与静态目录或其它动态目录重名，路径规范化后不能重复，不能包含 `.file-hub` 内部目录；不合法配置会阻止启动。动态目录缺失策略默认 `fail`，配置为 `ignore` 且目录缺失时启动跳过该目录并保留配置；`create` 时自动创建。
 - 关闭动态开关时：启动不会读取或写入动态配置文件，页面只展示静态目录，`POST/PUT/DELETE /api/admin/roots/**` 返回 403，但静态目录浏览/下载/上传仍正常。
 - 页面新增/修改动态目录时，目标目录必须立即可用：`fail` 要求目录已存在，`create` 自动创建，`ignore` 对本次新增/修改的目标目录缺失也会拒绝（返回 400）；其它已有动态目录若为 `ignore` 且缺失仍按忽略保留。
-- 修改或删除动态目录时会在写锁内依次执行：校验并规划全部配置 → 按目录删除该目录的全部下载映射（旧短链立即 404，Redis/SQLite/H2 均支持）→ 清理旧目录 `.file-hub/uploads` 下的未完成上传临时文件（之后查询/写入这些上传会话返回 404，临时目录清理完后移除内部目录）→ 原子写动态配置文件 → 切换内存目录快照。已开始的下载流不持锁，不受影响；共享目录内的业务文件不会被删除。
+- 修改或删除动态目录时会在写锁内依次执行：校验并规划全部配置 → 按目录删除该目录的全部下载映射（旧短链立即 404，default/Redis 均支持）→ 清理旧目录 `.file-hub/uploads` 下的未完成上传临时文件（之后查询/写入这些上传会话返回 404，临时目录清理完后移除内部目录）→ 原子写动态配置文件 → 切换内存目录快照。已开始的下载流不持锁，不受影响；共享目录内的业务文件不会被删除。
 - 持久化失败时接口返回 500；旧映射/上传临时文件可能已清理，但旧目录快照继续生效，配置文件保持原状。成功响应包含 `invalidatedLinks`、`removedUploadSessions`、`warnings` 便于核对副作用。
-- 多实例部署请注意：动态目录变更只更新当前实例，其它实例需重启或后续接入配置同步；SQLite/H2 只适合单实例部署，Redis 多实例共享映射时也需自行保证动态目录配置同步。
+- 多实例部署请注意：动态目录变更只更新当前实例，其它实例需重启或后续接入配置同步；SQLite 只适合单实例部署，Redis 多实例共享映射时也需自行保证动态目录配置同步。
 
 切换存储示例（YAML 或环境变量）：
-> H2 连接串已设置 `WRITE_DELAY=0`，登记记录提交即同步落盘，进程异常退出后不会丢失已返回的短链；SQLite 依赖其默认同步提交保证持久化。
+> SQLite 依赖其默认同步提交保证持久化，进程异常退出后不会丢失已返回的短链。
 > 上游服务统一调用注册接口，不直接写 Redis，这样切换存储对上游无感。
 
 ## 接口
@@ -560,7 +559,7 @@ npm run dev         # 可选：http://localhost:5173，/api 与 /d 代理到 127
 
 - 目录由 `file-hub.thumbnail.directory` 配置（默认 `./metadata/thumbnails`）：图片缩略图保存为 `images/<sha256(root + "\0" + 相对路径)>.jpg`，元数据保存在 `image-metadata.db` 的 `image_thumbnail` 表；视频封面保存为 `covers/<sha256(root + "\0" + 相对路径)>.jpg`，元数据保存在 `metadata.db` 的 `video_thumbnail` 表。两个 SQLite 库都独立于 `file-hub.store.type`（Redis / SQLite / H2 模式通用），分开存放避免并发写入互相阻塞。
 - 图片持久化要点：`image_thumbnail` 表按 `(root, rel_path)` 主键记录原图 `source_size`、`source_mtime`、缩略图文件名、宽高、状态（`READY` / `FAILED`）与生成时间。请求图片缩略图时若原图大小与修改时间均未变化且缩略图文件存在，直接读取磁盘 JPEG（请求更小 `size` 时仅缩放已存 JPEG），不再解码原图；原图被替换、修改或缩略图文件丢失时自动重新生成。无法解码的图片写入 `FAILED`，同一源文件不会反复重试，接口回退原图（不超过 50MB）；原图变化后会重新尝试。上传图片完成后由后台单线程队列 `image-thumbnail-upload` 自动生成缩略图；程序启动后由后台守护线程 `image-thumbnail-scanner` 遍历所有共享目录（跳过 `.file-hub` 与符号链接）预生成缺失/过期的图片缩略图，并清理源图片已不存在的元数据及未被引用的孤立缩略图文件。
-- 视频持久化要点：`metadata.db` 为独立的 SQLite 元数据库（不依赖 `file-hub.store.type`，Redis / SQLite / H2 模式通用），封面图片为 `covers/<sha256(...)>.jpg`。
+- 视频持久化要点：`metadata.db` 为独立的 SQLite 元数据库（不依赖 `file-hub.store.type`，default/Redis 模式通用），封面图片为 `covers/<sha256(...)>.jpg`。
 - `video_thumbnail` 表按 `(root, rel_path)` 主键记录原视频 `source_size`、`source_mtime`、封面文件名、宽高、状态（`READY` / `FAILED`）、生成时间、`frame_time_ms`（实际/指定抽帧时间，毫秒，旧数据可为空）、`custom_time`（是否用户手动指定时间）与 `extractor`（生成该记录的抽帧方案，如 `jcodec`、`ffmpeg+jcodec`；旧数据为空按 `jcodec` 处理）；旧版 `metadata.db` 启动时自动 `ALTER TABLE` 补充缺失列，无需手删数据库。请求封面时若源视频大小与修改时间均未变化且封面文件存在，直接读取磁盘封面（请求更小尺寸时仅缩放已存 JPEG），不再抽帧；手动时间封面在源视频变化后仍沿用 `frame_time_ms` 重抽。`FAILED` 记录在同一抽帧方案下不会反复重试；当配置切换抽帧方案（如启用 ffmpeg）后，下次扫描或请求会按新方案重试一次并更新 `extractor`。
 - `POST /api/admin/files/thumbnail/refresh` 绕过缓存/失败状态强制重抽并更新 `generated_at`（保证严格递增，用作 ETag 与前端缓存版本）；手动指定时间抽帧失败时若已有同源可用封面则保留原封面与元数据并返回 400，否则记录 `FAILED` 与本次 `frame_time_ms`/`custom_time`/`extractor` 方便界面回显后继续调整；默认 JCodec（`AWTFrameGrab.getFrame(file, seconds)`）对超出视频时长的秒数可能返回末尾帧而不是失败，启用 ffmpeg 时超出时长或无法解码会返回失败并回退优先级中的下一个工具。显式重抽和源变化重抽仍共用并发信号量（默认 2）与按路径分段锁。
 - 通过管理接口删除图片或视频时立即删除对应缩略图/封面元数据与磁盘文件；动态共享目录修改或删除时清理该共享目录的全部图片缩略图与视频封面元数据；原文件被外部删除、被替换或缩略图文件缺失时，由启动扫描与后续请求自动清理或重建。
@@ -569,7 +568,7 @@ npm run dev         # 可选：http://localhost:5173，/api 与 /d 代理到 127
 
 上传实现要点：
 
-- 会话目录位于 `<root>/.file-hub/uploads/<uploadId>/`，包含 `meta.properties`（会话元数据）与 `data.part`（按偏移直接写入的临时文件），**不依赖 Redis / SQLite / H2**；完成后 `force(true)` 并在同文件系统原子重命名到目标路径，不会把几百 GB 文件复制两份。
+- 会话目录位于 `<root>/.file-hub/uploads/<uploadId>/`，包含 `meta.properties`（会话元数据）与 `data.part`（按偏移直接写入的临时文件），**不依赖数据库**；完成后 `force(true)` 并在同文件系统原子重命名到目标路径，不会把几百 GB 文件复制两份。
 - 会话操作按 `uploadId` 加锁串行化；支持乱序分片、重复分片幂等、分片长度校验；同一分片缺片时完成返回 `409`；中途失败的分片可以重试。
 - 初始化时检查磁盘可用空间（至少需 `size + 16MB`）；分片数量上限 100000；过期会话由清理任务按 `file-hub.upload.session-ttl` 清理。
 - 管理页面中若目标已存在导致 `409`，任务卡片会显示「覆盖并重试」，点击后以 `overwrite=true` 重新初始化会话并上传。
@@ -608,7 +607,7 @@ Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:22222/api/admin/uploads/$u
 
 表结构与迁移由内置 `SchemaMigrator` 管理（版本表 `metadata_schema_version`，幂等 DDL，SQLite/PostgreSQL 共用一套代码，方言差异集中在 `db/DatabaseType.java`）。元数据表：`auth_user`、`auth_root_permission`、`auth_session`、`auth_user_key`、`download_link`、`favorite`、`trash_item`。
 
-**升级旧部署**：首次启动会自动从旧 `auth.db`、旧下载链接库（`store.sqlite.path` 或 `store.h2.path`）、`favorites.json`、回收站 `meta.json` 导入到元数据库（目标表为空才导入，原文件保留作备份）。共享文件、缩略图/封面及 `thumbnail.directory` 下的两个 SQLite 元数据库、动态共享目录 YAML、客户端更新包目录仍保持文件形式。
+**升级旧部署**：首次启动会自动从旧 `auth.db`、旧下载链接库（`store.sqlite.path`）、`favorites.json`、回收站 `meta.json` 导入到元数据库（目标表为空才导入，原文件保留作备份）。共享文件、缩略图/封面及 `thumbnail.directory` 下的两个 SQLite 元数据库、动态共享目录 YAML、客户端更新包目录仍保持文件形式。
 
 ### PostgreSQL 示例
 
@@ -799,7 +798,7 @@ Windows 默认生成 GUI 启动器，双击不会弹出命令行窗口；调试�
 
 ## 测试
 
-默认运行 SQLite、H2 端到端测试与限速单元测试：
+默认运行 SQLite 端到端测试与限速单元测试：
 
 ```powershell
 $env:JAVA_HOME = "D:\env\java\21"

@@ -25,7 +25,7 @@ import java.time.Duration;
 import static org.assertj.core.api.Assertions.assertThat;
 
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT, properties = {
-        "file-hub.store.type=h2",
+        "file-hub.store.type=default",
         "file-hub.cleanup.enabled=false",
         "file-hub.upload.enabled=false",
         "file-hub.thumbnail.scan-on-startup=false",
@@ -60,7 +60,7 @@ class FolderThumbnailApiTest {
 
     @DynamicPropertySource
     static void registerProperties(DynamicPropertyRegistry registry) {
-        registry.add("file-hub.store.h2.path", () -> WORK.resolve("db/file-hub").toString());
+        registry.add("file-hub.store.sqlite.path", () -> WORK.resolve("db/ds-link.db").toString());
         registry.add("file-hub.roots[0].name", () -> "share");
         registry.add("file-hub.roots[0].path", ROOT::toString);
         registry.add("file-hub.thumbnail.directory", () -> WORK.resolve("thumbnails").toString());

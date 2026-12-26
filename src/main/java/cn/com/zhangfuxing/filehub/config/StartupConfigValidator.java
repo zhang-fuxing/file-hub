@@ -21,7 +21,8 @@ import java.util.Set;
 public class StartupConfigValidator implements InitializingBean {
 
     private static final Logger log = LoggerFactory.getLogger(StartupConfigValidator.class);
-    private static final Set<String> SUPPORTED_STORE_TYPES = Set.of("redis", "sqlite", "h2");
+    private static final Set<String> SUPPORTED_STORE_TYPES = Set.of("redis", "default");
+    private static final Set<String> LEGACY_STORE_TYPES = Set.of("sqlite", "h2");
     private static final long MIN_BUFFER_BYTES = 1024L;
     private static final long MAX_BUFFER_BYTES = 8L * 1024 * 1024;
 
@@ -34,8 +35,11 @@ public class StartupConfigValidator implements InitializingBean {
     @Override
     public void afterPropertiesSet() {
         String storeType = properties.getStore().getType();
-        if (storeType == null || !SUPPORTED_STORE_TYPES.contains(storeType)) {
-            throw new IllegalStateException("file-hub.store.type 仅支持 redis、sqlite、h2，当前值: " + storeType);
+        if (storeType == null || !(SUPPORTED_STORE_TYPES.contains(storeType) || LEGACY_STORE_TYPES.contains(storeType))) {
+            throw new IllegalStateException("file-hub.store.type 仅支持 default、redis（旧值 sqlite/h2 兼容接受，等价于 default），当前值: " + storeType);
+        }
+        if (storeType != null && LEGACY_STORE_TYPES.contains(storeType)) {
+            log.warn("file-hub.store.type={} 为旧写法，等价于 default，建议改为 default（H2 独立存储已移除）", storeType);
         }
 
         FileHubProperties.RootMissingPolicy.from(properties.getRootsMissingPolicy());

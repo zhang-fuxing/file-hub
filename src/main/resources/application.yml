@@ -57,18 +57,18 @@ file-hub:
     password: ${FILE_HUB_DATABASE_PASSWORD:}
     maximum-pool-size: ${FILE_HUB_DATABASE_POOL_SIZE:10}
     sqlite:
-      # 留空时兼容旧配置：store.type=sqlite 沿用 store.sqlite.path，否则 ./metadata/file-hub-meta.db
+      # 留空时兼容旧配置：store.type=default（旧值 sqlite/h2）沿用 store.sqlite.path，否则 ./metadata/file-hub-meta.db
       path: ${FILE_HUB_DATABASE_SQLITE_PATH:}
 
   store:
-    # redis | sqlite | h2（sqlite/h2 已统一走上面的元数据库；redis 仍用于下载链接缓存存储）
-    type: ${FILE_HUB_STORE_TYPE:sqlite}
+    # default | redis：default 表示下载链接与认证、收藏等一起存统一元数据库（推荐）；
+    # redis 表示下载链接存 Redis（连接见 spring.data.redis）。旧值 sqlite/h2 兼容接受，等价于 default（H2 独立存储已移除）
+    type: ${FILE_HUB_STORE_TYPE:default}
     redis:
       key-prefix: ${FILE_HUB_REDIS_KEY_PREFIX:ds:link:}
     sqlite:
+      # 旧版独立下载链接库文件路径，仅启动时一次性导入统一元数据库，平时不读写
       path: ${FILE_HUB_SQLITE_PATH:./metadata/ds-link.db}
-    h2:
-      path: ${FILE_HUB_H2_PATH:./metadata/ds-link}
 
   # 共享目录，可配置多个；name 唯一，path 为绝对/相对目录路径
   # 每个目录可单独配置 missing-policy 覆盖全局 roots-missing-policy；不配置则继承全局

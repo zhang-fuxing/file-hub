@@ -14,7 +14,7 @@ import java.util.Optional;
  * 视频封面元数据的独立 SQLite 存储。
  * <p>
  * 元数据固定保存在封面目录下的 metadata.db，不依赖 file-hub.store.type，
- * 因此 Redis / SQLite / H2 三种映射存储模式下都能使用同一套封面持久化能力。
+ * 因此 default / Redis 两种映射存储模式下都能使用同一套封面持久化能力。
  * 封面图片文件与元数据一一对应，元数据记录原视频大小与修改时间，用于判断是否过期。
  */
 public class VideoThumbnailMetadataStore implements AutoCloseable {

@@ -22,7 +22,7 @@ import java.util.regex.Pattern;
 import static org.assertj.core.api.Assertions.assertThat;
 
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT, properties = {
-        "file-hub.store.type=h2",
+        "file-hub.store.type=default",
         "file-hub.auth.enabled=false",
         "file-hub.cleanup.enabled=false",
         "file-hub.upload.enabled=false",
@@ -57,7 +57,7 @@ class AuditLogApiTest {
 
     @DynamicPropertySource
     static void registerProperties(DynamicPropertyRegistry registry) {
-        registry.add("file-hub.store.h2.path", () -> WORK.resolve("db/file-hub").toString());
+        registry.add("file-hub.store.sqlite.path", () -> WORK.resolve("db/ds-link.db").toString());
         registry.add("file-hub.database.sqlite.path", () -> WORK.resolve("meta/file-hub-meta.db").toString());
         registry.add("file-hub.roots[0].name", () -> "rootA");
         registry.add("file-hub.roots[0].path", ROOT_A::toString);

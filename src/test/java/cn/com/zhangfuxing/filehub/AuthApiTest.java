@@ -30,7 +30,7 @@ import java.util.regex.Pattern;
 import static org.assertj.core.api.Assertions.assertThat;
 
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT, properties = {
-        "file-hub.store.type=h2",
+        "file-hub.store.type=default",
         "file-hub.api-token=test-token",
         "file-hub.base-url=https://files.example.test/",
         "file-hub.cleanup.enabled=false",
@@ -67,7 +67,7 @@ class AuthApiTest {
 
     @DynamicPropertySource
     static void registerProperties(DynamicPropertyRegistry registry) {
-        registry.add("file-hub.store.h2.path", () -> WORK.resolve("db/file-hub").toString());
+        registry.add("file-hub.store.sqlite.path", () -> WORK.resolve("db/ds-link.db").toString());
         registry.add("file-hub.auth.db-path", () -> WORK.resolve("db/auth.db").toString());
         registry.add("file-hub.roots[0].name", () -> "rootA");
         registry.add("file-hub.roots[0].path", ROOT_A::toString);

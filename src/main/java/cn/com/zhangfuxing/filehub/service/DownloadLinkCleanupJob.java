@@ -10,7 +10,7 @@ import org.springframework.stereotype.Component;
 import java.time.Clock;
 
 /**
- * 定时清理 SQLite / H2 中已过期的映射记录；Redis 依赖 key TTL。
+ * 定时清理元数据库中已过期的映射记录；Redis 依赖 key TTL。
  */
 @Component
 @ConditionalOnProperty(prefix = "file-hub.cleanup", name = "enabled", havingValue = "true", matchIfMissing = true)

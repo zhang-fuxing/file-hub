@@ -472,13 +472,12 @@ public class FileHubProperties {
 
     public static class Store {
 
-        private String type = "redis";
+        /** default | redis（旧值 sqlite / h2 兼容接受，等价于 default） */
+        private String type = "default";
 
         private Redis redis = new Redis();
 
         private Sqlite sqlite = new Sqlite();
-
-        private H2 h2 = new H2();
 
         public String getType() {
             return type;
@@ -502,14 +501,6 @@ public class FileHubProperties {
 
         public void setSqlite(Sqlite sqlite) {
             this.sqlite = sqlite;
-        }
-
-        public H2 getH2() {
-            return h2;
-        }
-
-        public void setH2(H2 h2) {
-            this.h2 = h2;
         }
     }
 
@@ -585,8 +576,8 @@ public class FileHubProperties {
         public static class Sqlite {
 
             /**
-             * 统一元数据 SQLite 文件。留空时兼容旧配置：store.type=sqlite 沿用 store.sqlite.path；
-             * store.type=h2 使用 store.h2.path + "-meta.db"；否则默认 ./metadata/file-hub-meta.db。
+             * 统一元数据 SQLite 文件。留空时兼容旧配置：store.type=default（旧值 sqlite/h2）
+             * 沿用 store.sqlite.path；否则默认 ./metadata/file-hub-meta.db。
              */
             private String path = "";
 
@@ -616,19 +607,6 @@ public class FileHubProperties {
     public static class Sqlite {
 
         private String path = "./data/file-hub.db";
-
-        public String getPath() {
-            return path;
-        }
-
-        public void setPath(String path) {
-            this.path = path;
-        }
-    }
-
-    public static class H2 {
-
-        private String path = "./data/file-hub";
 
         public String getPath() {
             return path;

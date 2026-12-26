@@ -10,7 +10,7 @@ import java.util.Map;
 import java.util.Optional;
 
 /**
- * 认证数据独立存放在 SQLite auth.db，不依赖文件映射使用的 Redis / SQLite / H2 存储类型。
+ * 认证数据统一存放在元数据库，不依赖文件映射使用的 default / Redis 存储类型。
  * 支持单实例部署；若将来多实例共享认证，应改为共享数据库。
  */
 public class AuthStore {

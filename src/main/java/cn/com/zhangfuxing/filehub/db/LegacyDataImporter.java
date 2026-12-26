@@ -167,43 +167,30 @@ public final class LegacyDataImporter {
     }
 
     /**
-     * 从旧下载链接库（store.type=sqlite 的 SQLite 文件或 store.type=h2 的 H2 文件）导入 download_link。
+     * 从旧下载链接库（旧版 store.type=sqlite/h2 时代的独立 SQLite/H2 文件）导入 download_link。
+     * 仅当 store.type 非 redis 时尝试从旧 SQLite 文件导入（H2 独立存储已移除，不再读取 .mv.db）；
      * 目标表非空或旧文件不存在时跳过。
      */
     public static void importLegacyDownloadLinks(MetadataDatabase db, FileHubProperties properties) {
         String storeType = properties.getStore().getType() == null
                 ? "" : properties.getStore().getType().trim().toLowerCase();
-        String jdbcUrl;
-        String label;
-        if ("sqlite".equals(storeType)) {
-            String configured = properties.getStore().getSqlite().getPath();
-            if (configured == null || configured.isBlank()) {
-                return;
-            }
-            Path legacyPath = Path.of(configured.trim()).toAbsolutePath().normalize();
-            if (!Files.isRegularFile(legacyPath)) {
-                return;
-            }
-            if (db.type() == DatabaseType.SQLITE
-                    && DatabaseConfiguration.resolveSqlitePath(properties).equals(legacyPath)) {
-                return;
-            }
-            jdbcUrl = "jdbc:sqlite:" + legacyPath.toString().replace('\\', '/');
-            label = legacyPath.toString();
-        } else if ("h2".equals(storeType)) {
-            String configured = properties.getStore().getH2().getPath();
-            if (configured == null || configured.isBlank()) {
-                return;
-            }
-            Path base = Path.of(configured.trim()).toAbsolutePath().normalize();
-            if (!Files.isRegularFile(Path.of(base + ".mv.db"))) {
-                return;
-            }
-            jdbcUrl = "jdbc:h2:file:" + base.toString().replace('\\', '/') + ";DB_CLOSE_DELAY=-1;WRITE_DELAY=0";
-            label = base.toString();
-        } else {
+        if ("redis".equals(storeType)) {
             return;
         }
+        String configured = properties.getStore().getSqlite().getPath();
+        if (configured == null || configured.isBlank()) {
+            return;
+        }
+        Path legacyPath = Path.of(configured.trim()).toAbsolutePath().normalize();
+        if (!Files.isRegularFile(legacyPath)) {
+            return;
+        }
+        if (db.type() == DatabaseType.SQLITE
+                && DatabaseConfiguration.resolveSqlitePath(properties).equals(legacyPath)) {
+            return;
+        }
+        String jdbcUrl = "jdbc:sqlite:" + legacyPath.toString().replace('\\', '/');
+        String label = legacyPath.toString();
         JdbcTemplate jdbc = db.jdbcTemplate();
         Integer existing = jdbc.queryForObject("SELECT COUNT(*) FROM download_link", Integer.class);
         if (existing != null && existing > 0) {

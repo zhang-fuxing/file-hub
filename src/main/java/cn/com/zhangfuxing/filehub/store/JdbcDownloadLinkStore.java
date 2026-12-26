@@ -10,7 +10,7 @@ import java.util.List;
 import java.util.Optional;
 
 /**
- * 元数据库（SQLite / PostgreSQL；H2 配置下同样落到统一元数据库）的 JDBC 存储实现，
+ * 元数据库（SQLite / PostgreSQL）的 JDBC 存储实现，
  * 表结构由 {@code SchemaMigrator} 维护。
  */
 public class JdbcDownloadLinkStore implements DownloadLinkStore {
