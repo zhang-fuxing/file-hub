@@ -78,7 +78,9 @@ import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import cn.com.zhangfuxing.filehub.client.data.FileEntry
+import cn.com.zhangfuxing.filehub.client.data.PlaybackProgressStore
 import cn.com.zhangfuxing.filehub.client.ui.AppViewModel
+import cn.com.zhangfuxing.filehub.client.util.PlaybackResume
 import cn.com.zhangfuxing.filehub.client.util.formatDurationMs
 import cn.com.zhangfuxing.filehub.client.util.formatSize
 import kotlinx.coroutines.delay
@@ -142,6 +144,8 @@ fun VideoPlayerScreen(
     var controlsVisible by remember { mutableStateOf(true) }
     var coverSaving by remember { mutableStateOf(false) }
     var coverNotice by remember { mutableStateOf<String?>(null) }
+    var resumeNotice by remember { mutableStateOf<String?>(null) }
+    var resumeApplied by remember(entry.root, entry.path) { mutableStateOf(false) }
     var seekPreview by remember { mutableStateOf<Long?>(null) }
     var seekDeltaSeconds by remember { mutableIntStateOf(0) }
     var seekEndToken by remember { mutableIntStateOf(0) }
@@ -173,6 +177,13 @@ fun VideoPlayerScreen(
         }
     }
 
+    LaunchedEffect(resumeNotice) {
+        if (resumeNotice != null) {
+            delay(3500)
+            resumeNotice = null
+        }
+    }
+
     val togglePlayback: () -> Unit = {
         if (exoPlayer.isPlaying) {
             exoPlayer.pause()
@@ -190,6 +201,7 @@ fun VideoPlayerScreen(
         playerError = null
         isSeeking = false
         coverNotice = null
+        resumeNotice = null
         coverSaving = false
         seekPreview = null
         position = 0L
@@ -213,9 +225,20 @@ fun VideoPlayerScreen(
                 if (state == Player.STATE_ENDED) {
                     isPlaying = false
                     controlsVisible = true
+                    PlaybackProgressStore.clear(context, entry.root, entry.path)
                 }
                 if (state == Player.STATE_READY) {
                     playerError = null
+                    if (!resumeApplied) {
+                        resumeApplied = true
+                        val saved = PlaybackProgressStore.load(context, entry.root, entry.path)
+                        val target = PlaybackResume.resumePosition(saved, exoPlayer.duration)
+                        if (target != null) {
+                            exoPlayer.seekTo(target)
+                            position = target
+                            resumeNotice = "已从 ${formatDurationMs(target)} 继续播放"
+                        }
+                    }
                 }
             }
 
@@ -227,8 +250,19 @@ fun VideoPlayerScreen(
         }
         exoPlayer.addListener(listener)
         onDispose {
+            savePlaybackProgress(exoPlayer, context, entry.root, entry.path)
             exoPlayer.removeListener(listener)
             exoPlayer.release()
+        }
+    }
+
+    // 播放中每 5 秒记录一次续播进度，退出页面时由 onDispose 再保存一次
+    LaunchedEffect(exoPlayer, entry.root, entry.path) {
+        while (isActive) {
+            delay(5000)
+            if (!isSeeking) {
+                savePlaybackProgress(exoPlayer, context, entry.root, entry.path)
+            }
         }
     }
 
@@ -446,7 +480,7 @@ fun VideoPlayerScreen(
                         color = Color.White.copy(alpha = 0.75f),
                         style = MaterialTheme.typography.labelSmall
                     )
-                    coverNotice?.let { notice ->
+                    (resumeNotice ?: coverNotice)?.let { notice ->
                         Text(
                             notice,
                             color = Color.White.copy(alpha = 0.9f),
@@ -711,6 +745,24 @@ fun VideoPlayerScreen(
         }
         }
     }
+}
+
+
+private fun savePlaybackProgress(exoPlayer: ExoPlayer, context: Context, root: String, path: String) {
+    val state = exoPlayer.playbackState
+    if (state != Player.STATE_READY && state != Player.STATE_BUFFERING && state != Player.STATE_ENDED) {
+        return
+    }
+    if (state == Player.STATE_ENDED) {
+        PlaybackProgressStore.clear(context, root, path)
+        return
+    }
+    val rawDuration = exoPlayer.duration
+    val durationMs = if (rawDuration == C.TIME_UNSET || rawDuration < 0) 0L else rawDuration
+    if (durationMs <= 0L) {
+        return
+    }
+    PlaybackProgressStore.save(context, root, path, exoPlayer.currentPosition.coerceAtLeast(0L), durationMs)
 }
 
 private fun formatCoverSeconds(seconds: Double): String =

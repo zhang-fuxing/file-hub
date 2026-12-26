@@ -2,7 +2,7 @@
 
 > 面向后续接手本仓库的 AI / 开发者。**请先读完本文，再按“按任务找文件”只读相关文件，不要先全仓库扫描。**
 >
-> 本文以 2026-12-26 的代码状态为准：后端 `0.0.1`（Spring Boot `4.2.1` / Java 21），Android 客户端 `1.28.0`（versionCode `32`），桌面客户端 `1.2.0`。
+> 本文以 2026-12-26 的代码状态为准：后端 `0.0.1`（Spring Boot `4.2.1` / Java 21），Android 客户端 `1.29.0`（versionCode `33`），桌面客户端 `1.2.0`。
 
 ---
 
@@ -319,7 +319,7 @@ Android 客户端（用户对交互有明确要求）：
 - **进入子目录再返回必须恢复文件夹列表滚动位置**：`AppViewModel.browseScrollMemory` 按服务器 + 共享目录/路径 + 搜索排序条件 + 列表/卡片视图缓存 `firstVisibleItemIndex` 与 `firstVisibleItemScrollOffset`（`BrowseScrollMemory`，LRU 80 条）；`BrowserScreen` 在进入子目录、面包屑跳转、系统返回和切换视图前记录位置，目录重新加载后恢复；若目标位置在后续分页（每页 100 条），通过 `planScrollRestore` 自动调用 `loadMore()` 加载到目标页再滚动。不要退回只记录 `currentFirstVisibleIndex` 或切目录即清零的逻辑。
 - 图片/视频查看页：进入后控制面板默认显示，播放/浏览开始后应自动隐藏；**单击屏幕显示/隐藏控制面板，双击暂停/播放**（视频）；图片同样能隐藏导航/控制层；系统返回键优先关闭查看器。
 - 图片查看器：`HorizontalPager` 左右滑动上下张、双指缩放、双击放大/还原、拖动平移、相邻预加载；幻灯片自动播放可开关，间隔 2/3/5/10 秒，手动滑动暂停。
-- 视频播放器：Media3 ExoPlayer 走 `/api/admin/files/content` 的 inline Range；进度拖动、播放/暂停、前后 10 秒、音量滑块与静音、0.5x–2x 倍速、全屏横屏、缓冲/错误重试；顶部控制栏「设为封面」按当前播放位置调用封面重抽；`BackHandler` 关闭。
+- 视频播放器：Media3 ExoPlayer 走 `/api/admin/files/content` 的 inline Range；进度拖动、播放/暂停、前后 10 秒、音量滑块与静音、0.5x–2x 倍速、全屏横屏、缓冲/错误重试；顶部控制栏「设为封面」按当前播放位置调用封面重抽；自动记忆播放进度（`PlaybackProgressStore` + `PlaybackResume`，SharedPreferences 最多 60 条，退出/每 5 秒保存，开始不足 3 秒或距结尾不足 5 秒从头播，续播时提示已从 xx:xx 继续播放）；`BackHandler` 关闭。
 - 视频封面调整：列表/卡片更多菜单「调整视频封面」弹窗先调 `thumbnail/meta` 回显当前状态与手动时间，可输入秒数重新抽帧或恢复自动抽帧；成功后刷新 `thumbnailRevisions` 使封面 URL 带新 `v`。保持该入口与播放器「设为封面」。
 - 上传/下载任务：多选文件或文件夹（SAF）；完成不再弹 Snackbar 静默处理；失败/冲突/下载失败在传输按钮上显示红色感叹号角标，打开传输面板异常任务优先置顶；支持“自动清理已完成任务”开关，开启后完成的任务直接移除只保留异常和进行中；任务与设置持久化到 SharedPreferences（`file_hub_client_settings`、`file_hub_client_uploads`）。
 - 外观背景：默认渐变 / 纯色（预设色板 + 色相饱和度亮度滑杆）/ 本地图片（系统选择器，透明度 0%–100%），持久化并实时生效。
