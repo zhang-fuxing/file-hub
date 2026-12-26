@@ -3,6 +3,7 @@ package cn.com.zhangfuxing.filehub.client.util
 import cn.com.zhangfuxing.filehub.client.data.FileEntry
 import java.time.Instant
 import java.time.ZoneId
+import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 
@@ -76,6 +77,24 @@ fun formatModifiedTime(iso: String?): String {
             .format(instant.atZone(ZoneId.systemDefault()))
     } catch (_: Exception) {
         iso
+    }
+}
+
+/**
+ * 列表/卡片元信息用的简短日期：与 [reference] 同年时显示 `MM-dd`，跨年显示 `yyyy-MM-dd`。
+ * 无法解析时返回空串，调用方直接省略日期段。
+ */
+fun formatModifiedShort(
+    iso: String?,
+    reference: ZonedDateTime = ZonedDateTime.now()
+): String {
+    if (iso.isNullOrBlank()) return ""
+    return try {
+        val dateTime = Instant.parse(iso).atZone(ZoneId.systemDefault())
+        val pattern = if (dateTime.year == reference.year) "MM-dd" else "yyyy-MM-dd"
+        DateTimeFormatter.ofPattern(pattern, Locale.getDefault()).format(dateTime)
+    } catch (_: Exception) {
+        ""
     }
 }
 

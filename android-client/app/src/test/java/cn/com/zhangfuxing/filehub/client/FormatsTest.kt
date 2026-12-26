@@ -3,6 +3,7 @@ package cn.com.zhangfuxing.filehub.client
 import cn.com.zhangfuxing.filehub.client.data.FileEntry
 import cn.com.zhangfuxing.filehub.client.data.SettingsStore
 import cn.com.zhangfuxing.filehub.client.util.formatDurationMs
+import cn.com.zhangfuxing.filehub.client.util.formatModifiedShort
 import cn.com.zhangfuxing.filehub.client.util.formatSize
 import cn.com.zhangfuxing.filehub.client.util.isDirectory
 import cn.com.zhangfuxing.filehub.client.util.isImage
@@ -14,6 +15,10 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.time.Instant
+import java.time.ZoneId
+import java.time.ZonedDateTime
+import java.time.format.DateTimeFormatter
 
 class FormatsTest {
 
@@ -47,6 +52,24 @@ class FormatsTest {
         assertEquals("00:00", formatDurationMs(0))
         assertEquals("02:03", formatDurationMs(123_000))
         assertEquals("1:01:01", formatDurationMs(3_661_000))
+    }
+
+    @Test
+    fun shortModifiedFormatting() {
+        assertEquals("", formatModifiedShort(null))
+        assertEquals("", formatModifiedShort("  "))
+        assertEquals("", formatModifiedShort("not-a-date"))
+        val zone = ZoneId.systemDefault()
+        fun expected(iso: String, pattern: String): String =
+            DateTimeFormatter.ofPattern(pattern).format(Instant.parse(iso).atZone(zone))
+        val reference = ZonedDateTime.of(2026, 12, 26, 12, 0, 0, 0, zone)
+        val sameYearIso = "2026-03-05T12:00:00Z"
+        assertEquals(expected(sameYearIso, "MM-dd"), formatModifiedShort(sameYearIso, reference))
+        val crossYearIso = "2020-06-15T12:00:00Z"
+        assertEquals(
+            expected(crossYearIso, "yyyy-MM-dd"),
+            formatModifiedShort(crossYearIso, reference)
+        )
     }
 
     @Test

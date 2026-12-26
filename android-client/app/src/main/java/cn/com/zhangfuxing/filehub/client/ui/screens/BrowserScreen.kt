@@ -6,6 +6,13 @@ import android.content.ContextWrapper
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -22,6 +29,7 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -44,6 +52,7 @@ import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.ArrowDownward
 import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.Clear
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CreateNewFolder
@@ -52,6 +61,7 @@ import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.automirrored.filled.InsertDriveFile
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.filled.ViewList
 import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.automirrored.filled.Logout
@@ -76,6 +86,8 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FloatingActionButton
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -83,6 +95,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SmallFloatingActionButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -101,6 +114,7 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -129,7 +143,7 @@ import cn.com.zhangfuxing.filehub.client.ui.components.TransferDialog
 import cn.com.zhangfuxing.filehub.client.util.ScrollAnchor
 import cn.com.zhangfuxing.filehub.client.util.ScrollRestoreAction
 import cn.com.zhangfuxing.filehub.client.util.buildBrowseScrollKey
-import cn.com.zhangfuxing.filehub.client.util.formatModifiedTime
+import cn.com.zhangfuxing.filehub.client.util.formatModifiedShort
 import cn.com.zhangfuxing.filehub.client.util.parentPath
 import cn.com.zhangfuxing.filehub.client.util.FILE_TYPE_FILTER_OPTIONS
 import cn.com.zhangfuxing.filehub.client.util.fileTypeChipLabel
@@ -208,6 +222,8 @@ fun BrowserScreen(
     var showBatchDeleteDialog by remember { mutableStateOf(false) }
     var coverTarget by remember { mutableStateOf<FileEntry?>(null) }
     var showExitDialog by remember { mutableStateOf(false) }
+    var fabExpanded by remember { mutableStateOf(false) }
+    var overflowMenuExpanded by remember { mutableStateOf(false) }
     val context = LocalContext.current
     val activity = context.findActivity()
     val haptics = LocalHapticFeedback.current
@@ -261,6 +277,8 @@ fun BrowserScreen(
     LaunchedEffect(state.selectedRoot, state.path, state.keyword, state.scope, state.fileType, state.sort, state.order) {
         selectionMode = false
         selectedKeys = emptySet()
+        fabExpanded = false
+        overflowMenuExpanded = false
     }
     LaunchedEffect(state.entries) {
         val validKeys = state.entries
@@ -277,22 +295,101 @@ fun BrowserScreen(
             selectedKeys = emptySet()
         }
     }
+    // 进入多选或打开搜索时收起右下角 FAB 的展开菜单，避免遮挡
+    LaunchedEffect(selectionMode, showSearch) {
+        if (selectionMode || showSearch) {
+            fabExpanded = false
+        }
+    }
 
     Scaffold(
         containerColor = Color.Transparent,
         topBar = {
+            val allSelected = selectableEntries.isNotEmpty() &&
+                selectableEntries.all { browserSelectionKey(it) in selectedKeys }
+            val toggleSelectAll: () -> Unit = {
+                selectedKeys = if (allSelected) {
+                    emptySet()
+                } else {
+                    selectableEntries.map { browserSelectionKey(it) }.toSet()
+                }
+            }
             TopAppBar(
-                title = { Text(if (selectionMode) "已选 ${selectedEntries.size} 项" else "文件管理") },
-                colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.78f)
-                ),
-                actions = {
+                title = {
+                    Text(
+                        if (selectionMode) "已选 ${selectedEntries.size} 项" else "文件管理",
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                },
+                navigationIcon = {
+                    // 多选模式：左侧关闭退出，顶栏换成主题色底，提示当前处于多选状态
                     if (selectionMode) {
-                        // 多选模式：只保留退出按钮，避免误触搜索/设置等其他入口
                         IconButton(onClick = exitSelection) {
                             Icon(Icons.Default.Close, contentDescription = "退出多选")
                         }
+                    }
+                },
+                colors = TopAppBarDefaults.topAppBarColors(
+                    containerColor = if (selectionMode) {
+                        MaterialTheme.colorScheme.primary
                     } else {
+                        MaterialTheme.colorScheme.surface.copy(alpha = 0.78f)
+                    },
+                    titleContentColor = if (selectionMode) {
+                        MaterialTheme.colorScheme.onPrimary
+                    } else {
+                        MaterialTheme.colorScheme.onSurface
+                    },
+                    navigationIconContentColor = if (selectionMode) {
+                        MaterialTheme.colorScheme.onPrimary
+                    } else {
+                        MaterialTheme.colorScheme.onSurface
+                    },
+                    actionIconContentColor = if (selectionMode) {
+                        MaterialTheme.colorScheme.onPrimary
+                    } else {
+                        MaterialTheme.colorScheme.onSurface
+                    }
+                ),
+                actions = {
+                    if (selectionMode) {
+                        TextButton(
+                            onClick = toggleSelectAll,
+                            enabled = selectableEntries.isNotEmpty(),
+                            colors = ButtonDefaults.textButtonColors(
+                                contentColor = MaterialTheme.colorScheme.onPrimary
+                            )
+                        ) {
+                            Text(if (allSelected) "取消全选" else "全选")
+                        }
+                    } else {
+                        // 顶栏只保留 传输 / 搜索 / 更多 三个入口，其余收进「更多」菜单，避免标题被挤换行
+                        BadgedBox(
+                            badge = {
+                                if (attentionTransfers > 0) {
+                                    Badge(
+                                        containerColor = MaterialTheme.colorScheme.error,
+                                        contentColor = MaterialTheme.colorScheme.onError
+                                    ) {
+                                        Text("!", fontWeight = FontWeight.Bold)
+                                    }
+                                } else if (activeTransfers > 0) {
+                                    Badge { Text(activeTransfers.toString()) }
+                                }
+                            }
+                        ) {
+                            IconButton(onClick = { viewModel.setShowTransferDialog(true) }) {
+                                Icon(
+                                    Icons.Default.SwapVert,
+                                    contentDescription = if (attentionTransfers > 0) {
+                                        "传输任务，有 $attentionTransfers 个异常任务"
+                                    } else {
+                                        "传输任务"
+                                    }
+                                )
+                            }
+                        }
                         IconButton(onClick = {
                             if (showSearch) {
                                 showSearch = false
@@ -308,34 +405,111 @@ fun BrowserScreen(
                                 contentDescription = if (showSearch) "关闭搜索" else "搜索"
                             )
                         }
-                        // 长按条目是主要入口，这里保留按钮作为无障碍/可发现性备选
-                        if (selectableEntries.isNotEmpty()) {
-                            IconButton(onClick = {
-                                selectionMode = true
-                                selectedKeys = emptySet()
-                            }) {
-                                Icon(Icons.Default.CheckCircle, contentDescription = "多选批量删除")
+                        Box {
+                            IconButton(onClick = { overflowMenuExpanded = true }) {
+                                Icon(Icons.Default.MoreVert, contentDescription = "更多")
                             }
-                        }
-                        IconButton(onClick = onOpenAppearance) {
-                            Icon(Icons.Default.Palette, contentDescription = "外观与背景")
-                        }
-                        if (isAdmin) {
-                            IconButton(onClick = onOpenRootsManage) {
-                                Icon(Icons.Default.FolderOpen, contentDescription = "管理共享目录")
-                            }
-                        }
-                        IconButton(onClick = onOpenSettings) {
-                            Icon(Icons.Default.Settings, contentDescription = "服务器设置")
-                        }
-                        if (auth.enabled && auth.user != null) {
-                            IconButton(onClick = { viewModel.logout() }) {
-                                Icon(Icons.AutoMirrored.Filled.Logout, contentDescription = "退出登录")
+                            DropdownMenu(
+                                expanded = overflowMenuExpanded,
+                                onDismissRequest = { overflowMenuExpanded = false }
+                            ) {
+                                // 长按条目是主要入口，这里保留备选入口（无障碍/可发现性）
+                                if (selectableEntries.isNotEmpty()) {
+                                    DropdownMenuItem(
+                                        text = { Text("多选批量删除") },
+                                        leadingIcon = {
+                                            Icon(Icons.Default.CheckCircle, contentDescription = null)
+                                        },
+                                        onClick = {
+                                            overflowMenuExpanded = false
+                                            selectionMode = true
+                                            selectedKeys = emptySet()
+                                        }
+                                    )
+                                    HorizontalDivider()
+                                }
+                                DropdownMenuItem(
+                                    text = { Text("外观与背景") },
+                                    leadingIcon = {
+                                        Icon(Icons.Default.Palette, contentDescription = null)
+                                    },
+                                    onClick = {
+                                        overflowMenuExpanded = false
+                                        onOpenAppearance()
+                                    }
+                                )
+                                if (isAdmin) {
+                                    DropdownMenuItem(
+                                        text = { Text("管理共享目录") },
+                                        leadingIcon = {
+                                            Icon(Icons.Default.FolderOpen, contentDescription = null)
+                                        },
+                                        onClick = {
+                                            overflowMenuExpanded = false
+                                            onOpenRootsManage()
+                                        }
+                                    )
+                                }
+                                DropdownMenuItem(
+                                    text = { Text("服务器设置") },
+                                    leadingIcon = {
+                                        Icon(Icons.Default.Settings, contentDescription = null)
+                                    },
+                                    onClick = {
+                                        overflowMenuExpanded = false
+                                        onOpenSettings()
+                                    }
+                                )
+                                if (auth.enabled && auth.user != null) {
+                                    DropdownMenuItem(
+                                        text = { Text("退出登录") },
+                                        leadingIcon = {
+                                            Icon(
+                                                Icons.AutoMirrored.Filled.Logout,
+                                                contentDescription = null
+                                            )
+                                        },
+                                        onClick = {
+                                            overflowMenuExpanded = false
+                                            viewModel.logout()
+                                        }
+                                    )
+                                }
                             }
                         }
                     }
                 }
             )
+        },
+        bottomBar = {
+            // 多选模式：底部固定操作栏，拇指可直接点「删除所选」
+            if (selectionMode) {
+                SelectionActionBar(
+                    selectedCount = selectedEntries.size,
+                    onDelete = { showBatchDeleteDialog = true }
+                )
+            }
+        },
+        floatingActionButton = {
+            // 新建/上传收进右下角 FAB；虚拟根目录或无写权限、多选模式下不显示
+            if (canWriteCurrent && !selectionMode) {
+                CreateFab(
+                    expanded = fabExpanded,
+                    onToggle = { fabExpanded = !fabExpanded },
+                    onNewFolder = {
+                        fabExpanded = false
+                        showNewFolderDialog = true
+                    },
+                    onUploadFiles = {
+                        fabExpanded = false
+                        filePicker.launch(arrayOf("*/*"))
+                    },
+                    onUploadFolder = {
+                        fabExpanded = false
+                        folderPicker.launch(null)
+                    }
+                )
+            }
         }
     ) { padding ->
         Column(
@@ -343,195 +517,125 @@ fun BrowserScreen(
                 .fillMaxSize()
                 .padding(padding)
         ) {
-            Surface(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 10.dp, vertical = 2.dp),
-                shape = RoundedCornerShape(16.dp),
-                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.82f),
-                tonalElevation = 1.dp
-            ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 4.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Box {
-                    TextButton(onClick = {
-                        saveCurrentScroll()
-                        viewModel.navigateToVirtualRoot()
-                    }) {
-                        Icon(Icons.Default.Folder, contentDescription = null)
-                        Spacer(Modifier.width(6.dp))
-                        Text(
-                            "/ 根目录",
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                }
-                Spacer(Modifier.weight(1f))
-                IconButton(onClick = { showNewFolderDialog = true }, enabled = canWriteCurrent) {
-                    Icon(Icons.Default.CreateNewFolder, contentDescription = "新建文件夹")
-                }
-                IconButton(onClick = { filePicker.launch(arrayOf("*/*")) }, enabled = canWriteCurrent) {
-                    Icon(Icons.Default.Upload, contentDescription = "上传文件")
-                }
-                IconButton(onClick = { folderPicker.launch(null) }, enabled = canWriteCurrent) {
-                    Icon(Icons.Default.FolderOpen, contentDescription = "上传文件夹")
-                }
-                BadgedBox(
-                    badge = {
-                        if (attentionTransfers > 0) {
-                            Badge(
-                                containerColor = MaterialTheme.colorScheme.error,
-                                contentColor = MaterialTheme.colorScheme.onError
-                            ) {
-                                Text("!", fontWeight = FontWeight.Bold)
-                            }
-                        } else if (activeTransfers > 0) {
-                            Badge { Text(activeTransfers.toString()) }
-                        }
-                    }
+            // 顶部只有一条工具条：面包屑 + 排序/升降序 + 列表/卡片切换；新建与上传在右下角 FAB
+            if (!selectionMode) {
+                Surface(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 4.dp),
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.82f),
+                    tonalElevation = 1.dp
                 ) {
-                    IconButton(onClick = { viewModel.setShowTransferDialog(true) }) {
-                        Icon(
-                            Icons.Default.SwapVert,
-                            contentDescription = if (attentionTransfers > 0) {
-                                "传输任务，有 $attentionTransfers 个异常任务"
-                            } else {
-                                "传输任务"
-                            }
-                        )
-                    }
-                }
-            }
-            }
-
-            Surface(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 10.dp, vertical = 2.dp),
-                shape = RoundedCornerShape(14.dp),
-                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.78f)
-            ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 4.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                BreadcrumbRow(
-                    rootName = selectedRootName,
-                    path = state.path,
-                    onNavigate = { path ->
-                        saveCurrentScroll()
-                        viewModel.navigateTo(path)
-                    },
-                    onNavigateRoot = {
-                        saveCurrentScroll()
-                        viewModel.navigateToVirtualRoot()
-                    },
-                    modifier = Modifier.weight(1f)
-                )
-                Box {
-                    TextButton(
-                        onClick = { sortMenuExpanded = true },
-                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text(
-                            "排序: ${sortChipLabel(state.sort)}",
-                            maxLines = 1,
-                            style = MaterialTheme.typography.labelMedium
-                        )
-                        Icon(
-                            Icons.Default.ArrowDropDown,
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp)
-                        )
-                    }
-                    DropdownMenu(
-                        expanded = sortMenuExpanded,
-                        onDismissRequest = { sortMenuExpanded = false }
-                    ) {
-                        DropdownMenuItem(
-                            text = { Text("名称") },
-                            onClick = {
-                                sortMenuExpanded = false
-                                viewModel.updateSort("name")
-                            }
-                        )
-                        DropdownMenuItem(
-                            text = { Text("大小") },
-                            onClick = {
-                                sortMenuExpanded = false
-                                viewModel.updateSort("size")
-                            }
-                        )
-                        DropdownMenuItem(
-                            text = { Text("文件类型") },
-                            onClick = {
-                                sortMenuExpanded = false
-                                viewModel.updateSort("type")
-                            }
-                        )
-                        DropdownMenuItem(
-                            text = { Text("修改时间") },
-                            onClick = {
-                                sortMenuExpanded = false
-                                viewModel.updateSort("modified")
-                            }
-                        )
-                    }
-                }
-                IconButton(
-                    onClick = viewModel::toggleOrder,
-                    modifier = Modifier.size(40.dp)
-                ) {
-                    Icon(
-                        if (state.order == "asc") Icons.Default.ArrowUpward else Icons.Default.ArrowDownward,
-                        contentDescription = if (state.order == "asc") "升序，点击切换降序" else "降序，点击切换升序",
-                        modifier = Modifier.size(20.dp)
-                    )
-                }
-                IconButton(
-                    onClick = {
-                        val nextMode = if (viewMode == BrowserViewMode.LIST) {
-                            BrowserViewMode.GRID
-                        } else {
-                            BrowserViewMode.LIST
-                        }
-                        saveCurrentScroll()
-                        val nextKey = buildBrowseScrollKey(
-                            server = baseUrl,
-                            root = state.selectedRoot,
+                        BreadcrumbRow(
+                            rootName = selectedRootName,
                             path = state.path,
-                            keyword = state.keyword,
-                            scope = state.scope,
-                            sort = state.sort,
-                            order = state.order,
-                            mode = nextMode,
-                            fileType = state.fileType
+                            onNavigate = { path ->
+                                saveCurrentScroll()
+                                viewModel.navigateTo(path)
+                            },
+                            onNavigateRoot = {
+                                saveCurrentScroll()
+                                viewModel.navigateToVirtualRoot()
+                            },
+                            modifier = Modifier.weight(1f)
                         )
-                        viewModel.recordBrowserScroll(
-                            nextKey,
-                            ScrollAnchor(scrollUiState.firstVisibleIndex, 0)
-                        )
-                        viewModel.setBrowserViewMode(nextMode)
-                    },
-                    modifier = Modifier.size(40.dp)
-                ) {
-                    Icon(
-                        if (viewMode == BrowserViewMode.LIST) Icons.Default.GridView else Icons.AutoMirrored.Filled.ViewList,
-                        contentDescription = if (viewMode == BrowserViewMode.LIST) "切换为卡片视图" else "切换为列表视图",
-                        modifier = Modifier.size(20.dp)
-                    )
+                        Box {
+                            TextButton(
+                                onClick = { sortMenuExpanded = true },
+                                modifier = Modifier.height(36.dp),
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
+                            ) {
+                                Text(
+                                    sortChipLabel(state.sort),
+                                    maxLines = 1,
+                                    style = MaterialTheme.typography.labelLarge
+                                )
+                                Icon(
+                                    Icons.Default.ArrowDropDown,
+                                    contentDescription = "排序方式",
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                            DropdownMenu(
+                                expanded = sortMenuExpanded,
+                                onDismissRequest = { sortMenuExpanded = false }
+                            ) {
+                                SORT_OPTIONS.forEach { (value, label) ->
+                                    DropdownMenuItem(
+                                        text = { Text(label) },
+                                        trailingIcon = {
+                                            if (state.sort == value) {
+                                                Icon(
+                                                    Icons.Default.Check,
+                                                    contentDescription = "当前排序",
+                                                    tint = MaterialTheme.colorScheme.primary,
+                                                    modifier = Modifier.size(18.dp)
+                                                )
+                                            }
+                                        },
+                                        onClick = {
+                                            sortMenuExpanded = false
+                                            viewModel.updateSort(value)
+                                        }
+                                    )
+                                }
+                            }
+                        }
+                        IconButton(
+                            onClick = viewModel::toggleOrder,
+                            modifier = Modifier.size(36.dp)
+                        ) {
+                            Icon(
+                                if (state.order == "asc") Icons.Default.ArrowUpward else Icons.Default.ArrowDownward,
+                                contentDescription = if (state.order == "asc") "升序，点击切换降序" else "降序，点击切换升序",
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                        IconButton(
+                            onClick = {
+                                val nextMode = if (viewMode == BrowserViewMode.LIST) {
+                                    BrowserViewMode.GRID
+                                } else {
+                                    BrowserViewMode.LIST
+                                }
+                                saveCurrentScroll()
+                                val nextKey = buildBrowseScrollKey(
+                                    server = baseUrl,
+                                    root = state.selectedRoot,
+                                    path = state.path,
+                                    keyword = state.keyword,
+                                    scope = state.scope,
+                                    sort = state.sort,
+                                    order = state.order,
+                                    mode = nextMode,
+                                    fileType = state.fileType
+                                )
+                                viewModel.recordBrowserScroll(
+                                    nextKey,
+                                    ScrollAnchor(scrollUiState.firstVisibleIndex, 0)
+                                )
+                                viewModel.setBrowserViewMode(nextMode)
+                            },
+                            modifier = Modifier.size(36.dp)
+                        ) {
+                            Icon(
+                                if (viewMode == BrowserViewMode.LIST) Icons.Default.GridView else Icons.AutoMirrored.Filled.ViewList,
+                                contentDescription = if (viewMode == BrowserViewMode.LIST) "切换为卡片视图" else "切换为列表视图",
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    }
                 }
             }
-            }
 
-            if (showSearch) {
+            if (!selectionMode && showSearch) {
                 Surface(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -564,61 +668,6 @@ fun BrowserScreen(
                         viewModel.updateFileType(it)
                     }
                 )
-                }
-            }
-
-            if (selectionMode) {
-                val allSelected = selectableEntries.isNotEmpty() &&
-                    selectableEntries.all { browserSelectionKey(it) in selectedKeys }
-                val toggleSelectAll: () -> Unit = {
-                    selectedKeys = if (allSelected) {
-                        emptySet()
-                    } else {
-                        selectableEntries.map { browserSelectionKey(it) }.toSet()
-                    }
-                }
-                Surface(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 10.dp, vertical = 2.dp),
-                    shape = RoundedCornerShape(14.dp),
-                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.9f)
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 6.dp, vertical = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Checkbox(
-                            checked = allSelected,
-                            onCheckedChange = { toggleSelectAll() },
-                            enabled = selectableEntries.isNotEmpty()
-                        )
-                        Text(
-                            "全选（共 ${selectableEntries.size} 项）",
-                            style = MaterialTheme.typography.labelLarge,
-                            modifier = Modifier
-                                .weight(1f)
-                                .clickable(
-                                    enabled = selectableEntries.isNotEmpty(),
-                                    onClick = toggleSelectAll
-                                )
-                        )
-                        Button(
-                            onClick = { showBatchDeleteDialog = true },
-                            enabled = selectedEntries.isNotEmpty(),
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = MaterialTheme.colorScheme.error,
-                                contentColor = MaterialTheme.colorScheme.onError
-                            ),
-                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
-                        ) {
-                            Icon(Icons.Default.Delete, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text("删除")
-                        }
-                    }
                 }
             }
 
@@ -818,10 +867,10 @@ fun BrowserScreen(
                                 state = listState,
                                 modifier = Modifier.fillMaxSize(),
                                 contentPadding = PaddingValues(
-                                    start = 10.dp,
-                                    end = 10.dp,
+                                    start = 12.dp,
+                                    end = 12.dp,
                                     top = 6.dp,
-                                    bottom = 16.dp
+                                    bottom = if (canWriteCurrent && !selectionMode) 96.dp else 16.dp
                                 ),
                                 verticalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
@@ -832,15 +881,20 @@ fun BrowserScreen(
                                     val isSelected = selectionMode && browserSelectionKey(entry) in selectedKeys
                                     Card(
                                         modifier = Modifier.fillMaxWidth(),
-                                        shape = RoundedCornerShape(16.dp),
+                                        shape = RoundedCornerShape(14.dp),
                                         colors = CardDefaults.cardColors(
                                             containerColor = if (isSelected) {
-                                                MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.62f)
+                                                MaterialTheme.colorScheme.primaryContainer
                                             } else {
-                                                MaterialTheme.colorScheme.surface.copy(alpha = 0.88f)
+                                                MaterialTheme.colorScheme.surface.copy(alpha = 0.86f)
                                             }
                                         ),
-                                        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
+                                        border = if (isSelected) {
+                                            BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary)
+                                        } else {
+                                            null
+                                        },
+                                        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
                                     ) {
                                         FileRow(
                                             entry = entry,
@@ -961,10 +1015,10 @@ fun BrowserScreen(
                                 state = gridState,
                                 modifier = Modifier.fillMaxSize(),
                                 contentPadding = PaddingValues(
-                                    start = 10.dp,
-                                    end = 10.dp,
+                                    start = 12.dp,
+                                    end = 12.dp,
                                     top = 6.dp,
-                                    bottom = 16.dp
+                                    bottom = if (canWriteCurrent && !selectionMode) 96.dp else 16.dp
                                 ),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 verticalArrangement = Arrangement.spacedBy(8.dp)
@@ -1130,54 +1184,199 @@ private fun BreadcrumbRow(
     modifier: Modifier = Modifier
 ) {
     val segments = pathSegments(path)
+    val scrollState = rememberScrollState()
+    // 路径变化后滚动到最右侧，保证当前所在目录始终可见
+    LaunchedEffect(rootName, path, scrollState.maxValue) {
+        if (scrollState.maxValue > 0) {
+            scrollState.scrollTo(scrollState.maxValue)
+        }
+    }
     Row(
         modifier = modifier
-            .horizontalScroll(rememberScrollState())
-            .padding(horizontal = 4.dp),
+            .horizontalScroll(scrollState)
+            .padding(horizontal = 2.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        TextButton(
-            onClick = onNavigateRoot,
-            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
-        ) {
-            Text(
-                "/",
-                maxLines = 1,
-                fontWeight = FontWeight.Bold,
-                color = if (rootName == null) {
-                    MaterialTheme.colorScheme.primary
-                } else {
-                    MaterialTheme.colorScheme.onSurfaceVariant
-                }
-            )
-        }
+        BreadcrumbText(
+            text = "根目录",
+            active = rootName == null,
+            onClick = onNavigateRoot
+        )
         if (rootName != null) {
-            TextButton(
-                onClick = { onNavigate("") },
-                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp)
-            ) {
-                Text(
-                    rootName,
-                    maxLines = 1,
-                    fontWeight = FontWeight.Medium,
-                    color = MaterialTheme.colorScheme.primary
-                )
-            }
+            BreadcrumbChevron()
+            BreadcrumbText(
+                text = rootName,
+                active = segments.isEmpty(),
+                onClick = { onNavigate("") }
+            )
             var accumulated = ""
             segments.forEach { segment ->
                 accumulated = joinPath(accumulated, segment)
-                Text(
-                    "/",
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    style = MaterialTheme.typography.bodyMedium
+                val target = accumulated
+                BreadcrumbChevron()
+                BreadcrumbText(
+                    text = segment,
+                    active = target == path.trim('/'),
+                    onClick = { onNavigate(target) }
                 )
-                TextButton(
-                    onClick = { onNavigate(accumulated) },
-                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
-                ) {
-                    Text(segment, maxLines = 1)
-                }
             }
+        }
+    }
+}
+
+@Composable
+private fun BreadcrumbText(
+    text: String,
+    active: Boolean,
+    onClick: () -> Unit
+) {
+    Text(
+        text = text,
+        maxLines = 1,
+        style = MaterialTheme.typography.bodyMedium,
+        fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+        color = if (active) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.primary,
+        modifier = Modifier
+            .clip(RoundedCornerShape(8.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 6.dp, vertical = 6.dp)
+    )
+}
+
+@Composable
+private fun BreadcrumbChevron() {
+    Icon(
+        Icons.AutoMirrored.Filled.KeyboardArrowRight,
+        contentDescription = null,
+        tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f),
+        modifier = Modifier.size(14.dp)
+    )
+}
+
+/** 多选模式底部操作栏：只保留最主要的「删除所选」，拇指可达。 */
+@Composable
+private fun SelectionActionBar(
+    selectedCount: Int,
+    onDelete: () -> Unit
+) {
+    Surface(
+        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f),
+        tonalElevation = 3.dp,
+        shadowElevation = 12.dp
+    ) {
+        Button(
+            onClick = onDelete,
+            enabled = selectedCount > 0,
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(horizontal = 16.dp, vertical = 10.dp)
+                .height(50.dp),
+            shape = RoundedCornerShape(14.dp),
+            colors = ButtonDefaults.buttonColors(
+                containerColor = MaterialTheme.colorScheme.error,
+                contentColor = MaterialTheme.colorScheme.onError
+            )
+        ) {
+            Icon(Icons.Default.Delete, contentDescription = null, modifier = Modifier.size(18.dp))
+            Spacer(Modifier.width(8.dp))
+            Text(
+                if (selectedCount > 0) "删除所选（$selectedCount）" else "请选择要删除的条目",
+                fontWeight = FontWeight.SemiBold
+            )
+        }
+    }
+}
+
+/** 右下角可展开 FAB：新建文件夹 / 上传文件 / 上传文件夹。 */
+@Composable
+private fun CreateFab(
+    expanded: Boolean,
+    onToggle: () -> Unit,
+    onNewFolder: () -> Unit,
+    onUploadFiles: () -> Unit,
+    onUploadFolder: () -> Unit
+) {
+    val rotation by animateFloatAsState(
+        targetValue = if (expanded) 45f else 0f,
+        label = "createFabRotation"
+    )
+    Column(
+        horizontalAlignment = Alignment.End,
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        AnimatedVisibility(
+            visible = expanded,
+            enter = fadeIn() + slideInVertically { it / 3 },
+            exit = fadeOut() + slideOutVertically { it / 3 }
+        ) {
+            Column(
+                horizontalAlignment = Alignment.End,
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                FabAction(
+                    label = "新建文件夹",
+                    icon = Icons.Default.CreateNewFolder,
+                    onClick = onNewFolder
+                )
+                FabAction(
+                    label = "上传文件",
+                    icon = Icons.Default.Upload,
+                    onClick = onUploadFiles
+                )
+                FabAction(
+                    label = "上传文件夹",
+                    icon = Icons.Default.FolderOpen,
+                    onClick = onUploadFolder
+                )
+            }
+        }
+        FloatingActionButton(
+            onClick = onToggle,
+            containerColor = MaterialTheme.colorScheme.primary,
+            contentColor = MaterialTheme.colorScheme.onPrimary
+        ) {
+            Icon(
+                Icons.Default.Add,
+                contentDescription = if (expanded) "收起新建与上传" else "新建或上传",
+                modifier = Modifier.rotate(rotation)
+            )
+        }
+    }
+}
+
+@Composable
+private fun FabAction(
+    label: String,
+    icon: ImageVector,
+    onClick: () -> Unit
+) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier
+            .clip(RoundedCornerShape(14.dp))
+            .clickable(onClick = onClick)
+            .padding(start = 8.dp)
+    ) {
+        Surface(
+            shape = RoundedCornerShape(10.dp),
+            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f),
+            tonalElevation = 2.dp,
+            shadowElevation = 2.dp
+        ) {
+            Text(
+                label,
+                style = MaterialTheme.typography.labelLarge,
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
+            )
+        }
+        Spacer(Modifier.width(10.dp))
+        SmallFloatingActionButton(
+            onClick = onClick,
+            containerColor = MaterialTheme.colorScheme.secondaryContainer,
+            contentColor = MaterialTheme.colorScheme.onSecondaryContainer
+        ) {
+            Icon(icon, contentDescription = label, modifier = Modifier.size(20.dp))
         }
     }
 }
@@ -1365,7 +1564,7 @@ private fun FileRow(
                 onLongClick = onLongClick,
                 onClick = onClick
             )
-            .padding(horizontal = 14.dp, vertical = 10.dp),
+            .padding(start = 12.dp, end = 4.dp, top = 9.dp, bottom = 9.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         if (selectionMode) {
@@ -1373,12 +1572,12 @@ private fun FileRow(
                 checked = selected,
                 onCheckedChange = { if (selectable) onToggleSelect() },
                 enabled = selectable,
-                modifier = Modifier.padding(end = 4.dp)
+                modifier = Modifier.padding(end = 2.dp)
             )
         }
         Box(
             modifier = Modifier
-                .size(52.dp)
+                .size(46.dp)
                 .clip(RoundedCornerShape(10.dp))
                 .background(MaterialTheme.colorScheme.surfaceVariant),
             contentAlignment = Alignment.Center
@@ -1463,7 +1662,7 @@ private fun FileRow(
                 }
             }
         }
-        Spacer(Modifier.width(14.dp))
+        Spacer(Modifier.width(12.dp))
         Column(modifier = Modifier.weight(1f)) {
             Text(
                 entry.name,
@@ -1480,40 +1679,25 @@ private fun FileRow(
                     color = MaterialTheme.colorScheme.primary
                 )
             } else {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        entry.fileTypeLabel(),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1
-                    )
-                    if (!entry.isDirectory()) {
-                        Text(
-                            "  ·  ",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        Text(
-                            formatSize(entry.size),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1
-                        )
-                    }
-                    Text(
-                        "  ·  ",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Text(
-                        formatModifiedTime(entry.lastModified),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f, fill = false)
-                    )
-                }
+                // 一行元信息：类型 · 大小 · 简短日期（同年只显示 MM-dd，避免被截断成 "2026-..."）
+                Text(
+                    buildString {
+                        append(entry.fileTypeLabel())
+                        if (!entry.isDirectory()) {
+                            append(" · ")
+                            append(formatSize(entry.size))
+                        }
+                        val shortDate = formatModifiedShort(entry.lastModified)
+                        if (shortDate.isNotEmpty()) {
+                            append(" · ")
+                            append(shortDate)
+                        }
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
             }
             if (isCrossRoot) {
                 Text(
@@ -1609,21 +1793,29 @@ private fun FileCard(
                 append(" · ")
                 append(formatSize(entry.size))
             }
-            append(" · ")
-            append(formatModifiedTime(entry.lastModified))
+            val shortDate = formatModifiedShort(entry.lastModified)
+            if (shortDate.isNotEmpty()) {
+                append(" · ")
+                append(shortDate)
+            }
         }
     }
     Card(
         modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(16.dp),
+        shape = RoundedCornerShape(14.dp),
         colors = CardDefaults.cardColors(
             containerColor = if (selected) {
-                MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.62f)
+                MaterialTheme.colorScheme.primaryContainer
             } else {
-                MaterialTheme.colorScheme.surface.copy(alpha = 0.88f)
+                MaterialTheme.colorScheme.surface.copy(alpha = 0.86f)
             }
         ),
-        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
+        border = if (selected) {
+            BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary)
+        } else {
+            null
+        },
+        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
     ) {
         Column(
             modifier = Modifier
@@ -2320,6 +2512,13 @@ private fun scopeChipLabel(scope: String): String = when (scope) {
     "all" -> "全部目录"
     else -> "当前目录"
 }
+
+private val SORT_OPTIONS = listOf(
+    "name" to "名称",
+    "size" to "大小",
+    "type" to "文件类型",
+    "modified" to "修改时间"
+)
 
 private fun sortChipLabel(sort: String): String = when (sort) {
     "size" -> "大小"
