@@ -313,11 +313,13 @@ export const adminApi = {
     return request('shares')
   },
 
-  createShare(root, path, ttlSeconds) {
+  createShare(root, path, ttlSeconds, password) {
+    const payload = { root, path, ttlSeconds }
+    if (password) payload.password = password
     return request('shares', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ root, path, ttlSeconds })
+      body: JSON.stringify(payload)
     })
   },
 

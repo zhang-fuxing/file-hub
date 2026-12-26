@@ -44,6 +44,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -632,6 +633,8 @@ private fun SharesTab(state: AppState, shareEntry: FileEntry?) {
     var creating by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     var copiedCode by remember { mutableStateOf<String?>(null) }
+    var password by remember { mutableStateOf("") }
+    var createdNotice by remember { mutableStateOf<String?>(null) }
     var ttlSeconds by remember { mutableStateOf<Long?>(7L * 24 * 3600) }
     val ttlOptions = listOf<Pair<String, Long?>>(
         "默认有效期" to null,
@@ -673,19 +676,44 @@ private fun SharesTab(state: AppState, shareEntry: FileEntry?) {
                     )
                 }
             }
+            OutlinedTextField(
+                value = password,
+                onValueChange = {
+                    password = it
+                    error = null
+                    createdNotice = null
+                },
+                label = { Text("提取密码（可选）") },
+                placeholder = { Text("留空无需密码；4-64 位") },
+                singleLine = true,
+                enabled = !creating,
+                modifier = Modifier.fillMaxWidth()
+            )
         }
         Button(
             enabled = !creating && shareEntry != null,
             onClick = {
                 val entry = shareEntry ?: return@Button
+                val chosen = password
+                if (chosen.isNotEmpty() && chosen.length !in 4..64) {
+                    error = "提取密码长度需为 4-64 位，留空则无需密码"
+                    return@Button
+                }
                 creating = true
                 error = null
+                createdNotice = null
                 scope.launch {
-                    val result = state.createShareLink(entry, ttlSeconds)
+                    val result = state.createShareLink(entry, ttlSeconds, chosen)
                     creating = false
                     result.onSuccess { created ->
                         copyTextToClipboard(created.url)
                         copiedCode = created.code
+                        createdNotice = if (created.passwordProtected) {
+                            "已创建并复制链接，提取密码：$chosen"
+                        } else {
+                            "已创建并复制链接"
+                        }
+                        password = ""
                         refresh()
                     }.onFailure { error = it.message ?: "创建分享失败" }
                 }
@@ -699,6 +727,9 @@ private fun SharesTab(state: AppState, shareEntry: FileEntry?) {
         }
         if (!error.isNullOrBlank()) {
             Text(error ?: "", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+        }
+        if (createdNotice != null) {
+            Text(createdNotice ?: "", color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.bodySmall)
         }
         if (loading) {
             Box(Modifier.fillMaxWidth().height(140.dp), contentAlignment = Alignment.Center) {
@@ -720,7 +751,7 @@ private fun SharesTab(state: AppState, shareEntry: FileEntry?) {
                                 overflow = TextOverflow.Ellipsis
                             )
                         }
-                        val expireText = when {
+                        val expireText = (if (share.passwordProtected) "密码保护 · " else "") + when {
                             share.expired -> "已过期"
                             share.expireAt != null -> "有效期至 ${formatModifiedTime(share.expireAt)}"
                             else -> "长期有效"

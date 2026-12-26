@@ -2,7 +2,7 @@
 
 > 面向后续接手本仓库的 AI / 开发者。**请先读完本文，再按“按任务找文件”只读相关文件，不要先全仓库扫描。**
 >
-> 本文以 2026-12-26 的代码状态为准：后端 `0.0.1`（Spring Boot `4.2.1` / Java 21），Android 客户端 `1.27.0`（versionCode `31`），桌面客户端 `1.1.0`。
+> 本文以 2026-12-26 的代码状态为准：后端 `0.0.1`（Spring Boot `4.2.1` / Java 21），Android 客户端 `1.28.0`（versionCode `32`），桌面客户端 `1.2.0`。
 
 ---
 
@@ -65,7 +65,7 @@ FileHub（原名 `download-service`，已重命名并迁移）不是一个单纯
 | 多选批量打包下载（ZIP） | ✅ 流式打包 | ✅ | ✅ 保存到系统下载目录 / 本机下载目录 |
 | 回收站（移入/还原/永久删除/清空/过期清理） | ✅ `.file-hub/trash` | ✅ 回收站弹窗 | ✅ 更多菜单 → 回收站（安卓端底部操作栏/弹窗、桌面端工具中心） |
 | 收藏（服务端按登录用户隔离） | ✅ | ✅ 侧栏收藏 | ✅ 更多菜单收藏 + 我的收藏列表 |
-| 分享链接管理（创建/复制/撤销/列表） | ✅ | ✅ 分享弹窗 | ✅ 更多菜单分享 + 工具中心分享管理 |
+| 分享链接管理（创建/复制/撤销/列表/可选提取密码） | ✅ 密码分享解锁接口与解锁页 | ✅ 分享弹窗输入密码与「密码保护」标记 | ✅ 分享面板输入密码与「密码保护」标记 |
 | 客户端检查更新（版本对比 + 下载安装） | ✅ `metadata/updates` | ✅ 更新管理 | ✅ 启动检查 + 更多菜单检查更新（桌面端工具中心） |
 | 音频播放 / 文本预览 / PDF 等外部打开 | — | — | ✅ 安卓端内置音频播放器、文本预览、外部文档交给系统应用；桌面端文本预览 + 系统默认应用打开 |
 | 审计日志（登录/文件/回收站/分享/用户权限/更新发布） | ✅ `audit_log` 表 + `GET/DELETE /api/admin/audit` | ✅ 顶栏「审计」弹窗（筛选、分页、清空） | —（管理功能仅 Web） |
@@ -344,6 +344,7 @@ Android 客户端（用户对交互有明确要求）：
 - **回收站**（`TrashService`，文件 `根/.file-hub/trash/<id>/payload`，元数据主存储在 `trash_item` 表并同步写 `meta.json` 作降级备份，ID 形如 `yyyyMMdd-HHmmss-<6hex>`）：单删/批量删除改为经 `trashService.delete`，默认移入回收站（`file-hub.trash.enabled=true`、`retention-days=7`，关闭时退回直接删除）；`GET /api/admin/trash` 按 DELETE 权限过滤，`POST /{id}/restore` 需 WRITE（原位置已存在 409；父目录缺失自动重建），`DELETE /{id}` 需 DELETE，`POST /empty {root}` 需 DELETE。过期清理在 list/delete 时惰性执行。还原/删除后缩略图元数据同步清理。
 - **收藏**（`FavoriteService`，保存在元数据库 `favorite` 表；旧 JSON 文件 `./metadata/favorites.json` 可配 `file-hub.favorites.file` / `FILE_HUB_FAVORITES_FILE` 仅作首次导入源）：按登录用户名隔离（认证关闭共用 `default`），`GET/POST /api/admin/favorites`、`DELETE /api/admin/favorites?root=&path=`，去重幂等，不能收藏共享目录根；原子写（临时文件+移动）。
 - **分享管理**（`ShareController`）：`GET/POST /api/admin/shares`（POST 201，仅文件可分享，目录 400，`ttlSeconds` 受 `expire.max-ttl` 限制）、`DELETE /api/admin/shares/{code}`；URL 由 `file-hub.base-url` 或当前请求拼 `/d/{code}`。
+- **分享密码保护**（`SharePasswordService` + `ShareAccessController` + `DownloadController`）：`POST /api/admin/shares` 支持可选 `password`（4-64 位，PBKDF2 哈希存 `download_link.password_hash`，schema v6 补列），`ShareView` 返回 `passwordProtected` 布尔值，绝不回显密码/哈希；`POST /api/shares/{code}/unlock` 为免登录白名单接口（`AuthFilter` 仅放行 `/api/shares/*/unlock`），校验通过签发 HMAC 令牌（`file-hub.share.token-secret` 留空则启动随机生成；`unlock-ttl` 默认 30m 且不超过分享过期时间）并写 `fh_share_<code>` HttpOnly/SameSite=Lax Cookie，`Path=contextPath + /d/{code}`；同一 IP 对同一分享失败 5 次锁定 5 分钟返回 429。`/d/{code}` 与 `HEAD` 对带密码分享校验 Cookie、`?token=` 或 `X-Share-Token`：浏览器 `Accept` 含 `text/html` 时返回 `share-unlock.html` 解锁页，其余返回 401 `SHARE_PASSWORD_REQUIRED`；令牌绑定短码，不能跨分享使用。审计动作 `SHARE_CREATE`（detail 含 `password=yes/no`）、`SHARE_UNLOCK`。测试见 `SharePasswordApiTest`。
 - **客户端更新**：元数据 `metadata/updates/<platform>.json`，资源 `metadata/updates/<platform>/<fileName>`；目录由 `file-hub.updates.directory` 配置（默认 `./metadata/updates`，环境变量 `FILE_HUB_UPDATES_DIR`）；`platform` 正则 `[a-z0-9][a-z0-9_-]{0,31}`（安卓用 `android`，桌面端按系统用 `windows`/`linux`/`macos`）。公开接口 `GET /api/app-updates/{platform}`（无更新 404）与 `/download`（`AuthFilter` 放行 `/api/app-updates/`）；管理接口 `GET /api/admin/app-updates`、`PUT /api/admin/app-updates/{platform}`（原始请求体 + 查询参数 `versionName/versionCode/notes/fileName`，写入 SHA-256 与大小，替换旧文件名）、`PUT .../meta`、`DELETE .../{platform}`。**发布新版本只需把资源与元数据放进配置的目录（或 Web 更新管理上传）**，客户端比较 `versionCode` 后提示下载；安卓下载到 `filesDir/updates` 经 FileProvider 安装（Manifest 已声明 `REQUEST_INSTALL_PACKAGES` 与 `${applicationId}.fileprovider`，`res/xml/file_paths.xml`），桌面端下载到临时目录后调用系统默认方式运行安装包。升级客户端版本时要同步改 `android-client/app/build.gradle.kts`（`versionName/versionCode`）与 `desktop-client/build.gradle.kts`/`util/AppVersion.kt`。
 - **客户端上传冲突**：409 时任务进入 `CONFLICT`，三端（Web/Android/桌面）统一提供「保留两者」（自动改名为 `name (1).ext` 并递增后重试）、「覆盖」、「跳过/取消」。
 - **安卓端预览**：点击音频进入内置 ExoPlayer 音频播放页（MediaTarget.AudioPlayer），文本/Markdown/代码进入 `TextPreviewScreen`（拉取前 512 KB 以 UTF-8 显示，可选中复制），PDF/Office 进入 `DocumentPreviewScreen` 下载到 `cacheDir/preview` 后用 FileProvider 交给系统应用打开。桌面端文本预览走 `TextPreviewDialog`，音频/外部文档下载到临时目录后由 `Desktop.open` 打开。**新增 MediaTarget 分支时记得在 `MainActivity.kt` 的 overlay `when` 中补上并保持 BrowserScreen 不重建。**
@@ -456,7 +457,7 @@ Android 客户端（用户对交互有明确要求）：
 
 最低验收：
 
-1. 改后端：`mvn clean test`（默认 96 个：12 个 Redis 跳过、84 个通过，0 失败）；动到 Redis 或存储层时再用 Redis 跑全量，确认 Redis 相关测试全部执行（本机未安装 ffmpeg 时 `FfmpegFrameExtractorTest` 自动跳过）；改认证/权限必须跑 `AuthApiTest`（含公钥绑定与挑战登录测试 `publicKeyEnrollmentAndChallengeLoginWork`）。本地 `application.yml` 若把 `file-hub.auth.enabled` 改为 `true`，跑旧测试时可临时设置环境变量 `FILE_HUB_AUTH_ENABLED=false` 保持开放模式基线。
+1. 改后端：`mvn clean test`（默认 129 个：11 个 Redis + 2 个 PostgreSQL 条件测试跳过、116 个通过，0 失败）；动到 Redis 或存储层时再用 Redis 跑全量，确认 Redis 相关测试全部执行（本机未安装 ffmpeg 时 `FfmpegFrameExtractorTest` 自动跳过）；改认证/权限必须跑 `AuthApiTest`（含公钥绑定与挑战登录测试 `publicKeyEnrollmentAndChallengeLoginWork`）。本地 `application.yml` 若把 `file-hub.auth.enabled` 改为 `true`，跑旧测试时可临时设置环境变量 `FILE_HUB_AUTH_ENABLED=false` 保持开放模式基线。
 2. 改前端：`cd frontend && npm run build`，检查静态资源生成，再 `mvn package -DskipTests`；页面冒烟（电脑 + 手机视口，至少检查分页/虚拟滚动/搜索/卡片切换/上传队列）。
 3. 改 Android：`gradlew clean :app:testDebugUnitTest :app:lintDebug :app:assembleDebug`，Lint 0 errors 0 warnings；用 `aapt dump badging` 核对包名、版本、入口 Activity；涉及媒体/手势/返回键要真机或模拟器手动验证。
 4. 涉及打包/代理/动态目录/上传完成/缩略图删除等跨模块行为，补对应集成测试，不靠只测单个 Service。

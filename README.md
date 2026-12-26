@@ -222,6 +222,8 @@ export ANDROID_HOME=/path/to/android-sdk
 | `file-hub.favorites.file` | 旧收藏 JSON 文件；统一元数据库 `favorite` 表为空时自动导入（原文件保留）；环境变量 `FILE_HUB_FAVORITES_FILE` | `./metadata/favorites.json` |
 | `file-hub.audit.enabled` / `file-hub.audit.retention-days` | 是否记录审计日志与保留天数（`<=0` 表示永久保留不自动清理）；环境变量 `FILE_HUB_AUDIT_ENABLED` / `FILE_HUB_AUDIT_RETENTION_DAYS` | `true` / `90` |
 | `file-hub.storage.cache-seconds` | 存储面板统计结果缓存秒数（`refresh=true` 时强制重算）；环境变量 `FILE_HUB_STORAGE_CACHE_SECONDS` | `60` |
+| `file-hub.share.token-secret` | 密码保护分享的解锁令牌 HMAC 密钥；留空时每次启动随机生成（重启后已解锁的令牌失效，需重新输入密码）；环境变量 `FILE_HUB_SHARE_TOKEN_SECRET` | 空 |
+| `file-hub.share.unlock-ttl` | 输入提取密码后签发访问令牌的有效期（不超过分享本身过期时间）；环境变量 `FILE_HUB_SHARE_UNLOCK_TTL` | `30m` |
 | `file-hub.updates.directory` | 客户端自动更新的元数据与资源目录：元数据 `<platform>.json`，资源 `<platform>/<fileName>`；环境变量 `FILE_HUB_UPDATES_DIR` | `./metadata/updates` |
 
 服务端与代理相关的固定配置（`application.yml`）：
@@ -639,7 +641,12 @@ java -jar target/file-hub-0.0.1.jar --spring.main.web-application-type=none \
 
 - **重命名 / 移动到 / 复制到 / ZIP 打包下载**：Web、Android、桌面客户端均已接入；打包下载由服务端流式生成 ZIP（不落临时文件），多选后在客户端保存到系统下载目录。
 - **回收站**：删除默认移入服务端 `根/.file-hub/trash/<id>`，在客户端「回收站」中可还原（原位置已存在会提示冲突）、永久删除或清空；过期条目在查询/删除时自动清理。关闭 `file-hub.trash.enabled` 后恢复直接删除。
-- **收藏与分享管理**：收藏按登录用户隔离；分享链接可设置有效期并随时撤销。
+- **收藏与分享管理**：收藏按登录用户隔离；分享链接可设置有效期、可选提取密码（4-64 位，PBKDF2 哈希入库）并随时撤销。
+- **分享链接密码保护**：创建分享时传 `password`（Web 分享弹窗 / 安卓与桌面端分享面板均提供「提取密码（可选）」输入框，留空则无需密码）；列表与返回体用 `passwordProtected` 标记，不返回哈希。
+  - 访问 `/d/{code}`（含 `HEAD`）时若未携带有效令牌：浏览器（`Accept` 含 `text/html`）显示解锁页输入密码；API/客户端返回 `401` JSON `{"code":"SHARE_PASSWORD_REQUIRED",...}`。
+  - `POST /api/shares/{code}/unlock`（免登录）提交 `{"password":"..."}`：成功返回 `{"token","expiresAt"}` 并写入 `HttpOnly`、`SameSite=Lax`、`Path=/d/{code}` 的 `fh_share_<code>` Cookie；密码错误返回 `401 SHARE_PASSWORD_INVALID`，同一 IP 对同一分享连续失败 5 次后锁定 5 分钟（`429 TOO_MANY_ATTEMPTS`）。
+  - 下载请求可携带 `Cookie`、`?token=...` 或 `X-Share-Token` 请求头；令牌为 HMAC-SHA256 签名（绑定 `code` 与过期时间），无需服务端存储，过期后重新输入密码即可。
+  - 解锁成功/失败写入审计日志 `SHARE_UNLOCK`（`SUCCESS` / `DENIED`）。
 - **客户端自动更新**：把安装包与元数据放到 `file-hub.updates.directory`（默认 `./metadata/updates`，推荐直接通过 Web 管理页「客户端更新」上传，或调用 `PUT /api/admin/app-updates/{platform}`）。目录结构：
 
 ```

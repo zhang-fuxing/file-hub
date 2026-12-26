@@ -1526,10 +1526,11 @@ class AppState(
         onFailure = { Result.failure(mapFailure(it)) }
     )
 
-    suspend fun createShareLink(entry: FileEntry, ttlSeconds: Long?): Result<ShareItem> {
+    suspend fun createShareLink(entry: FileEntry, ttlSeconds: Long?, password: String? = null): Result<ShareItem> {
         if (entry.isDirectory()) return Result.failure(IllegalArgumentException("仅支持分享文件，暂不支持分享文件夹"))
+        val sharePassword = password?.takeIf { it.isNotBlank() }
         val result = runCatching {
-            apiCall { createShare(CreateShareRequest(entry.root, entry.path, ttlSeconds)) }
+            apiCall { createShare(CreateShareRequest(entry.root, entry.path, ttlSeconds, sharePassword)) }
         }.fold(
             onSuccess = { Result.success(it) },
             onFailure = { Result.failure(mapFailure(it)) }

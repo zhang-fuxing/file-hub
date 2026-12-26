@@ -17,12 +17,14 @@ public class JdbcDownloadLinkStore implements DownloadLinkStore {
 
     private static final String INSERT_SQL = """
             INSERT INTO download_link
-                (code, root, rel_path, file_name, content_type, md5, file_size, created_at, expire_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                (code, root, rel_path, file_name, content_type, md5, file_size, created_at, expire_at,
+                 password_hash)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """;
 
     private static final String SELECT_SQL = """
-            SELECT code, root, rel_path, file_name, content_type, md5, file_size, created_at, expire_at
+            SELECT code, root, rel_path, file_name, content_type, md5, file_size, created_at, expire_at,
+                   password_hash
             FROM download_link
             WHERE code = ?
             """;
@@ -45,7 +47,8 @@ public class JdbcDownloadLinkStore implements DownloadLinkStore {
                     link.md5(),
                     link.fileSize(),
                     link.createdAt().toEpochMilli(),
-                    link.expireAt().toEpochMilli());
+                    link.expireAt().toEpochMilli(),
+                    link.passwordHash());
             return true;
         } catch (DataAccessException e) {
             // 不同数据库的主键冲突异常翻译不完全一致，以短码是否已存在判定冲突
@@ -67,14 +70,16 @@ public class JdbcDownloadLinkStore implements DownloadLinkStore {
                 rs.getString("md5"),
                 rs.getLong("file_size"),
                 Instant.ofEpochMilli(rs.getLong("created_at")),
-                Instant.ofEpochMilli(rs.getLong("expire_at"))), code);
+                Instant.ofEpochMilli(rs.getLong("expire_at")),
+                rs.getString("password_hash")), code);
         return links.stream().findFirst();
     }
 
     @Override
     public List<DownloadLink> findAll() {
         return jdbcTemplate.query("""
-                SELECT code, root, rel_path, file_name, content_type, md5, file_size, created_at, expire_at
+                SELECT code, root, rel_path, file_name, content_type, md5, file_size, created_at, expire_at,
+                       password_hash
                 FROM download_link
                 ORDER BY created_at DESC
                 """, (rs, rowNum) -> new DownloadLink(
@@ -86,7 +91,8 @@ public class JdbcDownloadLinkStore implements DownloadLinkStore {
                 rs.getString("md5"),
                 rs.getLong("file_size"),
                 Instant.ofEpochMilli(rs.getLong("created_at")),
-                Instant.ofEpochMilli(rs.getLong("expire_at"))));
+                Instant.ofEpochMilli(rs.getLong("expire_at")),
+                rs.getString("password_hash")));
     }
 
     @Override

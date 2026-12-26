@@ -404,6 +404,7 @@ fun ShareDialog(
     var creating by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     var ttlSeconds by remember { mutableStateOf<Long?>(7L * 24 * 3600) }
+    var password by remember { mutableStateOf("") }
     val ttlOptions = listOf(
         "默认有效期" to null,
         "1 天" to 24L * 3600,
@@ -456,15 +457,40 @@ fun ShareDialog(
                             )
                         }
                     }
+                    OutlinedTextField(
+                        value = password,
+                        onValueChange = {
+                            password = it
+                            error = null
+                        },
+                        label = { Text("提取密码（可选）") },
+                        placeholder = { Text("留空无需密码；4-64 位") },
+                        singleLine = true,
+                        enabled = !creating,
+                        modifier = Modifier.fillMaxWidth()
+                    )
                     Button(
                         enabled = !creating,
                         onClick = {
+                            val chosen = password
+                            if (chosen.isNotEmpty() && chosen.length !in 4..64) {
+                                error = "提取密码长度需为 4-64 位，留空则无需密码"
+                                return@Button
+                            }
                             creating = true
                             error = null
-                            viewModel.createShareLink(entry, ttlSeconds) { result ->
+                            viewModel.createShareLink(entry, ttlSeconds, chosen) { result ->
                                 creating = false
                                 result.onSuccess { created ->
-                                    copyUrl(created.url)
+                                    val manager = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                    manager?.setPrimaryClip(ClipData.newPlainText("share-link", created.url))
+                                    val tip = if (created.passwordProtected) {
+                                        "已创建并复制链接，提取密码：$chosen"
+                                    } else {
+                                        "已创建并复制链接"
+                                    }
+                                    Toast.makeText(context, tip, Toast.LENGTH_LONG).show()
+                                    password = ""
                                     refresh()
                                 }.onFailure { error = it.message ?: "创建分享失败" }
                             }
@@ -524,7 +550,7 @@ fun ShareDialog(
                                         maxLines = 2,
                                         overflow = TextOverflow.Ellipsis
                                     )
-                                    val expireText = when {
+                                    val expireText = (if (share.passwordProtected) "密码保护 · " else "") + when {
                                         share.expired -> "已过期"
                                         share.expireAt != null -> "有效期至 ${formatModifiedTime(share.expireAt)}"
                                         else -> "长期有效"

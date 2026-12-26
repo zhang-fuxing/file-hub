@@ -1718,14 +1718,20 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun createShareLink(entry: FileEntry, ttlSeconds: Long?, onResult: (Result<ShareItem>) -> Unit) {
+    fun createShareLink(
+        entry: FileEntry,
+        ttlSeconds: Long?,
+        password: String? = null,
+        onResult: (Result<ShareItem>) -> Unit
+    ) {
         if (entry.isDirectory()) {
             onResult(Result.failure(IllegalArgumentException("仅支持分享文件，暂不支持分享文件夹")))
             return
         }
+        val sharePassword = password?.takeIf { it.isNotBlank() }
         viewModelScope.launch {
             val result = runCatching {
-                apiCall { createShare(CreateShareRequest(entry.root, entry.path, ttlSeconds)) }
+                apiCall { createShare(CreateShareRequest(entry.root, entry.path, ttlSeconds, sharePassword)) }
             }.fold(
                 onSuccess = { Result.success(it) },
                 onFailure = { Result.failure(mapFailure(it)) }

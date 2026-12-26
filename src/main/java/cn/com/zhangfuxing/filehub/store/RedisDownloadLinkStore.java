@@ -29,6 +29,7 @@ public class RedisDownloadLinkStore implements DownloadLinkStore {
     private static final String F_FILE_SIZE = "fileSize";
     private static final String F_CREATED_AT = "createdAt";
     private static final String F_EXPIRE_AT = "expireAt";
+    private static final String F_PASSWORD_HASH = "passwordHash";
 
     private static final String SAVE_SCRIPT_TEXT = """
             if redis.call('EXISTS', KEYS[1]) == 1 then
@@ -85,6 +86,7 @@ public class RedisDownloadLinkStore implements DownloadLinkStore {
         addPair(args, F_FILE_SIZE, Long.toString(link.fileSize()));
         addPair(args, F_CREATED_AT, Long.toString(link.createdAt().toEpochMilli()));
         addPair(args, F_EXPIRE_AT, Long.toString(link.expireAt().toEpochMilli()));
+        addPair(args, F_PASSWORD_HASH, link.passwordHash());
         args.add(link.code());
         args.add(Long.toString(link.expireAt().toEpochMilli()));
         Long result = redisTemplate.execute(SAVE_SCRIPT,
@@ -116,7 +118,8 @@ public class RedisDownloadLinkStore implements DownloadLinkStore {
                     emptyToNull(value(entries, F_MD5)),
                     Long.parseLong(value(entries, F_FILE_SIZE)),
                     Instant.ofEpochMilli(Long.parseLong(value(entries, F_CREATED_AT))),
-                    Instant.ofEpochMilli(Long.parseLong(expireAtRaw)));
+                    Instant.ofEpochMilli(Long.parseLong(expireAtRaw)),
+                    emptyToNull(value(entries, F_PASSWORD_HASH)));
             return Optional.of(link);
         } catch (RuntimeException e) {
             log.warn("Redis 中下载记录格式非法，code={}", code, e);

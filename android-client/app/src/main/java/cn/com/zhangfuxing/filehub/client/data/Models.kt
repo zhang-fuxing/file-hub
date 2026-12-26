@@ -289,13 +289,15 @@ data class ShareItem(
     val size: Long = 0L,
     val createdAt: String? = null,
     val expireAt: String? = null,
-    val expired: Boolean = false
+    val expired: Boolean = false,
+    val passwordProtected: Boolean = false
 )
 
 data class CreateShareRequest(
     val root: String,
     val path: String,
-    val ttlSeconds: Long? = null
+    val ttlSeconds: Long? = null,
+    val password: String? = null
 )
 
 data class AppUpdateInfo(

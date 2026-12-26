@@ -140,6 +140,13 @@ file-hub:
   storage:
     cache-seconds: ${FILE_HUB_STORAGE_CACHE_SECONDS:60}
 
+  # 分享链接：密码保护分享解锁令牌的签发配置
+  share:
+    # HMAC 密钥；留空时每次启动随机生成（重启后已解锁的令牌失效，需重新输入密码）
+    token-secret: ${FILE_HUB_SHARE_TOKEN_SECRET:}
+    # 输入提取密码后访问令牌有效期，且不超过分享本身过期时间
+    unlock-ttl: ${FILE_HUB_SHARE_UNLOCK_TTL:30m}
+
   # 缩略图/视频封面持久化：JPEG 文件与 SQLite 元数据保存在 directory 下：
   # 图片缩略图 -> images/ + image-metadata.db；视频封面 -> covers/ + metadata.db；
   # 与原文件大小/修改时间比对，未变化时不再重复生成

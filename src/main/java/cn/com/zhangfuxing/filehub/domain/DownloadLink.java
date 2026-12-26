@@ -11,5 +11,10 @@ public record DownloadLink(
         String md5,
         long fileSize,
         Instant createdAt,
-        Instant expireAt) {
+        Instant expireAt,
+        String passwordHash) {
+
+    public boolean passwordProtected() {
+        return passwordHash != null && !passwordHash.isBlank();
+    }
 }

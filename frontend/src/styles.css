@@ -3219,6 +3219,16 @@ button {
   font-weight: 600;
 }
 
+.share-protected {
+  margin-left: 6px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: #e0ecff;
+  color: #1d4ed8;
+  font-size: 11px;
+  font-weight: 600;
+}
+
 .trash-toolbar {
   display: flex;
   align-items: flex-start;

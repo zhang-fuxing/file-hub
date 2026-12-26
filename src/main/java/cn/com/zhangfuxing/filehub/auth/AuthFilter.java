@@ -51,6 +51,10 @@ public class AuthFilter extends OncePerRequestFilter {
         if (path.startsWith("/d/") || path.equals("/api/download-links") || path.startsWith("/api/download-links/")) {
             return true;
         }
+        // 密码保护分享的解锁接口：校验提取密码后签发限时令牌，无需登录
+        if (path.startsWith("/api/shares/") && path.endsWith("/unlock")) {
+            return true;
+        }
         return false;
     }
 

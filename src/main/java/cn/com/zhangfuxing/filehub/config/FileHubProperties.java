@@ -52,6 +52,8 @@ public class FileHubProperties {
 
     private Storage storage = new Storage();
 
+    private Share share = new Share();
+
     public String getBaseUrl() {
         return baseUrl;
     }
@@ -204,6 +206,14 @@ public class FileHubProperties {
         this.storage = storage;
     }
 
+    public Share getShare() {
+        return share;
+    }
+
+    public void setShare(Share share) {
+        this.share = share;
+    }
+
     /**
      * 审计日志：记录登录、文件变更、回收站、分享、用户/权限与更新发布等关键操作。
      */
@@ -244,6 +254,34 @@ public class FileHubProperties {
 
         public void setCacheSeconds(int cacheSeconds) {
             this.cacheSeconds = cacheSeconds;
+        }
+    }
+
+    /**
+     * 分享链接：密码保护分享的解锁令牌签发与有效期配置。
+     */
+    public static class Share {
+
+        /** 解锁令牌 HMAC 密钥；留空时启动随机生成（重启后已签发令牌失效）。 */
+        private String tokenSecret = "";
+
+        /** 输入提取密码后签发的访问令牌有效期，且不超过分享本身过期时间。 */
+        private Duration unlockTtl = Duration.ofMinutes(30);
+
+        public String getTokenSecret() {
+            return tokenSecret;
+        }
+
+        public void setTokenSecret(String tokenSecret) {
+            this.tokenSecret = tokenSecret;
+        }
+
+        public Duration getUnlockTtl() {
+            return unlockTtl;
+        }
+
+        public void setUnlockTtl(Duration unlockTtl) {
+            this.unlockTtl = unlockTtl;
         }
     }
 

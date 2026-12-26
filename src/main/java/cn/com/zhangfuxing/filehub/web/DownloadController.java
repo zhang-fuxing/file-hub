@@ -4,6 +4,9 @@ import cn.com.zhangfuxing.filehub.domain.DownloadLink;
 import cn.com.zhangfuxing.filehub.domain.DownloadTarget;
 import cn.com.zhangfuxing.filehub.service.DownloadLinkService;
 import cn.com.zhangfuxing.filehub.service.DownloadStreamer;
+import cn.com.zhangfuxing.filehub.service.SharePasswordService;
+import jakarta.servlet.http.Cookie;
+import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import org.springframework.http.CacheControl;
 import org.springframework.http.ContentDisposition;
@@ -19,9 +22,12 @@ import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestMethod;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 import java.io.IOException;
+import java.io.InputStream;
+import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.time.ZonedDateTime;
@@ -33,18 +39,39 @@ import java.util.List;
 public class DownloadController {
 
     private static final MediaType DEFAULT_MEDIA_TYPE = MediaType.APPLICATION_OCTET_STREAM;
+    private static final String UNLOCK_PAGE_RESOURCE = "/share-unlock.html";
+    private static final String FILE_NAME_PLACEHOLDER = "{{fileName}}";
+    private static final String PASSWORD_REQUIRED_CODE = "SHARE_PASSWORD_REQUIRED";
+    private static final String PASSWORD_REQUIRED_MESSAGE = "该分享已设置提取密码，请先输入提取密码";
 
     private final DownloadLinkService service;
 
     private final DownloadStreamer streamer;
 
-    public DownloadController(DownloadLinkService service, DownloadStreamer streamer) {
+    private final SharePasswordService sharePasswordService;
+
+    private final String unlockPageTemplate;
+
+    public DownloadController(DownloadLinkService service, DownloadStreamer streamer,
+                              SharePasswordService sharePasswordService) {
         this.service = service;
         this.streamer = streamer;
+        this.sharePasswordService = sharePasswordService;
+        this.unlockPageTemplate = loadUnlockPageTemplate();
     }
 
     @RequestMapping(path = "/d/{code}", method = RequestMethod.HEAD)
-    public ResponseEntity<Void> head(@PathVariable String code) {
+    public ResponseEntity<Void> head(@PathVariable String code,
+                                     @RequestHeader(value = "X-Share-Token", required = false) String tokenHeader,
+                                     @RequestParam(value = "token", required = false) String tokenParam,
+                                     HttpServletRequest request) {
+        DownloadLink link = service.findActive(code);
+        if (link.passwordProtected() && !hasValidToken(link, tokenHeader, tokenParam, request)) {
+            return ResponseEntity.status(HttpStatus.UNAUTHORIZED)
+                    .header(HttpHeaders.CACHE_CONTROL, "no-store")
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .build();
+        }
         DownloadTarget target = service.open(code);
         HttpHeaders headers = buildBaseHeaders(target);
         headers.setContentLength(target.size());
@@ -56,7 +83,19 @@ public class DownloadController {
             @PathVariable String code,
             @RequestHeader(value = "Range", required = false) String rangeHeader,
             @RequestHeader(value = "If-Range", required = false) String ifRangeHeader,
+            @RequestHeader(value = "X-Share-Token", required = false) String tokenHeader,
+            @RequestParam(value = "token", required = false) String tokenParam,
+            HttpServletRequest request,
             HttpServletResponse response) throws IOException {
+        DownloadLink link = service.findActive(code);
+        if (link.passwordProtected() && !hasValidToken(link, tokenHeader, tokenParam, request)) {
+            if (acceptsHtml(request)) {
+                writeUnlockPage(link, response);
+            } else {
+                writePasswordRequired(response);
+            }
+            return;
+        }
         DownloadTarget target = service.open(code);
         long totalSize = target.size();
         HttpHeaders headers = buildBaseHeaders(target);
@@ -77,6 +116,72 @@ public class DownloadController {
         long length = range.end() - range.start() + 1;
         headers.set("Content-Range", "bytes " + range.start() + "-" + range.end() + "/" + totalSize);
         writeFile(response, headers, HttpStatus.PARTIAL_CONTENT, length, target, range.start(), length);
+    }
+
+    private boolean hasValidToken(DownloadLink link, String tokenHeader, String tokenParam,
+                                  HttpServletRequest request) {
+        if (sharePasswordService.isTokenValid(link, tokenHeader)) {
+            return true;
+        }
+        if (sharePasswordService.isTokenValid(link, tokenParam)) {
+            return true;
+        }
+        Cookie[] cookies = request.getCookies();
+        if (cookies != null) {
+            String cookieName = SharePasswordService.COOKIE_PREFIX + link.code();
+            for (Cookie cookie : cookies) {
+                if (cookieName.equals(cookie.getName()) && sharePasswordService.isTokenValid(link, cookie.getValue())) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    private void writeUnlockPage(DownloadLink link, HttpServletResponse response) throws IOException {
+        response.setStatus(HttpStatus.OK.value());
+        response.setCharacterEncoding(StandardCharsets.UTF_8.name());
+        response.setContentType(MediaType.TEXT_HTML_VALUE + ";charset=UTF-8");
+        response.setHeader(HttpHeaders.CACHE_CONTROL, "no-store");
+        response.setHeader("X-Content-Type-Options", "nosniff");
+        String html = unlockPageTemplate.replace(FILE_NAME_PLACEHOLDER, escapeHtml(link.fileName()));
+        response.getWriter().write(html);
+    }
+
+    private void writePasswordRequired(HttpServletResponse response) throws IOException {
+        response.setStatus(HttpStatus.UNAUTHORIZED.value());
+        response.setCharacterEncoding(StandardCharsets.UTF_8.name());
+        response.setContentType(MediaType.APPLICATION_JSON_VALUE);
+        response.setHeader(HttpHeaders.CACHE_CONTROL, "no-store");
+        response.getWriter().write("{\"code\":\"" + PASSWORD_REQUIRED_CODE + "\",\"message\":\""
+                + PASSWORD_REQUIRED_MESSAGE + "\",\"timestamp\":\"" + Instant.now() + "\"}");
+    }
+
+    private static boolean acceptsHtml(HttpServletRequest request) {
+        String accept = request.getHeader(HttpHeaders.ACCEPT);
+        return accept != null && accept.toLowerCase(java.util.Locale.ROOT).contains(MediaType.TEXT_HTML_VALUE);
+    }
+
+    private static String escapeHtml(String value) {
+        if (value == null) {
+            return "";
+        }
+        return value.replace("&", "&amp;")
+                .replace("<", "&lt;")
+                .replace(">", "&gt;")
+                .replace("\"", "&quot;")
+                .replace("'", "&#39;");
+    }
+
+    private static String loadUnlockPageTemplate() {
+        try (InputStream in = DownloadController.class.getResourceAsStream(UNLOCK_PAGE_RESOURCE)) {
+            if (in == null) {
+                throw new IllegalStateException("缺少解锁页面模板资源：" + UNLOCK_PAGE_RESOURCE);
+            }
+            return new String(in.readAllBytes(), StandardCharsets.UTF_8);
+        } catch (IOException e) {
+            throw new UncheckedIOException("读取解锁页面模板失败", e);
+        }
     }
 
     private void writeFile(HttpServletResponse response, HttpHeaders headers, HttpStatus status,

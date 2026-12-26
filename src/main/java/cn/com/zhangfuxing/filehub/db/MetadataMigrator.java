@@ -12,9 +12,12 @@ import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.ResultSetMetaData;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * 一次性元数据迁移工具：把 SQLite 元数据源库的数据复制到当前配置的目标元数据库（SQLite 或 PostgreSQL）。
@@ -37,7 +40,7 @@ public final class MetadataMigrator {
             new TableSpec("auth_session", List.of("token_hash", "user_id", "expires_at", "created_at",
                     "auth_method", "key_id"), false),
             new TableSpec("download_link", List.of("code", "root", "rel_path", "file_name", "content_type",
-                    "md5", "file_size", "created_at", "expire_at"), false),
+                    "md5", "file_size", "created_at", "expire_at", "password_hash"), false),
             new TableSpec("favorite", List.of("user_key", "root", "path", "name", "is_directory", "added_at"),
                     false),
             new TableSpec("trash_item", List.of("id", "root", "original_path", "name", "is_directory",
@@ -108,22 +111,54 @@ public final class MetadataMigrator {
 
     private static List<Object[]> readRows(Connection source, TableSpec spec) throws Exception {
         List<Object[]> rows = new ArrayList<>();
-        try (PreparedStatement ps = source.prepareStatement(
-                "SELECT " + String.join(", ", spec.columns()) + " FROM " + spec.table());
-             ResultSet rs = ps.executeQuery()) {
-            ResultSetMetaData meta = rs.getMetaData();
-            int width = meta.getColumnCount();
-            while (rs.next()) {
-                Object[] row = new Object[width];
-                for (int i = 1; i <= width; i++) {
-                    row[i - 1] = rs.getObject(i);
+        try {
+            Set<String> existing = readColumns(source, spec.table());
+            if (existing.isEmpty()) {
+                // 旧库没有该表
+                return rows;
+            }
+            // 旧库可能缺少后续迁移新增的列，只查询存在的列，缺失列按 null 写入
+            List<Integer> columnIndexes = new ArrayList<>();
+            List<String> selectColumns = new ArrayList<>();
+            for (int i = 0; i < spec.columns().size(); i++) {
+                String column = spec.columns().get(i);
+                if (existing.contains(column.toLowerCase(Locale.ROOT))) {
+                    columnIndexes.add(i);
+                    selectColumns.add(column);
                 }
-                rows.add(row);
+            }
+            if (selectColumns.isEmpty()) {
+                return rows;
+            }
+            try (PreparedStatement ps = source.prepareStatement(
+                    "SELECT " + String.join(", ", selectColumns) + " FROM " + spec.table());
+                 ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    Object[] row = new Object[spec.columns().size()];
+                    for (int i = 0; i < columnIndexes.size(); i++) {
+                        row[columnIndexes.get(i)] = rs.getObject(i + 1);
+                    }
+                    rows.add(row);
+                }
             }
         } catch (java.sql.SQLException e) {
-            // 旧库可能没有后续阶段新增的表/列，按空表处理
+            // 旧库表结构异常时按空表处理
             rows.clear();
         }
         return rows;
+    }
+
+    private static Set<String> readColumns(Connection connection, String table) {
+        Set<String> columns = new HashSet<>();
+        try (ResultSet rs = connection.getMetaData().getColumns(null, null, null, null)) {
+            while (rs.next()) {
+                if (table.equalsIgnoreCase(rs.getString("TABLE_NAME"))) {
+                    columns.add(rs.getString("COLUMN_NAME").toLowerCase(Locale.ROOT));
+                }
+            }
+        } catch (java.sql.SQLException e) {
+            return Set.of();
+        }
+        return columns;
     }
 }

@@ -137,6 +137,10 @@ public class SchemaMigrator {
                 "CREATE INDEX IF NOT EXISTS idx_audit_log_actor ON audit_log (actor)",
                 "CREATE INDEX IF NOT EXISTS idx_audit_log_root ON audit_log (root)"
         )));
+        list.add(new Migration(6, "share_password", List.of(), List.of(
+                new ColumnPatch("download_link", "password_hash",
+                        "ALTER TABLE download_link ADD COLUMN password_hash VARCHAR(256)")
+        )));
         return list;
     }
 

@@ -43,16 +43,20 @@ public class DownloadLinkService {
 
     private final Clock clock;
 
+    private final SharePasswordService sharePasswordService;
+
     private final SecureRandom secureRandom = new SecureRandom();
 
     public DownloadLinkService(DownloadLinkStore store,
                                FileHubProperties properties,
                                RootPathRegistry rootPathRegistry,
-                               Clock clock) {
+                               Clock clock,
+                               SharePasswordService sharePasswordService) {
         this.store = store;
         this.properties = properties;
         this.rootPathRegistry = rootPathRegistry;
         this.clock = clock;
+        this.sharePasswordService = sharePasswordService;
     }
 
     public DownloadLink register(RegisterLinkRequest request) {
@@ -80,6 +84,7 @@ public class DownloadLinkService {
         Instant expireAt = now.plus(ttl);
         String fileName = sanitizeFileName(request.fileName(), file.fileName());
         String md5 = normalizeMd5(request.md5());
+        String passwordHash = sharePasswordService.hashForStorage(request.password());
         long fileSize;
         try {
             fileSize = Files.size(file.realPath());
@@ -93,7 +98,7 @@ public class DownloadLinkService {
         for (int attempt = 0; attempt < MAX_CODE_ATTEMPTS; attempt++) {
             String code = generateCode(properties.getCode().getLength());
             DownloadLink link = new DownloadLink(code, rootName, file.relativePath(), fileName, contentType, md5,
-                    fileSize, now, expireAt);
+                    fileSize, now, expireAt, passwordHash);
             if (store.saveIfAbsent(link)) {
                 log.info("登记下载链接成功，code={}，root={}，file={}，expireAt={}",
                         maskCode(code), rootName, file.relativePath(), expireAt);
@@ -107,7 +112,10 @@ public class DownloadLinkService {
         return rootPathRegistry.withReadLock(() -> openLocked(code));
     }
 
-    private DownloadTarget openLocked(String code) {
+    /**
+     * 查询仍有效的下载链接（短码格式合法且未过期），供下载入口判断是否需要提取密码。
+     */
+    public DownloadLink findActive(String code) {
         if (code == null || !CODE_PATTERN.matcher(code).matches()) {
             throw notFound();
         }
@@ -115,6 +123,11 @@ public class DownloadLinkService {
         if (!link.expireAt().isAfter(clock.instant())) {
             throw notFound();
         }
+        return link;
+    }
+
+    private DownloadTarget openLocked(String code) {
+        DownloadLink link = findActive(code);
         RootPathRegistry.ResolvedFile file;
         try {
             file = rootPathRegistry.resolve(link.root(), link.relativePath());

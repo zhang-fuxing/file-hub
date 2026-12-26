@@ -5,5 +5,6 @@ public record RegisterLinkRequest(
         String path,
         String fileName,
         String md5,
-        Long ttlSeconds) {
+        Long ttlSeconds,
+        String password) {
 }

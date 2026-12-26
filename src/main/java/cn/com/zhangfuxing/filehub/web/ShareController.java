@@ -83,10 +83,11 @@ public class ShareController {
         if (Files.isDirectory(target)) {
             throw new InvalidDownloadRequestException("仅支持分享文件；目录可使用批量下载打包");
         }
-        RegisterLinkRequest register = new RegisterLinkRequest(rootName, request.path(), null, null, request.ttlSeconds());
+        RegisterLinkRequest register = new RegisterLinkRequest(rootName, request.path(), null, null,
+                request.ttlSeconds(), request.password());
         DownloadLink link = downloadLinkService.register(register);
         auditService.record("SHARE_CREATE", rootName, request.path(), link.code(), AuditService.SUCCESS,
-                "expireAt=" + link.expireAt());
+                "expireAt=" + link.expireAt() + ",password=" + (link.passwordProtected() ? "yes" : "no"));
         return ResponseEntity.status(HttpStatus.CREATED).body(toView(link));
     }
 
@@ -103,7 +104,7 @@ public class ShareController {
     private ShareView toView(DownloadLink link) {
         boolean expired = link.expireAt() == null || !link.expireAt().isAfter(Instant.now());
         return new ShareView(link.code(), buildDownloadUrl(link.code()), link.root(), link.relativePath(),
-                link.fileName(), link.fileSize(), link.createdAt(), link.expireAt(), expired);
+                link.fileName(), link.fileSize(), link.createdAt(), link.expireAt(), expired, link.passwordProtected());
     }
 
     private String buildDownloadUrl(String code) {
@@ -120,10 +121,10 @@ public class ShareController {
                 .toUriString();
     }
 
-    public record ShareRequest(String root, String path, Long ttlSeconds) {
+    public record ShareRequest(String root, String path, Long ttlSeconds, String password) {
     }
 
     public record ShareView(String code, String url, String root, String path, String fileName, long size,
-                            Instant createdAt, Instant expireAt, boolean expired) {
+                            Instant createdAt, Instant expireAt, boolean expired, boolean passwordProtected) {
     }
 }

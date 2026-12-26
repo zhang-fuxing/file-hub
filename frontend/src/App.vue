@@ -1988,14 +1988,16 @@ async function downloadSelectedArchive() {
 // 分享链接
 const shareDialog = reactive({
   visible: false, loading: false, shares: [], target: null, ttlSeconds: 86400,
-  creating: false, created: null, error: '', revokingCode: ''
+  password: '', creating: false, created: null, createdPassword: '', error: '', revokingCode: ''
 })
 
 async function openShareDialog(entry = null) {
   shareDialog.visible = true
   shareDialog.target = entry ? { root: entryRoot(entry), path: entry.path, name: entry.name } : null
   shareDialog.ttlSeconds = 86400
+  shareDialog.password = ''
   shareDialog.created = null
+  shareDialog.createdPassword = ''
   shareDialog.error = ''
   shareDialog.revokingCode = ''
   await loadShares()
@@ -2020,13 +2022,20 @@ async function loadShares() {
 async function submitShare() {
   const target = shareDialog.target
   if (!target) return
+  const password = shareDialog.password || ''
+  if (password && (password.length < 4 || password.length > 64)) {
+    shareDialog.error = '提取密码长度需为 4-64 位，留空则无需密码'
+    return
+  }
   shareDialog.creating = true
   shareDialog.error = ''
   shareDialog.created = null
+  shareDialog.createdPassword = ''
   try {
-    const created = await adminApi.createShare(target.root, target.path, Number(shareDialog.ttlSeconds))
+    const created = await adminApi.createShare(target.root, target.path, Number(shareDialog.ttlSeconds), password)
     shareDialog.created = created
-    showToast('分享链接已创建', 'success')
+    shareDialog.createdPassword = password
+    showToast(password ? '带提取密码的分享链接已创建' : '分享链接已创建', 'success')
     await loadShares()
   } catch (error) {
     shareDialog.error = error.message || '创建分享链接失败'
@@ -3736,6 +3745,19 @@ onBeforeUnmount(() => {
               <option :value="86400">1 天</option>
               <option :value="604800">7 天（不超过服务端上限）</option>
             </select>
+            <label for="share-password">提取密码（可选）</label>
+            <input
+              id="share-password"
+              v-model="shareDialog.password"
+              class="text-input"
+              type="text"
+              maxlength="64"
+              autocomplete="off"
+              spellcheck="false"
+              placeholder="留空则无需密码；设置后为 4-64 位"
+              :disabled="shareDialog.creating"
+            />
+            <div class="form-hint">设置后，打开链接需先输入提取密码；验证成功后在有效期内可直接下载。</div>
             <button class="btn primary share-create-btn" :disabled="shareDialog.creating" @click="submitShare">
               <AppIcon name="link" :size="16" />
               <span>{{ shareDialog.creating ? '创建中…' : `为「${shareDialog.target.name}」创建分享链接` }}</span>
@@ -3748,6 +3770,10 @@ onBeforeUnmount(() => {
             <div class="share-url-row">
               <input class="text-input" type="text" readonly :value="shareDialog.created.url" @focus="$event.target.select()" />
               <button class="btn ghost" @click="copyShareUrl(shareDialog.created.url)">复制</button>
+            </div>
+            <div v-if="shareDialog.created.passwordProtected" class="form-hint">
+              提取密码：<strong>{{ shareDialog.createdPassword || '（创建时设置的密码）' }}</strong>
+              · 打开链接后需先输入密码
             </div>
             <div class="form-hint">过期时间：{{ formatTime(shareDialog.created.expireAt) || '—' }}</div>
           </div>
@@ -3764,6 +3790,7 @@ onBeforeUnmount(() => {
               <div class="share-item-main">
                 <div class="share-item-name" :title="`${share.root}:/${share.path}`">
                   {{ share.fileName || share.path }}
+                  <span v-if="share.passwordProtected" class="share-protected">密码保护</span>
                   <span v-if="share.expired" class="share-expired">已过期</span>
                 </div>
                 <div class="form-hint">
