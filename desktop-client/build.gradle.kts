@@ -53,7 +53,8 @@ compose.desktop {
         mainClass = "cn.com.zhangfuxing.filehub.desktop.MainKt"
 
         nativeDistributions {
-            targetFormats(TargetFormat.Msi, TargetFormat.Deb, TargetFormat.AppImage)
+            // 只产出 app-image（jpackage app-image / createDistributable），不制作 exe/msi/deb 安装包，避免依赖 WiX 等打包工具
+            targetFormats(TargetFormat.AppImage)
             packageName = "FileHub Desktop"
             packageVersion = appVersionName
             description = "FileHub 文件管理桌面客户端"
@@ -81,6 +82,14 @@ compose.desktop {
         }
     }
 }
+
+// 只产出 app-image：跳过 WiX 下载与解压（不做 MSI/exe 安装包，离线/网络受限时这两个任务会卡住 createDistributable）
+tasks.matching { it.name == "downloadWix" || it.name == "unzipWix" }.configureEach {
+    enabled = false
+}
+// createDistributable 在 Windows 上即使只产出 app-image 也会校验 wixToolsetDir 输入存在，
+// 创建空目录满足校验（app-image 不实际使用 WiX）。
+layout.buildDirectory.dir("wix311").get().asFile.mkdirs()
 
 tasks.withType<Test>().configureEach {
     useJUnit()
