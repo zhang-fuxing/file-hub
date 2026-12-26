@@ -296,6 +296,13 @@ file-hub:
 
 - **首次启动**：认证库中没有任何用户时，按 `bootstrap-admin-username` / `bootstrap-admin-password` 创建初始管理员（密码使用 PBKDF2-HMAC-SHA256 加盐哈希存储）。开启认证但未提供初始管理员密码会启动失败。
 - **登录方式**：`POST /api/auth/login` 返回不透明随机 Token（数据库仅保存 SHA-256）并同时写入 `HttpOnly`、`SameSite=Lax` 的 `FILE_HUB_SESSION` Cookie。Web 管理页同源请求自动使用 Cookie；桌面与安卓客户端使用 `Authorization: Bearer <token>`。`GET /api/auth/status` 为公开接口，客户端据此判断是否需要展示登录页。
+- **子目录级权限（可选覆盖规则）**：在共享目录级 `READ / WRITE / DELETE` 权限基础上，可为普通用户配置子目录规则 `pathPermissions: [{root, path, permissions}]`（元数据库 `auth_path_permission` 表，schema v7；`permissions` 为空数组表示该子目录显式禁止访问）。
+  - **生效方式**：按**最长路径前缀**匹配覆盖共享目录级权限，未命中规则时沿用共享目录级权限。例如根目录给 `READ/WRITE`，规则 `docs/公开资料 → READ/WRITE`、`docs/内部 → []`（禁止），则只允许在指定子目录写入、隐藏内部目录。
+  - **浏览可见性**：`GET /api/admin/files`（含 `scope=all` 全局搜索）按规则过滤条目——仅可读的条目可见；仅有子目录授权时，根目录与祖先目录会显示用于逐级进入；`GET /api/admin/roots` 也会列出仅通过子目录规则获得权限的目录。
+  - **路径级校验**：下载/内联/缩略图/封面元数据（READ）、新建目录/重命名/封面重抽/上传会话（WRITE，上传按目标目录与目标文件名分别校验）、删除/回收站彻底删除（DELETE）、收藏与分享（READ）、回收站还原（WRITE）均按有效路径权限校验，无权限返回 `403`。
+  - **整体操作保护**：删除/重命名/移动/复制/打包目录时，除目录本身权限外，还要求该目录下所有子目录规则都授予同一权限，避免通过删除/移动整个父目录绕过子目录限制（提示「该目录包含受限子目录规则，无法整体执行…操作」）。
+  - **用户管理**：Web 管理页「用户与权限」→ 某用户「权限」中可在共享目录勾选下方增删子目录规则；接口 `POST /api/admin/users`、`PUT /api/admin/users/{id}/permissions` 接受可选 `pathPermissions` 列表（`PUT` 未传 `pathPermissions` 时保留原有子目录规则）；用户视图返回 `pathPermissions`。路径自动规范化（去首尾 `/`、`\` 转 `/`），拒绝空路径、`.`/`..` 段、未知共享目录与未知权限名。删除用户/共享目录时对应规则一并清理。
+  - **边界**：客户端（安卓/桌面）界面按共享目录级权限展示按钮，子目录限制由服务端强制校验（越权操作返回 403 提示）；管理员不受子目录规则限制。
 - **公钥登录（类 SSH，桌面/安卓客户端免密）**：不使用 SSH 协议，而是复用现有 HTTP API 做公钥 challenge-response：
   - **算法与格式**：`EC-P256-SHA256`（ECDSA P-256 + SHA-256）；公钥为 X.509 SubjectPublicKeyInfo DER 的标准 Base64，指纹为公钥 DER 字节的 SHA-256 小写十六进制；签名为 `SHA256withECDSA` ASN.1 DER 的标准 Base64；签名原文固定为 UTF-8 字符串 `file-hub-key-login-v1\n<challengeId>\n<challenge>`（无末尾换行）。
   - **绑定与管理**：公钥必须由已登录会话上传（`POST /api/auth/keys`，请求 `{name?, publicKey}`）；`GET /api/auth/keys` 列出当前用户密钥（不回显公钥），`DELETE /api/auth/keys/{id}` 移除自己的密钥。每用户最多 20 把密钥，名称默认“未命名设备”、最长 64 字符；公钥指纹全局唯一，同一公钥不能被其他用户重复绑定（409）。

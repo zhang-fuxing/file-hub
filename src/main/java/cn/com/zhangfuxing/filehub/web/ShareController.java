@@ -66,6 +66,10 @@ public class ShareController {
             if (allowedRoots != null && !allowedRoots.contains(link.root())) {
                 continue;
             }
+            if (permissionService.isAuthEnabled()
+                    && !permissionService.hasPathPermission(link.root(), link.relativePath(), RootPermission.READ)) {
+                continue;
+            }
             views.add(toView(link));
         }
         return views;
@@ -78,7 +82,7 @@ public class ShareController {
             throw new InvalidDownloadRequestException("root 与 path 不能为空");
         }
         String rootName = request.root().trim();
-        permissionService.requireRoot(rootName, RootPermission.READ);
+        permissionService.requirePath(rootName, request.path(), RootPermission.READ);
         Path target = rootPathRegistry.resolveExisting(rootName, request.path());
         if (Files.isDirectory(target)) {
             throw new InvalidDownloadRequestException("仅支持分享文件；目录可使用批量下载打包");
@@ -95,7 +99,7 @@ public class ShareController {
     public ResponseEntity<Void> revoke(@PathVariable String code) {
         DownloadLink link = downloadLinkStore.find(code)
                 .orElseThrow(() -> new DownloadLinkNotFoundException("分享链接不存在或已过期"));
-        permissionService.requireRoot(link.root(), RootPermission.READ);
+        permissionService.requirePath(link.root(), link.relativePath(), RootPermission.READ);
         downloadLinkStore.delete(code);
         auditService.record("SHARE_REVOKE", link.root(), link.relativePath(), code, AuditService.SUCCESS, null);
         return ResponseEntity.noContent().build();

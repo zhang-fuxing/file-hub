@@ -32,7 +32,14 @@ public class FavoriteController {
 
     @GetMapping
     public List<FavoriteService.Favorite> list() {
-        return favoriteService.list(permissionService.rootsWithPermission(RootPermission.READ));
+        List<FavoriteService.Favorite> favorites =
+                favoriteService.list(permissionService.rootsWithPermission(RootPermission.READ));
+        if (!permissionService.isAuthEnabled()) {
+            return favorites;
+        }
+        return favorites.stream()
+                .filter(f -> permissionService.hasPathPermission(f.root(), f.path(), RootPermission.READ))
+                .toList();
     }
 
     @PostMapping
@@ -41,13 +48,13 @@ public class FavoriteController {
                 || request.path() == null || request.path().isBlank()) {
             throw new InvalidDownloadRequestException("root 与 path 不能为空");
         }
-        permissionService.requireRoot(request.root().trim(), RootPermission.READ);
+        permissionService.requirePath(request.root().trim(), request.path(), RootPermission.READ);
         return favoriteService.add(request.root(), request.path());
     }
 
     @DeleteMapping
     public ResponseEntity<Void> remove(@RequestParam String root, @RequestParam String path) {
-        permissionService.requireRoot(root, RootPermission.READ);
+        permissionService.requirePath(root, path, RootPermission.READ);
         favoriteService.remove(root, path);
         return ResponseEntity.noContent().build();
     }

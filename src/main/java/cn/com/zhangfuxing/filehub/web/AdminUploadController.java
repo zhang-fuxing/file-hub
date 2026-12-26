@@ -43,7 +43,9 @@ public class AdminUploadController {
         if (request == null) {
             throw new InvalidDownloadRequestException("请求体不能为空");
         }
-        permissionService.requireRoot(request.root(), RootPermission.WRITE);
+        permissionService.requirePath(request.root(), request.targetPath(), RootPermission.WRITE);
+        permissionService.requirePath(request.root(),
+                joinPath(request.targetPath(), request.fileName()), RootPermission.WRITE);
         UploadService.UploadSessionInfo info = uploadService.init(
                 request.root(), request.targetPath(), request.fileName(), request.size(), request.overwrite());
         return ResponseEntity.status(HttpStatus.CREATED).body(info);
@@ -52,7 +54,7 @@ public class AdminUploadController {
     @GetMapping("/{uploadId}")
     public UploadService.UploadSessionInfo get(@PathVariable String uploadId) {
         UploadService.UploadSessionInfo info = uploadService.getSession(uploadId);
-        permissionService.requireRoot(info.root(), RootPermission.WRITE);
+        requireSessionWrite(info);
         return info;
     }
 
@@ -86,7 +88,25 @@ public class AdminUploadController {
 
     private void requireUploadWrite(String uploadId) {
         UploadService.UploadSessionInfo info = uploadService.getSession(uploadId);
-        permissionService.requireRoot(info.root(), RootPermission.WRITE);
+        requireSessionWrite(info);
+    }
+
+    private void requireSessionWrite(UploadService.UploadSessionInfo info) {
+        permissionService.requirePath(info.root(), info.targetPath(), RootPermission.WRITE);
+        permissionService.requirePath(info.root(), joinPath(info.targetPath(), info.fileName()),
+                RootPermission.WRITE);
+    }
+
+    private static String joinPath(String dir, String fileName) {
+        String normalizedDir = dir == null ? "" : dir.trim().replace('\\', '/');
+        while (normalizedDir.startsWith("/")) {
+            normalizedDir = normalizedDir.substring(1);
+        }
+        while (normalizedDir.endsWith("/")) {
+            normalizedDir = normalizedDir.substring(0, normalizedDir.length() - 1);
+        }
+        String name = fileName == null ? "" : fileName.trim();
+        return normalizedDir.isEmpty() ? name : normalizedDir + "/" + name;
     }
 
     public record InitUploadRequest(String root, String targetPath, String fileName, Long size, Boolean overwrite) {

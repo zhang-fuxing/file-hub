@@ -35,6 +35,8 @@ public final class MetadataMigrator {
             new TableSpec("auth_user", List.of("id", "username", "display_name", "password_hash", "role",
                     "enabled", "must_change_password", "created_at", "last_login_at"), true),
             new TableSpec("auth_root_permission", List.of("user_id", "root_name", "permission"), false),
+            new TableSpec("auth_path_permission", List.of("user_id", "root_name", "path_prefix", "permission"),
+                    false),
             new TableSpec("auth_user_key", List.of("id", "user_id", "name", "algorithm", "public_key",
                     "fingerprint", "created_at", "last_used_at"), true),
             new TableSpec("auth_session", List.of("token_hash", "user_id", "expires_at", "created_at",

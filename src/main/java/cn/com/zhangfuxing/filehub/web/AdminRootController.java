@@ -59,12 +59,19 @@ public class AdminRootController {
         List<RootView> views = new ArrayList<>();
         for (RootPathRegistry.RootInfo info : rootPathRegistry.rootInfos()) {
             int mask = user.rootPermissions().getOrDefault(info.name(), 0);
+            int displayMask = mask;
             if (!RootPermission.READ.granted(mask)) {
-                continue;
+                // 仅通过子目录规则获得 READ 权限时，仍允许在根列表中看到目录并使用筛选后的浏览
+                boolean subRead = user.pathPermissions().getOrDefault(info.name(), java.util.Map.of())
+                        .values().stream().anyMatch(m -> m != null && RootPermission.READ.granted(m));
+                if (!subRead) {
+                    continue;
+                }
+                displayMask = mask | RootPermission.READ.mask();
             }
             // 普通用户不暴露服务器真实路径，且不能管理共享目录
             views.add(new RootView(info.name(), "", info.source(), false, info.missingPolicy(),
-                    RootPermission.names(mask)));
+                    RootPermission.names(displayMask)));
         }
         return views;
     }

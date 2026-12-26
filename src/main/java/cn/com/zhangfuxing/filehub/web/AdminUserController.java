@@ -51,7 +51,8 @@ public class AdminUserController {
             throw new InvalidDownloadRequestException("请求体不能为空");
         }
         AuthService.UserView created = authService.createUser(request.username(), request.displayName(),
-                request.password(), request.role(), request.enabled(), request.permissions());
+                request.password(), request.role(), request.enabled(), request.permissions(),
+                request.pathPermissions());
         auditService.record("USER_CREATE", null, null, created.username(), AuditService.SUCCESS,
                 "role=" + created.role() + ", enabled=" + created.enabled());
         return ResponseEntity.status(HttpStatus.CREATED).body(created);
@@ -112,14 +113,16 @@ public class AdminUserController {
         if (request == null) {
             throw new InvalidDownloadRequestException("请求体不能为空");
         }
-        AuthService.UserView updated = authService.setPermissions(id, request.permissions());
+        AuthService.UserView updated = authService.setPermissions(id, request.permissions(),
+                request.pathPermissions());
         auditService.record("PERMISSION_UPDATE", null, null, updated.username(), AuditService.SUCCESS,
                 String.valueOf(request.permissions()));
         return updated;
     }
 
     public record CreateUserRequest(String username, String displayName, String password, String role,
-                                    Boolean enabled, Map<String, List<String>> permissions) {
+                                    Boolean enabled, Map<String, List<String>> permissions,
+                                    List<AuthService.PathPermissionInput> pathPermissions) {
     }
 
     public record UpdateUserRequest(String displayName, String role, Boolean enabled) {
@@ -128,6 +131,7 @@ public class AdminUserController {
     public record ResetPasswordRequest(String password) {
     }
 
-    public record PermissionsRequest(Map<String, List<String>> permissions) {
+    public record PermissionsRequest(Map<String, List<String>> permissions,
+                                     List<AuthService.PathPermissionInput> pathPermissions) {
     }
 }

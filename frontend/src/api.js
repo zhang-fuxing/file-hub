@@ -126,11 +126,13 @@ export const adminApi = {
     return request(`users/${id}/keys`, { method: 'DELETE' })
   },
 
-  updateUserPermissions(id, permissions) {
+  updateUserPermissions(id, permissions, pathPermissions) {
+    const payload = { permissions }
+    if (Array.isArray(pathPermissions)) payload.pathPermissions = pathPermissions
     return request(`users/${id}/permissions`, {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ permissions })
+      body: JSON.stringify(payload)
     })
   },
 

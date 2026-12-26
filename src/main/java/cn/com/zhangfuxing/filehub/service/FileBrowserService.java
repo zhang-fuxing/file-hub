@@ -82,13 +82,23 @@ public class FileBrowserService {
     public BrowseResponse browse(String root, String path, String keyword, String scope,
                                  String sort, String order, String fileType, int page, int size,
                                  java.util.Set<String> allowedRoots) {
+        return browse(root, path, keyword, scope, sort, order, fileType, page, size, allowedRoots, null);
+    }
+
+    /**
+     * entryFilter 为 null 表示不按路径过滤；否则结果中仅保留 visible 为 true 的条目（在筛选、排序、分页前执行）。
+     */
+    public BrowseResponse browse(String root, String path, String keyword, String scope,
+                                 String sort, String order, String fileType, int page, int size,
+                                 java.util.Set<String> allowedRoots, EntryFilter entryFilter) {
         return rootPathRegistry.withReadLock(
-                () -> browseLocked(root, path, keyword, scope, sort, order, fileType, page, size, allowedRoots));
+                () -> browseLocked(root, path, keyword, scope, sort, order, fileType, page, size, allowedRoots,
+                        entryFilter));
     }
 
     private BrowseResponse browseLocked(String root, String path, String keyword, String scope,
                                         String sort, String order, String fileType, int page, int size,
-                                        java.util.Set<String> allowedRoots) {
+                                        java.util.Set<String> allowedRoots, EntryFilter entryFilter) {
         String normalizedScope = normalizeScope(scope);
         String normalizedSort = normalizeSort(sort);
         String normalizedOrder = normalizeOrder(order);
@@ -131,6 +141,10 @@ public class FileBrowserService {
             }
         }
 
+        if (entryFilter != null) {
+            entries.removeIf(entry -> !entryFilter.visible(entry.root(), entry.path(),
+                    "directory".equals(entry.type())));
+        }
         if (!normalizedFileType.isEmpty()) {
             entries.removeIf(entry -> !normalizedFileType.equals(entry.fileType()));
         }
@@ -418,5 +432,10 @@ public class FileBrowserService {
 
     public record FileEntry(String root, String name, String path, String type, long size, Instant lastModified,
                             String fileType, String extension) {
+    }
+
+    /** 浏览条目可见性过滤（按当前用户子目录权限规则）。 */
+    public interface EntryFilter {
+        boolean visible(String root, String path, boolean directory);
     }
 }

@@ -174,7 +174,8 @@ const permissionEditor = reactive({
   username: '',
   saving: false,
   error: '',
-  values: {}
+  values: {},
+  pathRules: []
 })
 const passwordEditor = reactive({
   visible: false,
@@ -1181,8 +1182,36 @@ function togglePermissionValue(rootName, permission, checked) {
 function userPermissionSummary(user) {
   if (user.role === 'ADMIN') return '全部共享目录（管理员）'
   const entries = Object.entries(user.permissions || {})
-  if (!entries.length) return '未分配共享目录权限'
-  return entries.map(([root, perms]) => `${root}: ${perms.join(' / ')}`).join('；')
+  const pathRules = Array.isArray(user.pathPermissions) ? user.pathPermissions : []
+  const parts = entries.map(([root, perms]) => `${root}: ${perms.join(' / ')}`)
+  pathRules.forEach((rule) => {
+    const perms = Array.isArray(rule.permissions) && rule.permissions.length ? rule.permissions.join(' / ') : '无权限'
+    parts.push(`${rule.root}:/${rule.path} → ${perms}`)
+  })
+  if (!parts.length) return '未分配共享目录权限'
+  return parts.join('；')
+}
+
+function pathRuleValue(rule, permission) {
+  return Array.isArray(rule.permissions) && rule.permissions.includes(permission)
+}
+
+function togglePathRuleValue(rule, permission, checked) {
+  const current = new Set(rule.permissions || [])
+  if (checked) current.add(permission)
+  else current.delete(permission)
+  rule.permissions = ['READ', 'WRITE', 'DELETE'].filter((item) => current.has(item))
+}
+
+function addPathRule() {
+  const defaultRoot = userManageRoots.value[0]?.name || ''
+  permissionEditor.pathRules.push({ root: defaultRoot, path: '', permissions: ['READ'] })
+  permissionEditor.error = ''
+}
+
+function removePathRule(index) {
+  permissionEditor.pathRules.splice(index, 1)
+  permissionEditor.error = ''
 }
 
 function openPermissionEditor(user) {
@@ -1193,6 +1222,11 @@ function openPermissionEditor(user) {
   permissionEditor.username = user.username
   permissionEditor.error = ''
   permissionEditor.values = {}
+  permissionEditor.pathRules = (Array.isArray(user.pathPermissions) ? user.pathPermissions : []).map((rule) => ({
+    root: rule.root,
+    path: rule.path,
+    permissions: Array.isArray(rule.permissions) ? [...rule.permissions] : []
+  }))
   userManageRoots.value.forEach((root) => {
     const existing = Array.isArray(user.permissions?.[root.name]) ? user.permissions[root.name] : []
     permissionEditor.values[root.name] = [...existing]
@@ -1208,8 +1242,21 @@ async function savePermissionEditor() {
     const permissions = permissionEditor.values[root.name] || []
     if (permissions.length) payload[root.name] = permissions
   })
+  const pathRules = []
+  for (const rule of permissionEditor.pathRules) {
+    const rulePath = (rule.path || '').trim().replace(/\\/g, '/').replace(/^\/+|\/+$/g, '')
+    if (!rule.root) {
+      permissionEditor.error = '请为每条子目录规则选择共享目录'
+      return
+    }
+    if (!rulePath) {
+      permissionEditor.error = '子目录规则路径不能为空，例如 docs/公开资料'
+      return
+    }
+    pathRules.push({ root: rule.root, path: rulePath, permissions: [...(rule.permissions || [])] })
+  }
   try {
-    await adminApi.updateUserPermissions(permissionEditor.userId, payload)
+    await adminApi.updateUserPermissions(permissionEditor.userId, payload, pathRules)
     permissionEditor.visible = false
     showToast(`已更新用户权限：${permissionEditor.username}`, 'success')
     await loadUsersAndRoots()
@@ -3527,6 +3574,32 @@ onBeforeUnmount(() => {
                 </div>
               </div>
               <p class="form-hint">勾选 WRITE 或 DELETE 时建议同时勾选 READ，否则对方无法在页面中看到该目录。</p>
+              <div class="path-perm-head">
+                <strong>子目录规则（可选）</strong>
+                <button class="btn tiny ghost" :disabled="permissionEditor.saving || !userManageRoots.length" @click="addPathRule">+ 添加规则</button>
+              </div>
+              <p class="form-hint">子目录规则按最长路径前缀匹配，覆盖上面的共享目录权限（例如根目录只读、docs/公开资料 可写，或对某子目录不勾选任何权限表示禁止访问）；包含受限子目录的目录不能被整体删除/重命名/移动。</p>
+              <div v-if="permissionEditor.pathRules.length" class="path-perm-list">
+                <div v-for="(rule, index) in permissionEditor.pathRules" :key="index" class="path-perm-row">
+                  <select v-model="rule.root" class="text-input path-rule-root" :disabled="permissionEditor.saving">
+                    <option v-for="root in userManageRoots" :key="root.name" :value="root.name">{{ root.name }}</option>
+                  </select>
+                  <input v-model="rule.path" class="text-input path-rule-path" type="text" placeholder="相对路径，例如 docs/公开资料" :disabled="permissionEditor.saving" />
+                  <label class="perm-check">
+                    <input type="checkbox" :checked="pathRuleValue(rule, 'READ')" :disabled="permissionEditor.saving" @change="togglePathRuleValue(rule, 'READ', $event.target.checked)" />
+                    <span>READ</span>
+                  </label>
+                  <label class="perm-check">
+                    <input type="checkbox" :checked="pathRuleValue(rule, 'WRITE')" :disabled="permissionEditor.saving" @change="togglePathRuleValue(rule, 'WRITE', $event.target.checked)" />
+                    <span>WRITE</span>
+                  </label>
+                  <label class="perm-check">
+                    <input type="checkbox" :checked="pathRuleValue(rule, 'DELETE')" :disabled="permissionEditor.saving" @change="togglePathRuleValue(rule, 'DELETE', $event.target.checked)" />
+                    <span>DELETE</span>
+                  </label>
+                  <button class="btn tiny danger" :disabled="permissionEditor.saving" @click="removePathRule(index)">移除</button>
+                </div>
+              </div>
               <p v-if="permissionEditor.error" class="form-error">{{ permissionEditor.error }}</p>
               <div class="root-form-actions">
                 <button class="btn ghost" :disabled="permissionEditor.saving" @click="permissionEditor.visible = false">取消</button>

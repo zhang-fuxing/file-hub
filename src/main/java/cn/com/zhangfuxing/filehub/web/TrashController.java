@@ -40,13 +40,20 @@ public class TrashController {
     @GetMapping
     public List<TrashService.TrashItem> list() {
         Set<String> allowedRoots = permissionService.rootsWithPermission(RootPermission.DELETE);
-        return trashService.list(allowedRoots);
+        List<TrashService.TrashItem> items = trashService.list(allowedRoots);
+        if (!permissionService.isAuthEnabled()) {
+            return items;
+        }
+        return items.stream()
+                .filter(item -> permissionService.hasPathPermission(item.root(), item.originalPath(),
+                        RootPermission.DELETE))
+                .toList();
     }
 
     @PostMapping("/{id}/restore")
     public TrashService.TrashItem restore(@PathVariable String id) {
         TrashService.TrashItem item = requireItem(id);
-        permissionService.requireRoot(item.root(), RootPermission.WRITE);
+        permissionService.requirePathTree(item.root(), item.originalPath(), RootPermission.WRITE);
         TrashService.TrashItem restored = trashService.restore(id);
         auditService.record("TRASH_RESTORE", item.root(), item.originalPath(), id, AuditService.SUCCESS, null);
         return restored;
@@ -55,7 +62,7 @@ public class TrashController {
     @DeleteMapping("/{id}")
     public ResponseEntity<Void> purge(@PathVariable String id) {
         TrashService.TrashItem item = requireItem(id);
-        permissionService.requireRoot(item.root(), RootPermission.DELETE);
+        permissionService.requirePathTree(item.root(), item.originalPath(), RootPermission.DELETE);
         trashService.purge(id);
         auditService.record("TRASH_PURGE", item.root(), item.originalPath(), id, AuditService.SUCCESS, null);
         return ResponseEntity.noContent().build();

@@ -118,9 +118,12 @@ public class AdminFileController {
         boolean allRoots = "all".equalsIgnoreCase(scope == null ? "" : scope.trim());
         Set<String> allowedRoots = allRoots ? permissionService.rootsWithPermission(RootPermission.READ) : null;
         if (!allRoots) {
-            permissionService.requireRoot(root, RootPermission.READ);
+            permissionService.requireBrowse(root, path);
         }
-        return fileBrowserService.browse(root, path, keyword, scope, sort, order, fileType, page, size, allowedRoots);
+        FileBrowserService.EntryFilter filter = permissionService.isAuthEnabled()
+                ? permissionService::canBrowsePath : null;
+        return fileBrowserService.browse(root, path, keyword, scope, sort, order, fileType, page, size,
+                allowedRoots, filter);
     }
 
     @PostMapping("/directories")
@@ -128,7 +131,7 @@ public class AdminFileController {
         if (request == null) {
             throw new cn.com.zhangfuxing.filehub.exception.InvalidDownloadRequestException("请求体不能为空");
         }
-        permissionService.requireRoot(request.root(), RootPermission.WRITE);
+        permissionService.requirePath(request.root(), request.path(), RootPermission.WRITE);
         FileBrowserService.FileEntry entry = fileBrowserService.createDirectory(request.root(), request.path());
         auditService.record("FOLDER_CREATE", request.root(), request.path(), entry.name(),
                 AuditService.SUCCESS, null);
@@ -139,7 +142,7 @@ public class AdminFileController {
     public ResponseEntity<Void> delete(@RequestParam String root,
                                        @RequestParam String path,
                                        @RequestParam(required = false, defaultValue = "false") boolean recursive) {
-        permissionService.requireRoot(root, RootPermission.DELETE);
+        permissionService.requirePathTree(root, path, RootPermission.DELETE);
         trashService.delete(root, path, recursive);
         auditService.record("FILE_DELETE", root, path, null, AuditService.SUCCESS, "recursive=" + recursive);
         return ResponseEntity.noContent().build();
@@ -153,7 +156,10 @@ public class AdminFileController {
         if (request == null) {
             throw new InvalidDownloadRequestException("请求体不能为空");
         }
-        permissionService.requireRoot(request.root(), RootPermission.WRITE);
+        permissionService.requirePathTree(request.root(), request.path(), RootPermission.WRITE);
+        String renamedParent = parentPath(request.path());
+        String renamedPath = renamedParent.isEmpty() ? request.newName() : renamedParent + "/" + request.newName();
+        permissionService.requirePath(request.root(), renamedPath, RootPermission.WRITE);
         FileBrowserService.FileEntry renamed = fileOperationService.rename(request.root(), request.path(),
                 request.newName());
         auditService.record("FILE_RENAME", request.root(), request.path(), request.newName(),
@@ -170,13 +176,15 @@ public class AdminFileController {
         if (request == null || request.items() == null || request.items().isEmpty()) {
             throw new InvalidDownloadRequestException("items 不能为空");
         }
-        permissionService.requireRoot(request.targetRoot(), RootPermission.WRITE);
+        permissionService.requirePath(request.targetRoot(), request.targetPath(), RootPermission.WRITE);
         for (FileOperationService.Item item : request.items()) {
             if (item == null || item.root() == null || item.root().isBlank()) {
                 throw new InvalidDownloadRequestException("每个操作项都需要 root 与 path");
             }
-            permissionService.requireRoot(item.root(), RootPermission.WRITE);
-            permissionService.requireRoot(item.root(), RootPermission.DELETE);
+            permissionService.requirePathTree(item.root(), item.path(), RootPermission.WRITE);
+            permissionService.requirePathTree(item.root(), item.path(), RootPermission.DELETE);
+            permissionService.requirePath(request.targetRoot(),
+                    joinPath(request.targetPath(), item.path()), RootPermission.WRITE);
         }
         FileOperationService.OperationResult result = fileOperationService.move(
                 request.items(), request.targetRoot(), request.targetPath());
@@ -192,12 +200,14 @@ public class AdminFileController {
         if (request == null || request.items() == null || request.items().isEmpty()) {
             throw new InvalidDownloadRequestException("items 不能为空");
         }
-        permissionService.requireRoot(request.targetRoot(), RootPermission.WRITE);
+        permissionService.requirePath(request.targetRoot(), request.targetPath(), RootPermission.WRITE);
         for (FileOperationService.Item item : request.items()) {
             if (item == null || item.root() == null || item.root().isBlank()) {
                 throw new InvalidDownloadRequestException("每个操作项都需要 root 与 path");
             }
-            permissionService.requireRoot(item.root(), RootPermission.READ);
+            permissionService.requirePathTree(item.root(), item.path(), RootPermission.READ);
+            permissionService.requirePath(request.targetRoot(),
+                    joinPath(request.targetPath(), item.path()), RootPermission.WRITE);
         }
         FileOperationService.OperationResult result = fileOperationService.copy(
                 request.items(), request.targetRoot(), request.targetPath());
@@ -217,7 +227,7 @@ public class AdminFileController {
             if (item == null || item.root() == null || item.root().isBlank()) {
                 throw new InvalidDownloadRequestException("每个打包项都需要 root 与 path");
             }
-            permissionService.requireRoot(item.root(), RootPermission.READ);
+            permissionService.requirePathTree(item.root(), item.path(), RootPermission.READ);
         }
         List<ArchiveService.Entry> entries = archiveService.plan(request.items(), null);
         String fileName = archiveService.archiveName();
@@ -251,7 +261,7 @@ public class AdminFileController {
                     || item.path() == null || item.path().isBlank()) {
                 throw new InvalidDownloadRequestException("每个删除项都需要 root 与 path");
             }
-            permissionService.requireRoot(item.root(), RootPermission.DELETE);
+            permissionService.requirePathTree(item.root(), item.path(), RootPermission.DELETE);
             String root = item.root().trim();
             String path = item.path().trim();
             uniqueItems.putIfAbsent(root + "\u0000" + path, new BatchDeleteRequest.Item(root, path));
@@ -358,7 +368,7 @@ public class AdminFileController {
     }
 
     private ResponseEntity<Void> buildHeadResponse(String root, String path, boolean download) {
-        permissionService.requireRoot(root, RootPermission.READ);
+        permissionService.requirePath(root, path, RootPermission.READ);
         RootPathRegistry.ResolvedFile file = rootPathRegistry.resolve(root, path);
         try {
             HttpHeaders headers = buildBaseHeaders(file, download);
@@ -371,7 +381,7 @@ public class AdminFileController {
 
     private void streamFile(String root, String path, String rangeHeader, String ifRangeHeader,
                             HttpServletResponse response, boolean download) throws IOException {
-        permissionService.requireRoot(root, RootPermission.READ);
+        permissionService.requirePath(root, path, RootPermission.READ);
         RootPathRegistry.ResolvedFile file = rootPathRegistry.resolve(root, path);
         long totalSize;
         Instant lastModified;
@@ -414,7 +424,7 @@ public class AdminFileController {
         if (!StringUtils.hasText(rootName) || !StringUtils.hasText(path)) {
             throw new InvalidDownloadRequestException("root 和 path 不能为空");
         }
-        permissionService.requireRoot(rootName, RootPermission.READ);
+        permissionService.requirePath(rootName, path, RootPermission.READ);
         Path rootPath = rootPathRegistry.rootPath(rootName);
         Path realPath = rootPathRegistry.resolveExisting(rootName, path);
         int target = Math.max(64, Math.min(size, 1024));
@@ -507,7 +517,7 @@ public class AdminFileController {
     public ThumbnailInfoResponse thumbnailMeta(
             @RequestParam String root,
             @RequestParam String path) {
-        permissionService.requireRoot(root, RootPermission.READ);
+        permissionService.requirePath(root, path, RootPermission.READ);
         RootPathRegistry.ResolvedFile file = resolveVideoFile(root, path);
         return toThumbnailInfoResponse(
                 videoThumbnailService.getInfo(root.trim(), file.relativePath()));
@@ -522,7 +532,7 @@ public class AdminFileController {
         if (request == null || !StringUtils.hasText(request.root()) || !StringUtils.hasText(request.path())) {
             throw new InvalidDownloadRequestException("root 和 path 不能为空");
         }
-        permissionService.requireRoot(request.root(), RootPermission.WRITE);
+        permissionService.requirePath(request.root(), request.path(), RootPermission.WRITE);
         RootPathRegistry.ResolvedFile file = resolveVideoFile(request.root(), request.path());
         VideoThumbnailService.ThumbnailInfo info = videoThumbnailService.refresh(
                 request.root().trim(), file.relativePath(), file.realPath(), request.timeSeconds());
@@ -690,5 +700,19 @@ public class AdminFileController {
     }
 
     public record ArchiveRequest(List<ArchiveService.Item> items) {
+    }
+
+    private static String parentPath(String path) {
+        String normalized = cn.com.zhangfuxing.filehub.auth.AuthUser.normalizePath(path);
+        int slash = normalized.lastIndexOf('/');
+        return slash < 0 ? "" : normalized.substring(0, slash);
+    }
+
+    private static String joinPath(String dir, String path) {
+        String name = cn.com.zhangfuxing.filehub.auth.AuthUser.normalizePath(path);
+        int slash = name.lastIndexOf('/');
+        String leaf = slash < 0 ? name : name.substring(slash + 1);
+        String normalizedDir = cn.com.zhangfuxing.filehub.auth.AuthUser.normalizePath(dir);
+        return normalizedDir.isEmpty() ? leaf : normalizedDir + "/" + leaf;
     }
 }

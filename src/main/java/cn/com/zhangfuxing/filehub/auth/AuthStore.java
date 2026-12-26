@@ -90,6 +90,7 @@ public class AuthStore {
         jdbcTemplate.update("DELETE FROM auth_session WHERE user_id = ?", id);
         jdbcTemplate.update("DELETE FROM auth_user_key WHERE user_id = ?", id);
         jdbcTemplate.update("DELETE FROM auth_root_permission WHERE user_id = ?", id);
+        jdbcTemplate.update("DELETE FROM auth_path_permission WHERE user_id = ?", id);
         jdbcTemplate.update("DELETE FROM auth_user WHERE id = ?", id);
     }
 
@@ -130,6 +131,51 @@ public class AuthStore {
 
     public synchronized void deleteRootPermissions(String rootName) {
         jdbcTemplate.update("DELETE FROM auth_root_permission WHERE root_name = ?", rootName);
+        jdbcTemplate.update("DELETE FROM auth_path_permission WHERE root_name = ?", rootName);
+    }
+
+    /**
+     * 读取用户的子目录权限规则：root -> (path_prefix -> permission mask)。
+     */
+    public synchronized Map<String, Map<String, Integer>> loadPathPermissions(long userId) {
+        Map<String, Map<String, Integer>> result = new LinkedHashMap<>();
+        jdbcTemplate.query("""
+                SELECT root_name, path_prefix, permission
+                FROM auth_path_permission
+                WHERE user_id = ?
+                ORDER BY root_name, path_prefix
+                """, rs -> {
+            String root = rs.getString("root_name");
+            result.computeIfAbsent(root, key -> new LinkedHashMap<>())
+                    .put(rs.getString("path_prefix"), rs.getInt("permission"));
+        }, userId);
+        return result;
+    }
+
+    public synchronized void replacePathPermissions(long userId, Map<String, Map<String, Integer>> rules) {
+        jdbcTemplate.update("DELETE FROM auth_path_permission WHERE user_id = ?", userId);
+        if (rules == null || rules.isEmpty()) {
+            return;
+        }
+        List<Object[]> args = new ArrayList<>();
+        for (Map.Entry<String, Map<String, Integer>> rootEntry : rules.entrySet()) {
+            if (rootEntry.getKey() == null || rootEntry.getKey().isBlank() || rootEntry.getValue() == null) {
+                continue;
+            }
+            for (Map.Entry<String, Integer> rule : rootEntry.getValue().entrySet()) {
+                if (rule.getKey() == null || rule.getKey().isBlank()) {
+                    continue;
+                }
+                int mask = rule.getValue() == null ? 0 : rule.getValue();
+                args.add(new Object[]{userId, rootEntry.getKey(), rule.getKey(), mask});
+            }
+        }
+        if (!args.isEmpty()) {
+            jdbcTemplate.batchUpdate("""
+                    INSERT INTO auth_path_permission (user_id, root_name, path_prefix, permission)
+                    VALUES (?, ?, ?, ?)
+                    """, args);
+        }
     }
 
     public synchronized void insertSession(String tokenHash, long userId, long expiresAt, long createdAt) {
@@ -235,8 +281,9 @@ public class AuthStore {
             return Optional.empty();
         }
         Map<String, Integer> permissions = loadRootPermissions(row.id());
+        Map<String, Map<String, Integer>> pathPermissions = loadPathPermissions(row.id());
         return Optional.of(new AuthUser(row.id(), row.username(), row.displayName(), row.role(),
-                row.enabled(), row.mustChangePassword(), permissions));
+                row.enabled(), row.mustChangePassword(), permissions, pathPermissions));
     }
 
     public synchronized void deleteSession(String tokenHash) {

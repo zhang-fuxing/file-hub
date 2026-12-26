@@ -436,6 +436,13 @@ public class AuthService {
 
     public UserView createUser(String usernameInput, String displayNameInput, String password,
                                String roleInput, Boolean enabledInput, Map<String, ? extends Collection<String>> permissions) {
+        return createUser(usernameInput, displayNameInput, password, roleInput, enabledInput, permissions, null);
+    }
+
+    public UserView createUser(String usernameInput, String displayNameInput, String password,
+                               String roleInput, Boolean enabledInput,
+                               Map<String, ? extends Collection<String>> permissions,
+                               List<PathPermissionInput> pathPermissions) {
         AuthStore authStore = requireStore();
         String username = usernameInput == null ? "" : usernameInput.trim();
         validateUsername(username);
@@ -450,6 +457,10 @@ public class AuthService {
         long id = authStore.insertUser(username, displayName, PasswordHasher.hash(password), role,
                 enabled, false, now);
         authStore.replaceRootPermissions(id, validatePermissions(permissions));
+        Map<String, Map<String, Integer>> validatedPaths = validatePathPermissions(pathPermissions);
+        if (!validatedPaths.isEmpty()) {
+            authStore.replacePathPermissions(id, validatedPaths);
+        }
         return authStore.findUserById(id).map(this::toView)
                 .orElseThrow(() -> new ResourceNotFoundException("用户不存在"));
     }
@@ -500,12 +511,64 @@ public class AuthService {
     }
 
     public UserView setPermissions(long userId, Map<String, ? extends Collection<String>> permissions) {
+        return setPermissions(userId, permissions, null);
+    }
+
+    /**
+     * 更新用户权限；pathPermissions 为 null 时保留原有子目录规则，否则整体替换。
+     */
+    public UserView setPermissions(long userId, Map<String, ? extends Collection<String>> permissions,
+                                   List<PathPermissionInput> pathPermissions) {
         AuthStore authStore = requireStore();
         authStore.findUserById(userId).orElseThrow(() -> new ResourceNotFoundException("用户不存在"));
         Map<String, Integer> validated = validatePermissions(permissions);
         authStore.replaceRootPermissions(userId, validated);
+        if (pathPermissions != null) {
+            authStore.replacePathPermissions(userId, validatePathPermissions(pathPermissions));
+        }
         return authStore.findUserById(userId).map(this::toView)
                 .orElseThrow(() -> new ResourceNotFoundException("用户不存在"));
+    }
+
+    /**
+     * 校验并规范化子目录权限规则（同一 root+path 只保留最后一条；permissions 为空表示显式无权限）。
+     */
+    private Map<String, Map<String, Integer>> validatePathPermissions(List<PathPermissionInput> inputs) {
+        Map<String, Map<String, Integer>> result = new LinkedHashMap<>();
+        if (inputs == null || inputs.isEmpty()) {
+            return result;
+        }
+        Set<String> knownRoots = Set.copyOf(rootPathRegistry.rootNames());
+        for (PathPermissionInput input : inputs) {
+            if (input == null) {
+                continue;
+            }
+            String rootName = input.root() == null ? "" : input.root().trim();
+            if (rootName.isEmpty() || !knownRoots.contains(rootName)) {
+                throw new InvalidDownloadRequestException("共享目录不存在: " + rootName);
+            }
+            String rawPath = input.path() == null ? "" : input.path().trim();
+            if (rawPath.isEmpty()) {
+                throw new InvalidDownloadRequestException("子目录规则路径不能为空");
+            }
+            String normalizedPath = AuthUser.normalizePath(rawPath);
+            if (normalizedPath.isEmpty() || normalizedPath.length() > 1024) {
+                throw new InvalidDownloadRequestException("子目录规则路径不合法: " + rawPath);
+            }
+            for (String segment : normalizedPath.split("/")) {
+                if (segment.isEmpty() || ".".equals(segment) || "..".equals(segment)) {
+                    throw new InvalidDownloadRequestException("子目录规则路径不合法: " + rawPath);
+                }
+            }
+            int mask;
+            try {
+                mask = RootPermission.parseNames(input.permissions());
+            } catch (IllegalArgumentException e) {
+                throw new InvalidDownloadRequestException(e.getMessage());
+            }
+            result.computeIfAbsent(rootName, key -> new LinkedHashMap<>()).put(normalizedPath, mask);
+        }
+        return result;
     }
 
     public void removeRootPermissions(String rootName) {
@@ -584,18 +647,35 @@ public class AuthService {
             permissions.put(entry.getKey(), RootPermission.names(entry.getValue()));
         }
         return new UserView(user.id(), user.username(), user.displayName(), user.role(), user.enabled(),
-                user.mustChangePassword(), null, null, permissions);
+                user.mustChangePassword(), null, null, permissions, toPathPermissionViews(user.pathPermissions()));
     }
 
     private UserView toView(AuthStore.UserRow row) {
         Map<String, List<String>> permissions = new LinkedHashMap<>();
+        Map<String, Map<String, Integer>> pathPermissions = new LinkedHashMap<>();
         if (isEnabled() && store != null) {
             for (Map.Entry<String, Integer> entry : store.loadRootPermissions(row.id()).entrySet()) {
                 permissions.put(entry.getKey(), RootPermission.names(entry.getValue()));
             }
+            pathPermissions = store.loadPathPermissions(row.id());
         }
         return new UserView(row.id(), row.username(), row.displayName(), row.role(), row.enabled(),
-                row.mustChangePassword(), row.createdAt(), row.lastLoginAt(), permissions);
+                row.mustChangePassword(), row.createdAt(), row.lastLoginAt(), permissions,
+                toPathPermissionViews(pathPermissions));
+    }
+
+    private static List<PathPermissionView> toPathPermissionViews(Map<String, Map<String, Integer>> rules) {
+        List<PathPermissionView> views = new ArrayList<>();
+        if (rules == null) {
+            return views;
+        }
+        for (Map.Entry<String, Map<String, Integer>> rootEntry : rules.entrySet()) {
+            for (Map.Entry<String, Integer> rule : rootEntry.getValue().entrySet()) {
+                views.add(new PathPermissionView(rootEntry.getKey(), rule.getKey(),
+                        RootPermission.names(rule.getValue())));
+            }
+        }
+        return views;
     }
 
     private static ServletRequestAttributes currentRequestAttributes() {
@@ -612,7 +692,14 @@ public class AuthService {
             boolean mustChangePassword,
             Instant createdAt,
             Instant lastLoginAt,
-            Map<String, List<String>> permissions) {
+            Map<String, List<String>> permissions,
+            List<PathPermissionView> pathPermissions) {
+    }
+
+    public record PathPermissionView(String root, String path, List<String> permissions) {
+    }
+
+    public record PathPermissionInput(String root, String path, List<String> permissions) {
     }
 
     public record LoginResult(String token, Instant expiresAt, UserView user) {

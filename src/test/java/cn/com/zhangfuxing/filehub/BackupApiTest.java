@@ -88,7 +88,7 @@ class BackupApiTest {
         assertThat(Files.size(firstFile)).isPositive();
         assertThat(created.body()).contains("\"size\":" + Files.size(firstFile));
 
-        // 快照应为完整可读的元数据库，包含 v6 表结构
+        // 快照应为完整可读的元数据库，包含最新表结构
         Path restored = WORK.resolve("restored.db");
         try (InputStream in = new GZIPInputStream(Files.newInputStream(firstFile))) {
             Files.copy(in, restored);
@@ -97,7 +97,7 @@ class BackupApiTest {
              Statement st = conn.createStatement()) {
             try (ResultSet rs = st.executeQuery("SELECT COUNT(*) FROM metadata_schema_version")) {
                 assertThat(rs.next()).isTrue();
-                assertThat(rs.getInt(1)).isEqualTo(6);
+                assertThat(rs.getInt(1)).isEqualTo(7);
             }
             try (ResultSet rs = st.executeQuery("SELECT COUNT(*) FROM download_link WHERE password_hash IS NULL OR password_hash IS NOT NULL")) {
                 assertThat(rs.next()).isTrue();

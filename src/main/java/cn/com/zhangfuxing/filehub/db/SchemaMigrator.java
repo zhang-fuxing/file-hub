@@ -141,6 +141,19 @@ public class SchemaMigrator {
                 new ColumnPatch("download_link", "password_hash",
                         "ALTER TABLE download_link ADD COLUMN password_hash VARCHAR(256)")
         )));
+        list.add(new Migration(7, "path_permissions", List.of(
+                """
+                CREATE TABLE IF NOT EXISTS auth_path_permission (
+                    user_id     BIGINT        NOT NULL,
+                    root_name   VARCHAR(128)  NOT NULL,
+                    path_prefix VARCHAR(1024) NOT NULL,
+                    permission  INTEGER       NOT NULL,
+                    PRIMARY KEY (user_id, root_name, path_prefix),
+                    FOREIGN KEY (user_id) REFERENCES auth_user(id) ON DELETE CASCADE
+                )
+                """,
+                "CREATE INDEX IF NOT EXISTS idx_auth_path_permission_root ON auth_path_permission (root_name)"
+        )));
         return list;
     }
 
