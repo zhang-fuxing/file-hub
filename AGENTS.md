@@ -468,3 +468,4 @@ Android 客户端（用户对交互有明确要求）：
 1. 读 `packaging/README.md` 和对应平台脚本；保持显式参数约定，不再依赖环境变量选择 JDK/JAR。
 2. 优先使用已构建好的 JAR 验证打包，不在脚本里默认现场编译；同步更新 `packaging/windows-service` 文档（WinSW 用法、日志关闭说明、服务安装/卸载/启停）。
 3. Windows 提权/服务注册操作前确认用户意图；改完至少验证 app-image 启动、页面 `/admin/`、roots 接口与日志文件生成。
+4. **本机部署路径固定为 `D:/app/file-hub/dist/`**（app-image 的 `file-hub.exe`、`app/`、`runtime/` 直接放在该目录下，`file-hub-service.xml` 的 `executable`/`workingdirectory` 固定指向它），**不要再按提交号新建 `dist/file-hub-main-<hash>/` 之类的子目录**；升级时先停服务或等用户重启后再覆盖旧文件，旧版本目录/残留文件统一移动到 `D:/app/file-hub/backup/`（专用备份目录）或直接删除；改动 `file-hub-service.xml` 前先在同目录留备份。
