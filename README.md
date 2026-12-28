@@ -16,7 +16,7 @@ FileHub 是一个文件管理与传输服务：上游服务登记共享目录中
 
 > **安全提示**：按当前需求，管理页面与 `/api/admin/**` 管理接口**未启用用户认证**，仅适合内网/受信任环境或由上层网关限制访问来源；生产环境暴露到公网前请增加认证与访问控制。下载登记接口 `/api/download-links` 的 `X-API-Key` 鉴权保持不变。
 
-> **从 download-service 重命名**：项目根目录、Maven artifactId / JAR（`file-hub-0.1.1.jar`）、Java 包（`cn.com.zhangfuxing.filehub`）、配置前缀（`file-hub.*`）、环境变量（`FILE_HUB_*`）、日志文件（`logs/file-hub.log`）、共享目录内部临时目录（`.file-hub`）、jpackage 与 WinSW 默认名称（`file-hub`）均已更新。已有部署升级时请注意：
+> **从 download-service 重命名**：项目根目录、Maven artifactId / JAR（`file-hub-0.1.2.jar`）、Java 包（`cn.com.zhangfuxing.filehub`）、配置前缀（`file-hub.*`）、环境变量（`FILE_HUB_*`）、日志文件（`logs/file-hub.log`）、共享目录内部临时目录（`.file-hub`）、jpackage 与 WinSW 默认名称（`file-hub`）均已更新。已有部署升级时请注意：
 > - 环境变量前缀由 `DOWNLOAD_*` 改为 `FILE_HUB_*`；
 > - Redis 默认 key 前缀改为 `file-hub:link:`，如需继续读取旧短链请设置 `FILE_HUB_REDIS_KEY_PREFIX=download:link:`；
 > - SQLite 默认库文件改为 `./data/file-hub.db`，如需沿用旧库请设置 `FILE_HUB_SQLITE_PATH=./data/download.db`；
@@ -108,10 +108,10 @@ curl -X POST http://127.0.0.1:22222/api/download-links \
 # 以 Windows PowerShell 为例，JAVA_HOME 指向 JDK 21+
 $env:JAVA_HOME = "D:\env\java\21"
 mvn clean package
-java -jar target\file-hub-0.1.1.jar
+java -jar target\file-hub-0.1.2.jar
 ```
 
-- 产物：`target/file-hub-0.1.1.jar`（可执行 fat jar，内置 Tomcat 与管理页静态资源）；
+- 产物：`target/file-hub-0.1.2.jar`（可执行 fat jar，内置 Tomcat 与管理页静态资源）；
 - `mvn clean package` 会执行默认测试（SQLite 等；Redis 测试默认跳过，开启方式见下文“测试”）；
 - 本地开发可直接 `mvn spring-boot:run`，通过环境变量或 `src/main/resources/application.yml` 调整配置；
 - 认证、存储、共享目录、过期时间、限速等配置见下文“配置”。
@@ -634,7 +634,7 @@ docker run -d --name file-hub-pg -p 5432:5432 \
 使用内置迁移命令（`file-hub.migration.source` 触发，迁移完成后自动退出；目标表非空会拒绝执行）：
 
 ```bash
-java -jar target/file-hub-0.1.1.jar --spring.main.web-application-type=none \
+java -jar target/file-hub-0.1.2.jar --spring.main.web-application-type=none \
   --file-hub.database.type=postgresql \
   --file-hub.database.url=jdbc:postgresql://127.0.0.1:5432/file_hub \
   --file-hub.database.username=file_hub --file-hub.database.password=change-me \
@@ -761,7 +761,7 @@ location /file-hub/ {
 # Windows：直接使用预先构建好的 jar，不现场编译
 .\packaging\package-windows.ps1 `
   --java-home D:\env\java\21 `
-  --jar D:\artifacts\file-hub-0.1.1.jar
+  --jar D:\artifacts\file-hub-0.1.2.jar
 
 # 生成 exe 安装包需要安装 WiX Toolset
 .\packaging\package-windows.ps1 --java-home D:\env\java\21 --type exe --skip-build
@@ -771,12 +771,12 @@ location /file-hub/ {
 # Linux：app-image / deb / rpm
 ./packaging/package-linux.sh \
   --java-home /opt/jdk-21 \
-  --jar /opt/artifacts/file-hub-0.1.1.jar
+  --jar /opt/artifacts/file-hub-0.1.2.jar
 
 # macOS：app-image / dmg / pkg
 ./packaging/package-macos.sh \
   --java-home /Library/Java/JavaVirtualMachines/jdk-21.jdk/Contents/Home \
-  --jar /opt/artifacts/file-hub-0.1.1.jar \
+  --jar /opt/artifacts/file-hub-0.1.2.jar \
   --type dmg
 ```
 
@@ -786,7 +786,7 @@ location /file-hub/ {
 
 ### 版本号规则
 
-- **服务端**：`pom.xml` 中的 `<version>` 是唯一版本来源，当前为 `0.1.1`，采用语义化版本；发版时只修改这里并打对应 Git tag（如 `server-v0.1.1`）。Maven 构建会自动生成 `META-INF/build-info.properties`，不需要在代码里硬编码版本号。
+- **服务端**：`pom.xml` 中的 `<version>` 是唯一版本来源，当前为 `0.1.2`，采用语义化版本；发版时只修改这里并打对应 Git tag（如 `server-v0.1.2`）。Maven 构建会自动生成 `META-INF/build-info.properties`，不需要在代码里硬编码版本号。
 - **jpackage 打包**：三个平台的打包脚本在不传 `--app-version` 时自动读取 `pom.xml` 的版本号，避免安装包版本与 JAR 不一致；仍可用 `--app-version` 显式覆盖。
 - **桌面客户端**：`desktop-client/build.gradle.kts` 中的 `version` 和 `appVersionName` 同时修改（当前 `1.4.0`）。
 - **Android 客户端**：`android-client/app/build.gradle.kts` 中同时递增 `appVersionName` 和 `appVersionCode`（当前 `1.32.0` / `36`），APK 文件名自动带版本号。
@@ -799,7 +799,7 @@ location /file-hub/ {
 ```json
 {
   "name": "FileHub",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "buildTime": "2026-12-28T02:49:40.439Z",
   "gitCommit": null
 }
@@ -811,7 +811,7 @@ location /file-hub/ {
 
 三端展示位置：
 
-- **Web 管理页**：登录页底部与主页面底部显示 `FileHub · 服务端 v0.1.1`，悬停可看构建时间与提交号；
+- **Web 管理页**：登录页底部与主页面底部显示 `FileHub · 服务端 v0.1.2`，悬停可看构建时间与提交号；
 - **桌面客户端**：登录页表单下方显示客户端与服务端版本；主窗口底部状态栏显示 `FileHub Desktop v1.4.0` 与服务端版本；服务设置页「关于」卡片显示客户端版本、服务端版本、构建时间和提交号；
 - **Android 客户端**：登录页与服务设置页「关于」卡片显示，按服务器地址缓存上次成功获取的版本信息，离线或旧版服务端会降级显示「未提供」。
 
@@ -828,10 +828,10 @@ $env:Path = "D:\env\java\21\bin;$env:Path"
 mvn clean package -DskipTests
 
 # 2. 用 pom.xml 版本自动生成 app-image（输出 build\jpackage\dist\file-hub）
-.\packaging\package-windows.ps1 --java-home D:\env\java\21 --jar .\target\file-hub-0.1.1.jar --type app-image
+.\packaging\package-windows.ps1 --java-home D:\env\java\21 --jar .\target\file-hub-0.1.2.jar --type app-image
 
 # 3. 备份旧程序并停止服务
-Copy-Item 'D:\app\file-hub\dist' "D:\app\file-hub\backup\dist-pre-0.1.1" -Recurse -Force
+Copy-Item 'D:\app\file-hub\dist' "D:\app\file-hub\backup\dist-pre-0.1.2" -Recurse -Force
 & 'D:\app\file-hub\service\file-hub-service.exe' stop
 
 # 4. 替换程序文件并启动

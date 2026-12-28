@@ -43,7 +43,7 @@
 # 直接使用预先构建好的 jar，不执行 Maven 编译
 .\packaging\package-windows.ps1 `
   --java-home D:\env\java\21 `
-  --jar D:\artifacts\file-hub-0.1.1.jar
+  --jar D:\artifacts\file-hub-0.1.2.jar
 
 # 跳过 Maven，使用 target 下已有 jar（默认生成 GUI 启动器，双击不弹黑框）
 .\packaging\package-windows.ps1 --java-home D:\env\java\21 --skip-build
@@ -54,7 +54,7 @@
 # 生成 exe 安装包（需要安装 WiX Toolset 并加入 PATH）
 .\packaging\package-windows.ps1 `
   --java-home D:\env\java\21 `
-  --jar D:\artifacts\file-hub-0.1.1.jar `
+  --jar D:\artifacts\file-hub-0.1.2.jar `
   --type exe `
   --upgrade-uuid 3f0e6d1a-8d6c-4f55-9a66-2f6e8a9b7c01
 ```
@@ -86,19 +86,19 @@ chmod +x packaging/package-linux.sh
 # 直接使用预构建 jar
 ./packaging/package-linux.sh \
   --java-home /opt/jdk-21 \
-  --jar /opt/artifacts/file-hub-0.1.1.jar
+  --jar /opt/artifacts/file-hub-0.1.2.jar
 
 # deb 安装包（需要 dpkg-deb、fakeroot）
 ./packaging/package-linux.sh \
   --java-home /opt/jdk-21 \
-  --jar /opt/artifacts/file-hub-0.1.1.jar \
+  --jar /opt/artifacts/file-hub-0.1.2.jar \
   --type deb \
   --deb-maintainer "kingshine <ops@example.com>"
 
 # rpm 安装包（需要 rpm-build）
 ./packaging/package-linux.sh \
   --java-home /opt/jdk-21 \
-  --jar /opt/artifacts/file-hub-0.1.1.jar \
+  --jar /opt/artifacts/file-hub-0.1.2.jar \
   --type rpm \
   --rpm-license-type Proprietary
 ```
@@ -111,12 +111,12 @@ chmod +x packaging/package-macos.sh
 # app-image（架构与当前 JDK 一致，arm64/x64 不能跨架构打包）
 ./packaging/package-macos.sh \
   --java-home /Library/Java/JavaVirtualMachines/jdk-21.jdk/Contents/Home \
-  --jar /opt/artifacts/file-hub-0.1.1.jar
+  --jar /opt/artifacts/file-hub-0.1.2.jar
 
 # dmg / pkg
 ./packaging/package-macos.sh \
   --java-home /Library/Java/JavaVirtualMachines/jdk-21.jdk/Contents/Home \
-  --jar /opt/artifacts/file-hub-0.1.1.jar \
+  --jar /opt/artifacts/file-hub-0.1.2.jar \
   --type dmg \
   --bundle-id com.kingshine.file-hub
 ```

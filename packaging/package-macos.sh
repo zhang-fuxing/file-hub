@@ -41,7 +41,7 @@ usage() {
   --help, -h             显示帮助
 
 示例:
-  ./packaging/package-macos.sh --java-home /opt/jdk-21 --jar /opt/artifacts/file-hub-0.1.1.jar
+  ./packaging/package-macos.sh --java-home /opt/jdk-21 --jar /opt/artifacts/file-hub-0.1.2.jar
   ./packaging/package-macos.sh --java-home /opt/jdk-21 --type dmg --skip-build
 EOF
 }

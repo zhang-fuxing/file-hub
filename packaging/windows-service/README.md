@@ -44,7 +44,7 @@
   ```powershell
   .\packaging\package-windows.ps1 `
     --java-home D:\env\java\21 `
-    --jar .\target\file-hub-0.1.1.jar `
+    --jar .\target\file-hub-0.1.2.jar `
     --type app-image
   ```
 

@@ -3075,10 +3075,10 @@ onBeforeUnmount(() => {
           <div class="selection-actions">
             <button class="btn ghost" @click="toggleSelectMode">退出多选</button>
             <button class="btn ghost" :disabled="!selectedEntries.length" title="把所选项目移动到其它目录" @click="openMoveCopy('move')">
-              <span>移动到…</span>
+              <span>移动</span>
             </button>
             <button class="btn ghost" :disabled="!selectedEntries.length" title="把所选项目复制到其它目录" @click="openMoveCopy('copy')">
-              <span>复制到…</span>
+              <span>复制</span>
             </button>
             <button class="btn ghost" :disabled="!selectedEntries.length || archiveBusy" title="把所选文件/目录打包为 ZIP 下载" @click="downloadSelectedArchive">
               <AppIcon name="archive" :size="16" />
