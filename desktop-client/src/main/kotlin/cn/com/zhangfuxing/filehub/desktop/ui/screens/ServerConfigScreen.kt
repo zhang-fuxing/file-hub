@@ -52,6 +52,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import cn.com.zhangfuxing.filehub.desktop.app.AppState
 import cn.com.zhangfuxing.filehub.desktop.ui.components.ConfirmDialog
+import cn.com.zhangfuxing.filehub.desktop.util.AppVersion
 import cn.com.zhangfuxing.filehub.desktop.util.ServerUrls
 import kotlinx.coroutines.launch
 
@@ -375,6 +376,23 @@ fun ServerConfigScreen(
                             style = MaterialTheme.typography.titleSmall,
                             fontWeight = FontWeight.Medium
                         )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.Top
+                        ) {
+                            Text(
+                                "客户端版本",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Text(
+                                "v${AppVersion.NAME}",
+                                style = MaterialTheme.typography.bodySmall,
+                                fontWeight = FontWeight.Medium,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                        }
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,

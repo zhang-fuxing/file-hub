@@ -10,7 +10,7 @@
     </parent>
     <groupId>cn.com.zhangfuxing</groupId>
     <artifactId>file-hub</artifactId>
-    <version>0.1.0</version>
+    <version>0.1.1</version>
     <name>file-hub</name>
     <description>file-hub</description>
     <url/>

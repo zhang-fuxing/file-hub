@@ -2242,6 +2242,7 @@ async function emptyTrashAll() {
 // 客户端更新管理
 const updateDialog = reactive({
   visible: false, loading: false, items: [], error: '', uploading: false, progress: 0,
+  file: null,
   form: { platform: 'android', versionName: '', versionCode: '', notes: '' }
 })
 
@@ -2268,7 +2269,11 @@ async function loadUpdates() {
 }
 
 function onUpdateFileChange(event) {
-  updateDialog.file = event.target.files?.[0] || null
+  const file = event.target.files?.[0] || null
+  updateDialog.file = file
+  if (file) updateDialog.error = ''
+  // 清空原生输入值，保证再次选择同一个文件也能触发 change；已选文件由 updateDialog.file 持有
+  event.target.value = ''
 }
 
 async function submitUpdate() {
@@ -2660,40 +2665,46 @@ onBeforeUnmount(() => {
     </div>
   </div>
 
-  <div v-else-if="authState.enabled && !authState.authenticated" class="auth-screen">
-    <form class="auth-card" @submit.prevent="submitLogin">
-      <div class="auth-brand-mark">
-        <img class="brand-logo" :src="appIconUrl" alt="" />
-      </div>
-      <h1>登录 FileHub</h1>
-      <p class="auth-subtitle">此服务已开启访问认证，请登录后继续</p>
-      <label for="login-username">用户名</label>
-      <input
-        id="login-username"
-        v-model="loginForm.username"
-        class="text-input"
-        type="text"
-        autocomplete="username"
-        placeholder="请输入用户名"
-        :disabled="loginForm.submitting"
-        autofocus
-      />
-      <label for="login-password">密码</label>
-      <input
-        id="login-password"
-        v-model="loginForm.password"
-        class="text-input"
-        type="password"
-        autocomplete="current-password"
-        placeholder="请输入密码"
-        :disabled="loginForm.submitting"
-      />
-      <p v-if="loginForm.error" class="form-error auth-error">{{ loginForm.error }}</p>
-      <button class="btn primary auth-submit" type="submit" :disabled="loginForm.submitting">
-        {{ loginForm.submitting ? '登录中…' : '登录' }}
-      </button>
-      <p class="auth-server-version" :title="serverVersionTitle">{{ serverVersionText }}</p>
-    </form>
+  <div v-else-if="authState.enabled && !authState.authenticated" class="auth-screen auth-screen-with-footer">
+    <div class="auth-stage">
+      <form class="auth-card" @submit.prevent="submitLogin">
+        <div class="auth-brand-mark">
+          <img class="brand-logo" :src="appIconUrl" alt="" />
+        </div>
+        <h1>登录 FileHub</h1>
+        <p class="auth-subtitle">此服务已开启访问认证，请登录后继续</p>
+        <label for="login-username">用户名</label>
+        <input
+          id="login-username"
+          v-model="loginForm.username"
+          class="text-input"
+          type="text"
+          autocomplete="username"
+          placeholder="请输入用户名"
+          :disabled="loginForm.submitting"
+          autofocus
+        />
+        <label for="login-password">密码</label>
+        <input
+          id="login-password"
+          v-model="loginForm.password"
+          class="text-input"
+          type="password"
+          autocomplete="current-password"
+          placeholder="请输入密码"
+          :disabled="loginForm.submitting"
+        />
+        <p v-if="loginForm.error" class="form-error auth-error">{{ loginForm.error }}</p>
+        <button class="btn primary auth-submit" type="submit" :disabled="loginForm.submitting">
+          {{ loginForm.submitting ? '登录中…' : '登录' }}
+        </button>
+      </form>
+    </div>
+    <footer class="auth-page-footer" :title="serverVersionTitle">
+      <span>FileHub</span>
+      <span class="version-dot" aria-hidden="true">·</span>
+      <span>{{ serverVersionText }}</span>
+    </footer>
   </div>
 
   <div v-else class="app-shell">
@@ -2828,10 +2839,6 @@ onBeforeUnmount(() => {
                   <span class="settings-item-desc">结束当前登录会话</span>
                 </span>
               </button>
-            </div>
-            <div class="settings-footer" role="note" :title="serverVersionTitle">
-              <span>FileHub</span>
-              <strong>{{ serverVersionText }}</strong>
             </div>
           </div>
         </div>
@@ -3369,6 +3376,12 @@ onBeforeUnmount(() => {
         </div>
       </main>
     </div>
+
+    <footer class="app-footer" :title="serverVersionTitle">
+      <span>FileHub</span>
+      <span class="version-dot" aria-hidden="true">·</span>
+      <span>{{ serverVersionText }}</span>
+    </footer>
 
     <input ref="fileInput" class="visually-hidden" type="file" multiple @change="onFilesPicked" />
     <input ref="folderInput" class="visually-hidden" type="file" webkitdirectory directory multiple @change="onFolderPicked" />
@@ -4192,7 +4205,28 @@ onBeforeUnmount(() => {
               </div>
             </div>
             <label for="update-file">更新包文件（安卓为 APK，桌面端为安装包）</label>
-            <input id="update-file" ref="updateFileInput" type="file" class="text-input" :disabled="updateDialog.uploading" @change="onUpdateFileChange" />
+            <div class="file-picker" :class="{ 'has-file': updateDialog.file, 'is-uploading': updateDialog.uploading }">
+              <input
+                id="update-file"
+                ref="updateFileInput"
+                type="file"
+                class="file-picker-input"
+                :disabled="updateDialog.uploading"
+                @change="onUpdateFileChange"
+              />
+              <span class="file-picker-icon" aria-hidden="true">
+                <AppIcon :name="updateDialog.file ? 'check' : 'upload'" :size="20" />
+              </span>
+              <span class="file-picker-copy">
+                <strong class="file-picker-name" :title="updateDialog.file?.name || ''">
+                  {{ updateDialog.file ? updateDialog.file.name : '点击选择更新包文件' }}
+                </strong>
+                <span class="file-picker-meta">
+                  {{ updateDialog.file ? `${formatBytes(updateDialog.file.size)} · 点击可重新选择` : '支持 APK、安装包等文件，点击此区域浏览本地文件' }}
+                </span>
+              </span>
+              <span class="file-picker-action" aria-hidden="true">{{ updateDialog.file ? '重新选择' : '浏览文件' }}</span>
+            </div>
             <label for="update-notes">更新说明</label>
             <textarea id="update-notes" v-model="updateDialog.form.notes" class="text-input update-notes" rows="3" placeholder="本次更新内容（可选）" :disabled="updateDialog.uploading"></textarea>
             <div v-if="updateDialog.uploading" class="update-progress">

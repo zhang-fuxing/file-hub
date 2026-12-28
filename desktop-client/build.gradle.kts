@@ -9,9 +9,9 @@ plugins {
 }
 
 group = "cn.com.zhangfuxing.filehub"
-version = "1.3.0"
+version = "1.4.0"
 
-val appVersionName = "1.3.0"
+val appVersionName = "1.4.0"
 
 java {
     sourceCompatibility = JavaVersion.VERSION_17

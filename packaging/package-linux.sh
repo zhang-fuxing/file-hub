@@ -42,7 +42,7 @@ usage() {
   --help, -h                 显示帮助
 
 示例:
-  ./packaging/package-linux.sh --java-home /opt/jdk-21 --jar /opt/artifacts/file-hub-0.1.0.jar
+  ./packaging/package-linux.sh --java-home /opt/jdk-21 --jar /opt/artifacts/file-hub-0.1.1.jar
   ./packaging/package-linux.sh --java-home /opt/jdk-21 --type deb --skip-build
 EOF
 }

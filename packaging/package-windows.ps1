@@ -21,7 +21,7 @@
       --help, -h             显示帮助
 
 .EXAMPLE
-    .\packaging\package-windows.ps1 --java-home D:\env\java\21 --jar D:\artifacts\file-hub-0.1.0.jar
+    .\packaging\package-windows.ps1 --java-home D:\env\java\21 --jar D:\artifacts\file-hub-0.1.1.jar
 
 .EXAMPLE
     .\packaging\package-windows.ps1 --java-home D:\env\java\21 --type exe --skip-build
@@ -62,7 +62,7 @@ function Show-Usage {
   --help, -h             显示帮助
 
 示例:
-  .\packaging\package-windows.ps1 --java-home D:\env\java\21 --jar D:\artifacts\file-hub-0.1.0.jar
+  .\packaging\package-windows.ps1 --java-home D:\env\java\21 --jar D:\artifacts\file-hub-0.1.1.jar
   .\packaging\package-windows.ps1 --java-home D:\env\java\21 --type exe --skip-build
 '@ | Write-Host
 }

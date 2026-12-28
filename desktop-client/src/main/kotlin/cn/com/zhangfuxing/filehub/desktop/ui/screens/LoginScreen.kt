@@ -47,10 +47,12 @@ import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import cn.com.zhangfuxing.filehub.desktop.app.AuthState
 import cn.com.zhangfuxing.filehub.desktop.data.ServerInfo
+import cn.com.zhangfuxing.filehub.desktop.util.AppVersion
 import cn.com.zhangfuxing.filehub.desktop.util.ServerUrls
 
 @Composable
@@ -158,13 +160,6 @@ fun LoginScreen(
                                 Text(
                                     displayServer,
                                     style = MaterialTheme.typography.labelMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                Text(
-                                    serverVersionText,
-                                    style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
@@ -300,6 +295,15 @@ fun LoginScreen(
                         }
                     }
                 }
+                Text(
+                    "FileHub Desktop v${AppVersion.NAME} · $serverVersionText",
+                    modifier = Modifier.fillMaxWidth(),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
                 TextButton(onClick = onChangeServer) {
                     Icon(Icons.Default.Settings, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(6.dp))

@@ -44,7 +44,7 @@
   ```powershell
   .\packaging\package-windows.ps1 `
     --java-home D:\env\java\21 `
-    --jar .\target\file-hub-0.1.0.jar `
+    --jar .\target\file-hub-0.1.1.jar `
     --type app-image
   ```
 
@@ -132,7 +132,7 @@ cd <项目目录>
 - XML 中的 `<env>` 会原样保存环境变量；如果包含 `FILE_HUB_API_TOKEN` 等敏感值，请限制安装目录的访问权限（ACL）。
 - 服务默认以 `LocalSystem` 运行。如需指定账号，可在 XML 中配置 `<serviceaccount>` 后重新安装服务；共享目录、数据库文件必须对该账号可读写。
 - 升级程序：先 `--action stop`，备份并替换 `D:\apps\file-hub` 下的程序文件，再 `--action start`。由于服务目录和程序目录分开，服务配置和日志不会被覆盖。
-- 版本与升级流程：服务端版本以项目根目录 `pom.xml` 的 `<version>` 为唯一来源，`packaging\package-windows.ps1` 不传 `--app-version` 时会自动读取该版本号；`target\file-hub-<版本>.jar` 与打包生成的 app-image 版本保持一致。启动后用 `GET http://127.0.0.1:22222/api/server-info` 核对外部可见版本号（返回 `version`/`buildTime`/可选 `gitCommit`），Web、桌面端和 Android 客户端会在登录页/设置页自动展示该版本。升级时保留 `config\`、`data\`、`metadata\`、`logs\`，只替换 app-image 的 `app\`、`runtime\` 与启动器文件；完整升级命令示例见根目录 `README.md` 的「版本管理与升级部署」一节。
+- 版本与升级流程：服务端版本以项目根目录 `pom.xml` 的 `<version>` 为唯一来源，`packaging\package-windows.ps1` 不传 `--app-version` 时会自动读取该版本号；`target\file-hub-<版本>.jar` 与打包生成的 app-image 版本保持一致。启动后用 `GET http://127.0.0.1:22222/api/server-info` 核对外部可见版本号（返回 `version`/`buildTime`/可选 `gitCommit`），Web 会在登录页与主页面底部、桌面客户端会在登录页与主窗口底部状态栏、Android 客户端会在登录页与设置「关于」自动展示该版本。升级时保留 `config\`、`data\`、`metadata\`、`logs\`，只替换 app-image 的 `app\`、`runtime\` 与启动器文件；完整升级命令示例见根目录 `README.md` 的「版本管理与升级部署」一节。
 
 ## 6. 常见问题
 

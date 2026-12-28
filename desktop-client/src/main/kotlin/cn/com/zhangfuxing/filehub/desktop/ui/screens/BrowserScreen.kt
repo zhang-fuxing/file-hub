@@ -120,6 +120,7 @@ import cn.com.zhangfuxing.filehub.desktop.ui.components.FlatChip
 import cn.com.zhangfuxing.filehub.desktop.ui.components.ModalOverlay
 import cn.com.zhangfuxing.filehub.desktop.ui.components.RemoteImage
 import cn.com.zhangfuxing.filehub.desktop.ui.components.TextPromptDialog
+import cn.com.zhangfuxing.filehub.desktop.util.AppVersion
 import cn.com.zhangfuxing.filehub.desktop.util.FILE_TYPE_FILTER_OPTIONS
 import cn.com.zhangfuxing.filehub.desktop.util.fileTypeChipLabel
 import cn.com.zhangfuxing.filehub.desktop.util.fileTypeLabel
@@ -152,6 +153,7 @@ fun BrowserScreen(
     val canWriteCurrent = browser.selectedRoot != null &&
         rootAllows(browser.roots, auth.enabled, browser.selectedRoot, "WRITE")
     val baseUrl by state.baseUrl.collectAsState()
+    val serverInfo by state.serverInfo.collectAsState()
     val uploads by state.uploadTasks.collectAsState()
     val downloads by state.downloadTasks.collectAsState()
     val viewMode by state.browserViewMode.collectAsState()
@@ -793,6 +795,30 @@ fun BrowserScreen(
                             modifier = Modifier.fillMaxWidth().height(3.dp).align(Alignment.TopCenter)
                         )
                     }
+                }
+            }
+
+            // 底部状态栏
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(10.dp),
+                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.55f)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        "FileHub Desktop v${AppVersion.NAME}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Text(
+                        serverInfo?.version?.takeIf { it.isNotBlank() }?.let { "服务端 v$it" } ?: "服务端版本未提供",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                 }
             }
         }
