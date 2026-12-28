@@ -24,6 +24,13 @@ data class AuthStatus(
     val user: AuthUser? = null
 )
 
+data class ServerInfo(
+    val name: String = "FileHub",
+    val version: String = "",
+    val buildTime: String? = null,
+    val gitCommit: String? = null
+)
+
 data class LoginRequest(
     val username: String,
     val password: String

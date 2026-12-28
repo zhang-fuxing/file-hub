@@ -2,6 +2,7 @@ package cn.com.zhangfuxing.filehub.desktop.data
 
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import cn.com.zhangfuxing.filehub.desktop.util.ServerUrls
 import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.Paths
@@ -22,7 +23,9 @@ data class PersistedSettings(
     val autoKeyBindSkippedList: List<String> = emptyList(),
     /** 旧版单条跳过记录，仅用于兼容迁移；新代码使用 autoKeyBindSkippedList。 */
     val autoKeyBindSkipped: String = "",
-    val downloadDirectory: String = ""
+    val downloadDirectory: String = "",
+    /** 按服务器地址缓存上次成功获取的服务端版本信息，供离线或切换前展示。 */
+    val serverInfoCache: Map<String, ServerInfo> = emptyMap()
 )
 
 /**
@@ -146,6 +149,18 @@ class SettingsStore(val configDir: Path = defaultConfigDir()) {
 
     fun saveServerHistory(history: List<String>) {
         update { it.copy(serverHistory = history) }
+    }
+
+    fun loadServerInfo(baseUrl: String): ServerInfo? {
+        val normalized = runCatching { ServerUrls.normalize(baseUrl) }.getOrNull() ?: return null
+        if (normalized.isBlank()) return null
+        return state.serverInfoCache[normalized]?.takeIf { it.version.isNotBlank() }
+    }
+
+    fun saveServerInfo(baseUrl: String, info: ServerInfo) {
+        if (info.version.isBlank()) return
+        val normalized = runCatching { ServerUrls.normalize(baseUrl) }.getOrNull()?.takeIf { it.isNotBlank() } ?: return
+        update { it.copy(serverInfoCache = it.serverInfoCache + (normalized to info)) }
     }
 
     var autoClearCompletedTransfers: Boolean

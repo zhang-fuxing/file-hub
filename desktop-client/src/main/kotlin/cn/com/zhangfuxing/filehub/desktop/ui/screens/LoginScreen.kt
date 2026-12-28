@@ -50,12 +50,14 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import cn.com.zhangfuxing.filehub.desktop.app.AuthState
+import cn.com.zhangfuxing.filehub.desktop.data.ServerInfo
 import cn.com.zhangfuxing.filehub.desktop.util.ServerUrls
 
 @Composable
 fun LoginScreen(
     auth: AuthState,
     baseUrl: String,
+    serverInfo: ServerInfo? = null,
     onLogin: (String, String, Boolean) -> Unit,
     onKeyLogin: (String) -> Unit,
     onClearError: () -> Unit,
@@ -68,6 +70,8 @@ fun LoginScreen(
     var useKeyLogin by remember { mutableStateOf(false) }
     val passwordFocusRequester = remember { FocusRequester() }
     val displayServer = ServerUrls.normalize(baseUrl).trimEnd('/')
+    val serverVersionText = serverInfo?.version?.takeIf { it.isNotBlank() }
+        ?.let { "服务端 v$it" } ?: "服务端版本未提供"
     val trimmedUsername = username.trim()
     val matchedKey = if (trimmedUsername.isNotEmpty()) {
         localKeys.firstOrNull { it.username.equals(trimmedUsername, ignoreCase = true) }
@@ -154,6 +158,13 @@ fun LoginScreen(
                                 Text(
                                     displayServer,
                                     style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    serverVersionText,
+                                    style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis

@@ -3,6 +3,8 @@ package cn.com.zhangfuxing.filehub;
 import cn.com.zhangfuxing.filehub.auth.AuthService;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.info.BuildProperties;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.test.context.DynamicPropertyRegistry;
@@ -56,6 +58,9 @@ class AuthApiTest {
     @LocalServerPort
     int port;
 
+    @Autowired
+    BuildProperties buildProperties;
+
     @BeforeAll
     static void prepare() throws IOException {
         Files.createDirectories(WORK.resolve("db"));
@@ -81,6 +86,14 @@ class AuthApiTest {
         assertThat(status.statusCode()).isEqualTo(200);
         assertThat(status.body()).contains("\"enabled\":true");
         assertThat(status.body()).contains("\"authenticated\":false");
+
+        // 服务端版本信息在开启认证时也可匿名读取，且版本号来自 Maven 构建信息
+        HttpResponse<String> serverInfo = send("GET", "/api/server-info", null, null);
+        assertThat(serverInfo.statusCode()).isEqualTo(200);
+        assertThat(serverInfo.body())
+                .contains("\"name\":\"FileHub\"")
+                .contains("\"version\":\"" + escapeJson(buildProperties.getVersion()) + "\"")
+                .contains("\"buildTime\":\"");
 
         assertThat(send("GET", API_BASE + "/roots", null, null).statusCode()).isEqualTo(401);
         assertThat(send("GET", API_BASE + "/files?root=rootA&path=", null, null).statusCode()).isEqualTo(401);

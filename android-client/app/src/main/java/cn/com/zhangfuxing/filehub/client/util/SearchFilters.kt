@@ -1,7 +1,6 @@
 package cn.com.zhangfuxing.filehub.client.util
 
 import java.time.Instant
-import java.time.LocalDate
 import java.time.ZoneId
 
 /** 搜索用文件大小预设（区间含边界；minSize/maxSize 为 null 表示不限制）。 */
@@ -67,7 +66,8 @@ object SearchFilters {
     /** 按预设计算 modifiedAfter（epoch 毫秒）；空字符串或未知预设返回 null。 */
     fun modifiedAfter(id: String, nowMillis: Long, zone: ZoneId = ZoneId.systemDefault()): Long? {
         return when (id) {
-            "today" -> LocalDate.now(zone).atStartOfDay(zone).toInstant().toEpochMilli()
+            "today" -> Instant.ofEpochMilli(nowMillis).atZone(zone).toLocalDate()
+                .atStartOfDay(zone).toInstant().toEpochMilli()
             "7d" -> daysBefore(nowMillis, 7)
             "30d" -> daysBefore(nowMillis, 30)
             "1y" -> daysBefore(nowMillis, 365)

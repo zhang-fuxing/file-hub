@@ -1,5 +1,6 @@
 const API_ROOT = new URL('../api/admin/', document.baseURI).toString().replace(/\/?$/, '/')
 const AUTH_ROOT = new URL('../api/auth/', document.baseURI).toString().replace(/\/?$/, '/')
+const SERVER_ROOT = new URL('../api/', document.baseURI).toString().replace(/\/?$/, '/')
 
 let unauthorizedHandler = null
 
@@ -51,6 +52,12 @@ function query(params) {
     search.set(key, value == null ? '' : String(value))
   })
   return search.toString()
+}
+
+export const serverApi = {
+  info() {
+    return requestUrl(`${SERVER_ROOT}server-info`, {}, false)
+  }
 }
 
 export const authApi = {

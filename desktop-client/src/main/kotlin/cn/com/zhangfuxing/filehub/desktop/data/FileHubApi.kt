@@ -16,6 +16,9 @@ interface FileHubApi {
     @GET("api/auth/status")
     suspend fun authStatus(): AuthStatus
 
+    @GET("api/server-info")
+    suspend fun serverInfo(): ServerInfo
+
     @POST("api/auth/login")
     suspend fun login(@Body request: LoginRequest): LoginResponse
 

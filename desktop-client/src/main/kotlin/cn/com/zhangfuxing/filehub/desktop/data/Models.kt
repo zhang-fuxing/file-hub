@@ -30,6 +30,14 @@ data class AuthStatus(
 )
 
 @Serializable
+data class ServerInfo(
+    val name: String = "FileHub",
+    val version: String = "",
+    val buildTime: String? = null,
+    val gitCommit: String? = null
+)
+
+@Serializable
 data class LoginRequest(
     val username: String,
     val password: String

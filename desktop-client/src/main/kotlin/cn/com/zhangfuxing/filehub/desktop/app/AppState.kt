@@ -38,6 +38,7 @@ import cn.com.zhangfuxing.filehub.desktop.data.RenameRequest
 import cn.com.zhangfuxing.filehub.desktop.data.RootChangeResult
 import cn.com.zhangfuxing.filehub.desktop.data.RootInfo
 import cn.com.zhangfuxing.filehub.desktop.data.RootOptions
+import cn.com.zhangfuxing.filehub.desktop.data.ServerInfo
 import cn.com.zhangfuxing.filehub.desktop.data.SettingsStore
 import cn.com.zhangfuxing.filehub.desktop.data.ShareItem
 import cn.com.zhangfuxing.filehub.desktop.data.ThumbnailInfo
@@ -73,6 +74,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.Request
@@ -179,6 +181,9 @@ class AppState(
     private val _auth = MutableStateFlow(AuthState(checking = baseUrl.value.isNotBlank()))
     val auth: StateFlow<AuthState> = _auth.asStateFlow()
 
+    private val _serverInfo = MutableStateFlow(settingsStore.loadServerInfo(baseUrl.value))
+    val serverInfo: StateFlow<ServerInfo?> = _serverInfo.asStateFlow()
+
     private val _serverHistory = MutableStateFlow(settingsStore.loadServerHistory())
     val serverHistory: StateFlow<List<String>> = _serverHistory.asStateFlow()
 
@@ -271,12 +276,27 @@ class AppState(
 
     // ---------- 认证 ----------
 
+    private suspend fun refreshServerInfo(url: String) {
+        val normalized = runCatching { ServerUrls.normalize(url) }.getOrNull()
+            ?.takeIf { it.isNotBlank() } ?: return
+        val info = runCatching {
+            withTimeout(5000L) { apiClient.api(normalized).serverInfo() }
+        }.getOrNull()?.takeIf { it.version.isNotBlank() } ?: return
+        settingsStore.saveServerInfo(normalized, info)
+        if (ServerUrls.normalize(baseUrl.value) == normalized) {
+            _serverInfo.value = info
+        }
+    }
+
     private fun checkAuth() {
         val url = baseUrl.value
         if (url.isBlank()) {
             _auth.value = AuthState(checking = false)
+            _serverInfo.value = null
             return
         }
+        _serverInfo.value = settingsStore.loadServerInfo(url)
+        scope.launch { refreshServerInfo(url) }
         scope.launch {
             _auth.update { it.copy(checking = true, error = null) }
             try {
@@ -754,6 +774,7 @@ class AppState(
         baseUrl.value = normalized
         _browser.value = BrowserState()
         _auth.value = AuthState(checking = true)
+        _serverInfo.value = settingsStore.loadServerInfo(normalized)
         checkAuth()
         return true
     }

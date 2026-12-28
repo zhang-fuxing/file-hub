@@ -53,6 +53,7 @@ import cn.com.zhangfuxing.filehub.client.data.RootChangeResult
 import cn.com.zhangfuxing.filehub.client.data.RefreshThumbnailRequest
 import cn.com.zhangfuxing.filehub.client.data.RootInfo
 import cn.com.zhangfuxing.filehub.client.data.RootOptions
+import cn.com.zhangfuxing.filehub.client.data.ServerInfo
 import cn.com.zhangfuxing.filehub.client.data.SettingsStore
 import cn.com.zhangfuxing.filehub.client.data.ShareItem
 import cn.com.zhangfuxing.filehub.client.data.ThumbnailInfo
@@ -191,6 +192,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private val _auth = MutableStateFlow(AuthState(checking = baseUrl.value.isNotBlank()))
     val auth: StateFlow<AuthState> = _auth.asStateFlow()
 
+    private val _serverInfo = MutableStateFlow(graph.settingsStore.loadServerInfo(baseUrl.value))
+    val serverInfo: StateFlow<ServerInfo?> = _serverInfo.asStateFlow()
+
     private val _serverHistory = MutableStateFlow(graph.settingsStore.loadServerHistory())
     val serverHistory: StateFlow<List<String>> = _serverHistory.asStateFlow()
 
@@ -250,12 +254,27 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     // ---------- 认证 ----------
 
+    private suspend fun refreshServerInfo(url: String) {
+        val normalized = runCatching { SettingsStore.normalizeBaseUrl(url) }.getOrNull()
+            ?.takeIf { it.isNotEmpty() } ?: return
+        val info = runCatching {
+            graph.apiClient.probeApi(normalized).serverInfo()
+        }.getOrNull()?.takeIf { it.version.isNotBlank() } ?: return
+        graph.settingsStore.saveServerInfo(normalized, info)
+        if (SettingsStore.normalizeBaseUrl(baseUrl.value) == normalized) {
+            _serverInfo.value = info
+        }
+    }
+
     private fun checkAuth() {
         val url = baseUrl.value
         if (url.isBlank()) {
             _auth.value = AuthState(checking = false)
+            _serverInfo.value = null
             return
         }
+        _serverInfo.value = graph.settingsStore.loadServerInfo(url)
+        viewModelScope.launch { refreshServerInfo(url) }
         viewModelScope.launch {
             _auth.update { it.copy(checking = true, error = null) }
             try {
@@ -863,6 +882,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         _browser.value = BrowserState()
         browseScrollMemory.clear()
         _auth.value = AuthState(checking = true)
+        _serverInfo.value = graph.settingsStore.loadServerInfo(normalized)
         checkAuth()
         return true
     }

@@ -58,6 +58,7 @@ class MainActivity : ComponentActivity() {
                 val viewModel: AppViewModel = viewModel()
                 val baseUrl by viewModel.baseUrl.collectAsState()
                 val auth by viewModel.auth.collectAsState()
+                val serverInfo by viewModel.serverInfo.collectAsState()
                 val serverHistory by viewModel.serverHistory.collectAsState()
                 val appearance by viewModel.appearance.collectAsState()
                 val mediaTarget by viewModel.mediaTarget.collectAsState()
@@ -97,7 +98,8 @@ class MainActivity : ComponentActivity() {
                                 onSave = { viewModel.saveServerBaseUrl(it) },
                                 onTest = { url, callback -> viewModel.testServer(url, callback) },
                                 history = serverHistory,
-                                onRemoveHistory = { viewModel.removeServerFromHistory(it) }
+                                onRemoveHistory = { viewModel.removeServerFromHistory(it) },
+                                serverInfo = serverInfo
                             )
                         }
                         showSettings -> {
@@ -118,7 +120,8 @@ class MainActivity : ComponentActivity() {
                                 authEnabled = auth.enabled,
                                 authAuthenticated = auth.authenticated,
                                 clearingLoginKeys = auth.keyBusy,
-                                onClearLoginKeys = { viewModel.clearAllLoginKeys() }
+                                onClearLoginKeys = { viewModel.clearAllLoginKeys() },
+                                serverInfo = serverInfo
                             )
                         }
                         showAppearance -> {
@@ -131,6 +134,7 @@ class MainActivity : ComponentActivity() {
                             LoginScreen(
                                 auth = auth,
                                 baseUrl = baseUrl,
+                                serverInfo = serverInfo,
                                 onLogin = { username, password, ensureKey -> viewModel.login(username, password, ensureKey) },
                                 onKeyLogin = { username -> viewModel.loginWithKey(username) },
                                 onClearError = { viewModel.clearAuthError() },

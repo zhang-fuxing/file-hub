@@ -43,6 +43,10 @@ public class AuthFilter extends OncePerRequestFilter {
                 || path.equals("/api/auth/keys/challenge") || path.equals("/api/auth/keys/login")) {
             return true;
         }
+        // 服务端版本信息为公开只读接口，不含业务数据
+        if (path.equals("/api/server-info")) {
+            return true;
+        }
         // 客户端更新查询与更新包下载为公开只读接口，不含业务数据
         if (path.startsWith("/api/app-updates/")) {
             return true;

@@ -1,6 +1,6 @@
 <script setup>
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
-import { adminApi, authApi, setUnauthorizedHandler } from './api.js'
+import { adminApi, authApi, serverApi, setUnauthorizedHandler } from './api.js'
 import AppIcon from './components/AppIcon.vue'
 import FileThumbnail from './components/FileThumbnail.vue'
 import appIconUrl from './assets/file-hub-icon.png'
@@ -147,6 +147,19 @@ const authState = reactive({
   enabled: false,
   authenticated: false,
   user: null
+})
+const serverInfo = reactive({
+  name: 'FileHub',
+  version: '',
+  buildTime: '',
+  gitCommit: ''
+})
+const serverVersionText = computed(() => (serverInfo.version ? `服务端 v${serverInfo.version}` : '服务端版本未提供'))
+const serverVersionTitle = computed(() => {
+  const details = []
+  if (serverInfo.buildTime) details.push(`构建时间：${serverInfo.buildTime}`)
+  if (serverInfo.gitCommit) details.push(`提交：${serverInfo.gitCommit}`)
+  return details.length ? `${serverVersionText.value} · ${details.join(' · ')}` : serverVersionText.value
 })
 const loginForm = reactive({
   username: '',
@@ -928,26 +941,48 @@ function resetWorkspaceState() {
   coverDialog.visible = false
 }
 
+function applyServerInfo(info) {
+  if (!info || typeof info !== 'object') return
+  serverInfo.name = info.name || 'FileHub'
+  serverInfo.version = typeof info.version === 'string' ? info.version : ''
+  serverInfo.buildTime = typeof info.buildTime === 'string' ? info.buildTime : ''
+  serverInfo.gitCommit = typeof info.gitCommit === 'string' ? info.gitCommit : ''
+}
+
+async function refreshServerInfo() {
+  try {
+    applyServerInfo(await serverApi.info())
+  } catch {
+    // 旧版服务端没有版本接口时保持“未提供”，不阻断登录与文件浏览
+  }
+}
+
 async function afterAuthenticated() {
+  if (!serverInfo.version) {
+    await refreshServerInfo()
+  }
   ensureUploadsInitialized()
   await loadRoots()
 }
 
 async function bootstrapAuth() {
   authState.loading = true
-  try {
-    const status = await authApi.status()
+  const [statusResult, infoResult] = await Promise.allSettled([authApi.status(), serverApi.info()])
+  if (infoResult.status === 'fulfilled') {
+    applyServerInfo(infoResult.value)
+  }
+  if (statusResult.status === 'fulfilled') {
+    const status = statusResult.value
     authState.enabled = Boolean(status?.enabled)
     authState.authenticated = Boolean(status?.authenticated)
     authState.user = status?.user || null
-  } catch {
+  } else {
     // 兼容旧版服务端没有认证接口的情况，按无认证处理
     authState.enabled = false
     authState.authenticated = false
     authState.user = null
-  } finally {
-    authState.loading = false
   }
+  authState.loading = false
   if (authState.enabled && !authState.authenticated) {
     loadingRoots.value = false
     return
@@ -2657,6 +2692,7 @@ onBeforeUnmount(() => {
       <button class="btn primary auth-submit" type="submit" :disabled="loginForm.submitting">
         {{ loginForm.submitting ? '登录中…' : '登录' }}
       </button>
+      <p class="auth-server-version" :title="serverVersionTitle">{{ serverVersionText }}</p>
     </form>
   </div>
 
@@ -2792,6 +2828,10 @@ onBeforeUnmount(() => {
                   <span class="settings-item-desc">结束当前登录会话</span>
                 </span>
               </button>
+            </div>
+            <div class="settings-footer" role="note" :title="serverVersionTitle">
+              <span>FileHub</span>
+              <strong>{{ serverVersionText }}</strong>
             </div>
           </div>
         </div>

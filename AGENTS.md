@@ -2,7 +2,7 @@
 
 > 面向后续接手本仓库的 AI / 开发者。**请先读完本文，再按“按任务找文件”只读相关文件，不要先全仓库扫描。**
 >
-> 本文以 2026-12-26 的代码状态为准：后端 `0.0.1`（Spring Boot `4.2.1` / Java 21），Android 客户端 `1.31.0`（versionCode `35`），桌面客户端 `1.2.0`。
+> 本文以 2026-12-28 的代码状态为准：后端 `0.1.0`（Spring Boot `4.2.1` / Java 21），Android 客户端 `1.32.0`（versionCode `36`），桌面客户端 `1.3.0`。
 
 ---
 
@@ -36,7 +36,7 @@ FileHub（原名 `download-service`，已重命名并迁移）不是一个单纯
 
 当前包名/标识：
 
-- Maven `groupId`：`cn.com.zhangfuxing`，`artifactId`：`file-hub`，版本 `0.0.1`
+- Maven `groupId`：`cn.com.zhangfuxing`，`artifactId`：`file-hub`，版本 `0.1.0`（唯一来源是 `pom.xml` 的 `<version>`；构建生成 `META-INF/build-info.properties`，公开接口 `GET /api/server-info` 返回 `name/version/buildTime/gitCommit`，三端登录页和设置/系统设置区域展示，客户端按服务器地址缓存版本）
 - 后端根包：`cn.com.zhangfuxing.filehub`
 - Android `namespace` / `applicationId`：`cn.com.zhangfuxing.filehub.client`
 - 运行数据目录（默认，均相对进程工作目录）：`./metadata/file-hub-meta.db`（统一元数据库，`store.type=sqlite` 且未显式配置 `database.sqlite.path` 时沿用 `store.sqlite.path` 如 `./metadata/ds-link.db`）、旧 `./metadata/auth.db` 与 `./metadata/favorites.json`（仅首次导入源）、`./metadata/thumbnails/`（`images/` + `image-metadata.db`、`covers/` + `metadata.db`）、`./config/dynamic-roots.yml`、`./logs/file-hub.log`、共享目录内 `./.file-hub/`
@@ -132,6 +132,8 @@ FileHub（原名 `download-service`，已重命名并迁移）不是一个单纯
 
 ## 4. 快速命令（Windows PowerShell 示例）
 
+> 版本管理约定：服务端只改 `pom.xml` 的 `<version>`（当前 `0.1.0`），jpackage 默认跟随该版本；桌面端改 `desktop-client/build.gradle.kts` 的 `version`/`appVersionName`（当前 `1.3.0`）；Android 同时递增 `android-client/app/build.gradle.kts` 的 `appVersionName`/`appVersionCode`（当前 `1.32.0`/`36`）。升级部署与 `GET /api/server-info` 说明见 `README.md`「版本管理与升级部署」。
+
 ### 后端测试 / 打包
 
 ```powershell
@@ -139,8 +141,8 @@ cd D:\workspace\kingshine\file-hub
 $env:JAVA_HOME = "D:\env\java\21"
 $env:Path = "$env:JAVA_HOME\bin;$env:Path"
 
-mvn clean test                 # 默认 77 个测试，Redis 测试 11 个跳过，其余通过
-mvn clean package              # 产出 target/file-hub-0.0.1.jar，并执行默认测试
+mvn clean test                 # 默认 128 个测试；PostgreSQL/Redis 实机测试 13 个跳过，其余通过（测试默认关闭认证，认证专项显式开启）
+mvn clean package              # 产出 target/file-hub-0.1.0.jar，并执行默认测试
 mvn package -DskipTests        # 仅重新打包（已确认测试通过后可用）
 ```
 
@@ -190,8 +192,8 @@ Copy-Item 'app\build\outputs\apk\debug\file-hub-client-v1.9.0-debug.apk' `
 ### 服务端安装包（按需）
 
 ```powershell
-# 先构建好 jar，再执行 jpackage 打包脚本
-.\packaging\package-windows.ps1 --java-home "D:\env\java\21" --jar ".\target\file-hub-0.0.1.jar" --type exe
+# 先构建好 jar，再执行 jpackage 打包脚本（不传 --app-version 时自动读取 pom.xml 版本）
+.\packaging\package-windows.ps1 --java-home "D:\env\java\21" --jar ".\target\file-hub-0.1.0.jar" --type exe
 ```
 
 更多参数/平台见 `packaging/README.md`、`packaging/windows-service/README.md`、`WinSW-guide.md`。
@@ -212,6 +214,7 @@ Copy-Item 'app\build\outputs\apk\debug\file-hub-client-v1.9.0-debug.apk' `
 | 共享目录静态配置、缺失策略 | `config/RootPathRegistry.java`、`config/FileHubProperties.java`、`config/StartupConfigValidator.java` | Web 虚拟根目录 `/` 与共享目录管理；Android `ui/screens/ServerConfigScreen.kt`、`RootsManageScreen.kt` | `RootMissingPolicyTest`、`DynamicRootStartupTest` |
 | 动态共享目录增删改 | `config/RootPathRegistry.java`、`config/DynamicRootFileStore.java`、`config/DynamicRootSpec.java`、`service/RootManagementService.java`、`web/AdminRootController.java` | Web `App.vue` 根目录管理区域；Android `ui/screens/RootsManageScreen.kt`、`ui/AppViewModel.kt` | `DynamicRootApiTest`、`DynamicRootDisabledTest`、`DynamicRootStartupTest` |
 | 缩略图/视频封面 | `service/ImageThumbnailService.java`、`service/ImageThumbnailStartupScanner.java`、`store/ImageThumbnailMetadataStore.java`、`service/VideoThumbnailService.java`、`service/VideoThumbnailStartupScanner.java`、`store/VideoThumbnailMetadataStore.java`、`service/FolderThumbnailService.java`、`web/AdminFileController.java`、`web/RefreshThumbnailRequest.java`、`web/ThumbnailInfoResponse.java` | Web `src/components/FileThumbnail.vue`、`App.vue`；Android `BrowserScreen.kt`、`ImageViewerScreen.kt`、`VideoPlayerScreen.kt`、`AppViewModel.kt`、`data/FileHubApi.kt` | `AdminMediaApiTest`、`ImageThumbnailScanTest`、`VideoThumbnailMetadataStoreTest`、`VideoThumbnailScanTest`、`FolderThumbnailApiTest` |
+| 服务端版本/关于信息 | `web/ServerInfoController.java`、`auth/AuthFilter.java`、`pom.xml`（build-info） | Web `frontend/src/api.js`、`App.vue`；Android `Models.kt`、`FileHubApi.kt`、`SettingsStore.kt`、`AppViewModel.kt`、`LoginScreen.kt`、`ServerConfigScreen.kt`、`MainActivity.kt`；桌面 `Models.kt`、`FileHubApi.kt`、`SettingsStore.kt`、`AppState.kt`、`LoginScreen.kt`、`ServerConfigScreen.kt`、`Main.kt` | `AuthApiTest`、`ServerInfoApiTest` |
 | 鉴权、统一错误码 | `web/LinkAdminController.java`、`web/GlobalExceptionHandler.java`、`exception/*` | — | 各 API 测试 |
 | 单端口代理/短链前缀 | `application.yml`、`LinkAdminController.java`、`README.md`「单端口反向代理部署」 | Android 服务器地址配置支持带前缀 baseUrl | `ForwardedUrlApiTest` |
 | 日志/WinSW/jpackage | `logback-spring.xml`、`application.yml` 的 `logging.file.path`、`packaging/` | — | 手工冒烟 |

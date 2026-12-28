@@ -12,7 +12,7 @@
       --type <type>          app-image（默认）、exe、msi
       --skip-build           跳过 Maven，使用 target/file-hub-*.jar
       --console              生成命令行窗口启动器（默认不弹黑框，适合后台/服务运行）
-      --app-version <ver>    应用版本，默认 1.0.0（Windows 建议纯数字）
+      --app-version <ver>    应用版本，默认读取 pom.xml 的 version（Windows 建议纯数字）
       --name <name>          应用名称，默认 file-hub
       --modules <list>       jlink 模块列表，默认 java.se,jdk.unsupported,jdk.crypto.ec
       --icon <path>          可选，Windows 图标（.ico）
@@ -21,7 +21,7 @@
       --help, -h             显示帮助
 
 .EXAMPLE
-    .\packaging\package-windows.ps1 --java-home D:\env\java\21 --jar D:\artifacts\file-hub-0.0.1.jar
+    .\packaging\package-windows.ps1 --java-home D:\env\java\21 --jar D:\artifacts\file-hub-0.1.0.jar
 
 .EXAMPLE
     .\packaging\package-windows.ps1 --java-home D:\env\java\21 --type exe --skip-build
@@ -30,7 +30,8 @@
 $ErrorActionPreference = 'Stop'
 
 $AppName = 'file-hub'
-$AppVersion = '1.0.0'
+$AppVersion = ''
+$AppVersionExplicit = $false
 $Modules = 'java.se,jdk.unsupported,jdk.crypto.ec'
 $Type = 'app-image'
 $JavaHomeArg = ''
@@ -52,7 +53,7 @@ function Show-Usage {
   --type <type>          app-image（默认）、exe、msi
   --skip-build           跳过 Maven，使用 target/file-hub-*.jar
   --console              生成命令行窗口启动器（默认 GUI 启动器，不弹命令行窗口）
-  --app-version <ver>    应用版本，默认 1.0.0
+  --app-version <ver>    应用版本，默认读取 pom.xml 的 version
   --name <name>          应用名称，默认 file-hub
   --modules <list>       jlink 模块列表，默认 java.se,jdk.unsupported,jdk.crypto.ec
   --icon <path>          可选，Windows 图标（.ico）
@@ -61,7 +62,7 @@ function Show-Usage {
   --help, -h             显示帮助
 
 示例:
-  .\packaging\package-windows.ps1 --java-home D:\env\java\21 --jar D:\artifacts\file-hub-0.0.1.jar
+  .\packaging\package-windows.ps1 --java-home D:\env\java\21 --jar D:\artifacts\file-hub-0.1.0.jar
   .\packaging\package-windows.ps1 --java-home D:\env\java\21 --type exe --skip-build
 '@ | Write-Host
 }
@@ -104,7 +105,7 @@ function Parse-Args {
             '--java-home' { $script:JavaHomeArg = $value }
             '--jar' { $script:JarArg = $value }
             '--type' { $script:Type = $value }
-            '--app-version' { $script:AppVersion = $value }
+            '--app-version' { $script:AppVersion = $value; $script:AppVersionExplicit = $true }
             '--name' { $script:AppName = $value }
             '--modules' { $script:Modules = $value }
             '--icon' { $script:IconArg = $value }
@@ -132,9 +133,6 @@ if ($Type -notin @('app-image', 'exe', 'msi')) {
 if ([string]::IsNullOrWhiteSpace($AppName)) {
     Fail '--name 不能为空'
 }
-if ([string]::IsNullOrWhiteSpace($AppVersion)) {
-    Fail '--app-version 不能为空'
-}
 if ([string]::IsNullOrWhiteSpace($Modules)) {
     Fail '--modules 不能为空'
 }
@@ -147,6 +145,22 @@ if ($Type -in @('exe', 'msi')) {
 }
 
 $ProjectDir = Split-Path -Parent $PSScriptRoot
+
+if (-not $AppVersionExplicit) {
+    $pomPath = Join-Path $ProjectDir 'pom.xml'
+    if (Test-Path -LiteralPath $pomPath -PathType Leaf) {
+        $pomContent = Get-Content -LiteralPath $pomPath -Raw
+        if ($pomContent -match '(?s)<artifactId>file-hub</artifactId>\s*<version>([^<]+)</version>') {
+            $AppVersion = $Matches[1].Trim()
+        }
+    }
+    if ([string]::IsNullOrWhiteSpace($AppVersion)) {
+        Fail '无法从 pom.xml 读取服务端版本，请通过 --app-version 指定'
+    }
+}
+if ([string]::IsNullOrWhiteSpace($AppVersion)) {
+    Fail '--app-version 不能为空'
+}
 
 function Resolve-Jdk {
     if (-not [string]::IsNullOrWhiteSpace($JavaHomeArg)) {

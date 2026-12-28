@@ -48,6 +48,7 @@ fun main() = application {
     )
     val baseUrl by appState.baseUrl.collectAsState()
     val auth by appState.auth.collectAsState()
+    val serverInfo by appState.serverInfo.collectAsState()
     val appearance by appState.appearance.collectAsState()
     val mediaTarget by appState.mediaTarget.collectAsState()
     val showTransfer by appState.showTransferDialog.collectAsState()
@@ -137,6 +138,7 @@ fun main() = application {
                             LoginScreen(
                                 auth = auth,
                                 baseUrl = baseUrl,
+                                serverInfo = serverInfo,
                                 onLogin = { username, password, ensureKey -> appState.login(username, password, ensureKey) },
                                 onKeyLogin = { username -> appState.loginWithKey(username) },
                                 onClearError = { appState.clearAuthError() },

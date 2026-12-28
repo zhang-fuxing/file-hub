@@ -101,6 +101,23 @@ class SettingsStore(context: Context) {
         prefs.edit().putString("search_history_json", gson.toJson(history)).apply()
     }
 
+    /** 按服务器地址缓存上次成功获取的服务端版本信息，供离线或切换前展示。 */
+    fun loadServerInfo(baseUrl: String): ServerInfo? {
+        val normalized = normalizeBaseUrl(baseUrl)
+        if (normalized.isEmpty()) return null
+        val raw = prefs.getString("server_info:$normalized", null) ?: return null
+        return runCatching {
+            gson.fromJson(raw, ServerInfo::class.java)
+        }.getOrNull()?.takeIf { it.version.isNotBlank() }
+    }
+
+    fun saveServerInfo(baseUrl: String, info: ServerInfo) {
+        if (info.version.isBlank()) return
+        val normalized = normalizeBaseUrl(baseUrl)
+        if (normalized.isEmpty()) return
+        prefs.edit().putString("server_info:$normalized", gson.toJson(info)).apply()
+    }
+
     var autoClearCompletedTransfers: Boolean
         get() = prefs.getBoolean("transfer_auto_clear_completed", false)
         set(value) = prefs.edit().putBoolean("transfer_auto_clear_completed", value).apply()

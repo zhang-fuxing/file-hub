@@ -386,6 +386,25 @@ button {
   background: #fef2f2;
 }
 
+.settings-footer {
+  margin-top: 6px;
+  padding: 9px 10px 4px;
+  border-top: 1px solid var(--line);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.4;
+}
+
+.settings-footer strong {
+  color: var(--text);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
 .workspace {
   flex: 1;
   min-height: 0;
@@ -2613,6 +2632,14 @@ button {
   width: 100%;
   min-height: 44px;
   justify-content: center;
+}
+
+.auth-server-version {
+  margin: 2px 0 0;
+  text-align: center;
+  color: var(--muted);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
 }
 
 .auth-loading-card {

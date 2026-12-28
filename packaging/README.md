@@ -18,7 +18,7 @@
 | `--jar <path>` | 指定预先构建好的可执行 jar；指定后自动跳过 Maven 编译 | 无 |
 | `--type <type>` | 打包类型：Windows `app-image`/`exe`/`msi`；Linux `app-image`/`deb`/`rpm`；macOS `app-image`/`dmg`/`pkg` | `app-image` |
 | `--skip-build` | 跳过 Maven，直接使用 `target/file-hub-*.jar` | 不跳过 |
-| `--app-version <ver>` | 应用版本（Windows 建议纯数字） | `1.0.0` |
+| `--app-version <ver>` | 应用版本；不传时自动读取项目 `pom.xml` 的服务端版本（Windows 建议纯数字） | 自动读取 `pom.xml` |
 | `--name <name>` | 应用名称 | `file-hub` |
 | `--modules <list>` | jlink 模块列表 | `java.se,jdk.unsupported,jdk.crypto.ec` |
 | `--icon <path>` | 应用图标：Windows `.ico`、Linux `.png`、macOS `.icns` | 无 |
@@ -43,7 +43,7 @@
 # 直接使用预先构建好的 jar，不执行 Maven 编译
 .\packaging\package-windows.ps1 `
   --java-home D:\env\java\21 `
-  --jar D:\artifacts\file-hub-0.0.1.jar
+  --jar D:\artifacts\file-hub-0.1.0.jar
 
 # 跳过 Maven，使用 target 下已有 jar（默认生成 GUI 启动器，双击不弹黑框）
 .\packaging\package-windows.ps1 --java-home D:\env\java\21 --skip-build
@@ -54,7 +54,7 @@
 # 生成 exe 安装包（需要安装 WiX Toolset 并加入 PATH）
 .\packaging\package-windows.ps1 `
   --java-home D:\env\java\21 `
-  --jar D:\artifacts\file-hub-0.0.1.jar `
+  --jar D:\artifacts\file-hub-0.1.0.jar `
   --type exe `
   --upgrade-uuid 3f0e6d1a-8d6c-4f55-9a66-2f6e8a9b7c01
 ```
@@ -86,19 +86,19 @@ chmod +x packaging/package-linux.sh
 # 直接使用预构建 jar
 ./packaging/package-linux.sh \
   --java-home /opt/jdk-21 \
-  --jar /opt/artifacts/file-hub-0.0.1.jar
+  --jar /opt/artifacts/file-hub-0.1.0.jar
 
 # deb 安装包（需要 dpkg-deb、fakeroot）
 ./packaging/package-linux.sh \
   --java-home /opt/jdk-21 \
-  --jar /opt/artifacts/file-hub-0.0.1.jar \
+  --jar /opt/artifacts/file-hub-0.1.0.jar \
   --type deb \
   --deb-maintainer "kingshine <ops@example.com>"
 
 # rpm 安装包（需要 rpm-build）
 ./packaging/package-linux.sh \
   --java-home /opt/jdk-21 \
-  --jar /opt/artifacts/file-hub-0.0.1.jar \
+  --jar /opt/artifacts/file-hub-0.1.0.jar \
   --type rpm \
   --rpm-license-type Proprietary
 ```
@@ -111,12 +111,12 @@ chmod +x packaging/package-macos.sh
 # app-image（架构与当前 JDK 一致，arm64/x64 不能跨架构打包）
 ./packaging/package-macos.sh \
   --java-home /Library/Java/JavaVirtualMachines/jdk-21.jdk/Contents/Home \
-  --jar /opt/artifacts/file-hub-0.0.1.jar
+  --jar /opt/artifacts/file-hub-0.1.0.jar
 
 # dmg / pkg
 ./packaging/package-macos.sh \
   --java-home /Library/Java/JavaVirtualMachines/jdk-21.jdk/Contents/Home \
-  --jar /opt/artifacts/file-hub-0.0.1.jar \
+  --jar /opt/artifacts/file-hub-0.1.0.jar \
   --type dmg \
   --bundle-id com.kingshine.file-hub
 ```

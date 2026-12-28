@@ -10,7 +10,8 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 
 AppName="file-hub"
-AppVersion="1.0.0"
+AppVersion=""
+AppVersionExplicit=0
 Modules="java.se,jdk.unsupported,jdk.crypto.ec"
 Type="app-image"
 JavaHomeArg=""
@@ -31,7 +32,7 @@ usage() {
   --jar <path>               预先构建好的可执行 jar；指定后自动跳过 Maven 编译
   --type <type>              app-image（默认）、deb、rpm
   --skip-build               跳过 Maven，使用 target/file-hub-*.jar
-  --app-version <ver>        应用版本，默认 1.0.0
+  --app-version <ver>        应用版本，默认读取项目 pom.xml 的 version
   --name <name>              应用名称，默认 file-hub
   --modules <list>           jlink 模块列表，默认 java.se,jdk.unsupported,jdk.crypto.ec
   --icon <path>              可选，Linux 图标（.png）
@@ -41,7 +42,7 @@ usage() {
   --help, -h                 显示帮助
 
 示例:
-  ./packaging/package-linux.sh --java-home /opt/jdk-21 --jar /opt/artifacts/file-hub-0.0.1.jar
+  ./packaging/package-linux.sh --java-home /opt/jdk-21 --jar /opt/artifacts/file-hub-0.1.0.jar
   ./packaging/package-linux.sh --java-home /opt/jdk-21 --type deb --skip-build
 EOF
 }
@@ -92,10 +93,12 @@ parse_args() {
             --app-version)
                 need_value "$@"
                 AppVersion="$2"
+                AppVersionExplicit=1
                 shift 2
                 ;;
             --app-version=*)
                 AppVersion="${1#*=}"
+                AppVersionExplicit=1
                 shift
                 ;;
             --name)
@@ -174,6 +177,19 @@ if [[ "$ShowHelp" == "1" ]]; then
     exit 0
 fi
 
+if [[ "$AppVersionExplicit" != "1" ]]; then
+    AppVersion="$(awk '
+        /<artifactId>file-hub<\/artifactId>/ { found=1; next }
+        found && /<version>[^<]+<\/version>/ {
+            line=$0
+            sub(/^.*<version>/, "", line)
+            sub(/<\/version>.*$/, "", line)
+            print line
+            exit
+        }
+    ' "$PROJECT_DIR/pom.xml" 2>/dev/null || true)"
+    [[ -n "$AppVersion" ]] || die "无法从 pom.xml 读取服务端版本，请通过 --app-version 指定"
+fi
 case "$Type" in
     app-image|deb|rpm) ;;
     *) die "--type 仅支持 app-image、deb、rpm，当前值: $Type" ;;
