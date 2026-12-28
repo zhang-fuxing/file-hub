@@ -313,7 +313,7 @@ file-hub:
   - `WRITE`：上传/分片/完成/取消、创建目录、覆盖上传、重新抽帧调整视频封面；
   - `DELETE`：删除文件/空目录。
   - 管理员拥有所有共享目录的全部权限，并额外拥有用户管理、动态共享目录管理、查看根目录完整路径的权限。开启认证后普通用户调用 `GET /api/admin/roots` 只返回有 `READ` 权限的目录（隐藏真实路径，`permissions` 为权限名数组）；全盘搜索也只返回其有权限目录的结果。
-- **管理员能力**：Web 顶栏「用户与权限」页面可新增/编辑/启用禁用/删除用户、重置密码、按目录勾选权限矩阵；规则上禁止删除、禁用或降级当前登录用户，禁止移除最后一个启用的管理员；禁用用户或重置密码会使其旧 Token 立即失效。
+- **管理员能力**：Web 管理页「系统设置 → 用户与权限」页面可新增/编辑/启用禁用/删除用户、重置密码、按目录勾选权限矩阵；规则上禁止删除、禁用或降级当前登录用户，禁止移除最后一个启用的管理员；禁用用户或重置密码会使其旧 Token 立即失效。
 - **短链**：`/d/{code}` 始终免登录，便于外部系统下载；`POST /api/download-links` 在认证开启时允许有效 `X-API-Key` 可信上游免登录登记，否则要求已登录且对目标共享目录有 `READ` 权限。
 - **动态共享目录**：开启认证后，目录选项、增删改接口仅管理员可用；删除动态目录时会同时清理所有用户对该目录的授权。
 - **登录态失效**：接口返回 401 时，Web 回到登录页；Android 与桌面客户端清除本地 Token 并展示登录页，重新登录后可继续使用。桌面端 VLC 与图片加载无法自定义请求头，因此后端仅对 `GET /api/admin/files/content` 与 `GET /api/admin/files/thumbnail` 额外允许 `?access_token=<token>` 查询参数，其它接口仍只接受 Bearer/Cookie。注意该查询参数可能出现在代理访问日志中，请避免在日志中记录完整 URL。
@@ -651,7 +651,7 @@ java -jar target/file-hub-0.0.1.jar --spring.main.web-application-type=none \
 后台内置备份功能（`BackupService` / `BackupJob`）：
 
 - **定时自动备份**：配置 `file-hub.backup.enabled=true`（及可选 `cron`、`directory`、`retention-count`），服务按 cron 自动导出元数据库；默认关闭。每次备份后按 `retention-count` 只保留最近若干份（文件名带毫秒时间戳，不覆盖）。
-- **手动备份 / 管理**：Web 管理页顶栏管理员「备份」弹窗可「立即备份」、查看、删除；对应接口（仅管理员）：
+- **手动备份 / 管理**：Web 管理页「系统设置 → 数据备份」弹窗可「立即备份」、查看、删除；对应接口（仅管理员）：
   - `GET /api/admin/backups`：列出备份文件 `{name, size, createdAt}`，最新在前。
   - `POST /api/admin/backups`：立即备份，201 返回新备份信息。
   - `DELETE /api/admin/backups/{name}`：删除指定备份（204）。
@@ -686,7 +686,7 @@ metadata/updates/
 
 ### 审计日志（仅管理员可查看）
 
-后台会记录关键操作到元数据库 `audit_log` 表，可在 Web 管理页顶栏「审计」弹窗中按操作类型、结果、用户、共享目录、关键字筛选与分页查看，也可调用接口：
+后台会记录关键操作到元数据库 `audit_log` 表，可在 Web 管理页「系统设置 → 审计日志」弹窗中按操作类型、结果、用户、共享目录、关键字筛选与分页查看，也可调用接口：
 
 - `GET /api/admin/audit?action=&actor=&root=&outcome=&from=&to=&keyword=&page=1&size=50`：分页查询，最新在前；`from` / `to` 为毫秒时间戳，`size` 最大 200。
 - `DELETE /api/admin/audit[?before=毫秒时间戳]`：清空全部或清空指定时间之前的日志（清空后补记一条 `AUDIT_CLEAR`）。
@@ -697,7 +697,7 @@ metadata/updates/
 
 ### 存储面板（仅管理员可查看）
 
-Web 管理页顶栏「存储」弹窗展示各共享目录的占用统计：
+Web 管理页「系统设置 → 存储概览」弹窗展示各共享目录的占用统计：
 
 - `GET /api/admin/storage/overview`：返回总占用、文件/目录数、回收站占用、各共享目录明细与磁盘剩余空间、按类型（图片 / 视频 / 音频 / 文档 / 压缩包 / 其他）分布，以及全局最大 10 个文件；结果按 `file-hub.storage.cache-seconds`（默认 60 秒）缓存。
 - `GET /api/admin/storage/overview?refresh=true`：忽略缓存重新遍历统计。

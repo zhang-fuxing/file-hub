@@ -195,6 +195,10 @@ let uploadsInitialized = false
 
 const isAdmin = computed(() => !authState.enabled || authState.user?.role === 'ADMIN')
 
+const settingsMenuOpen = ref(false)
+const settingsMenuRef = ref(null)
+const settingsMenuButton = ref(null)
+
 const toast = reactive({ visible: false, message: '', type: 'info' })
 let toastTimer = null
 let unsubscribeFiles = null
@@ -977,6 +981,7 @@ async function submitLogin() {
 }
 
 async function logout() {
+  closeSettingsMenu()
   try {
     await authApi.logout()
   } catch {
@@ -997,6 +1002,7 @@ async function logout() {
 function handleUnauthorized() {
   if (!authState.enabled) return
   if (!authState.authenticated) return
+  closeSettingsMenu()
   authState.authenticated = false
   authState.user = null
   keyManageModal.value = false
@@ -2499,9 +2505,63 @@ function typePercent(root, key) {
   return Math.min(100, Math.round((size / total) * 100))
 }
 
+function openSettingsMenu(focusFirst = false) {
+  settingsMenuOpen.value = true
+  if (focusFirst) {
+    nextTick(() => {
+      settingsMenuRef.value?.querySelector('.settings-item:not(:disabled)')?.focus()
+    })
+  }
+}
+
+function closeSettingsMenu(restoreFocus = false) {
+  if (!settingsMenuOpen.value) return
+  settingsMenuOpen.value = false
+  if (restoreFocus) nextTick(() => settingsMenuButton.value?.focus())
+}
+
+function toggleSettingsMenu() {
+  if (settingsMenuOpen.value) closeSettingsMenu()
+  else openSettingsMenu()
+}
+
+function runSettingsAction(action) {
+  closeSettingsMenu()
+  if (typeof action === 'function') action()
+}
+
+function handleSettingsTriggerKeydown(event) {
+  if (event.key !== 'ArrowDown') return
+  event.preventDefault()
+  if (!settingsMenuOpen.value) openSettingsMenu()
+  nextTick(() => {
+    settingsMenuRef.value?.querySelector('.settings-item:not(:disabled)')?.focus()
+  })
+}
+
+function handleSettingsMenuKeydown(event) {
+  if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return
+  const items = Array.from(settingsMenuRef.value?.querySelectorAll('.settings-item:not(:disabled)') || [])
+  if (!items.length) return
+  event.preventDefault()
+  const currentIndex = items.indexOf(document.activeElement)
+  let nextIndex = 0
+  if (event.key === 'ArrowDown') nextIndex = currentIndex < 0 ? 0 : (currentIndex + 1) % items.length
+  else if (event.key === 'ArrowUp') nextIndex = currentIndex <= 0 ? items.length - 1 : currentIndex - 1
+  else if (event.key === 'End') nextIndex = items.length - 1
+  items[nextIndex].focus()
+}
+
+function handleDocumentPointerDown(event) {
+  if (!settingsMenuOpen.value) return
+  if (settingsMenuRef.value?.contains(event.target)) return
+  closeSettingsMenu()
+}
+
 function handleKeydown(event) {
   if (event.key !== 'Escape') return
-  if (newFolderModal.value) closeNewFolder()
+  if (settingsMenuOpen.value) closeSettingsMenu(true)
+  else if (newFolderModal.value) closeNewFolder()
   else if (pendingBatchDelete.value) closeBatchDelete()
   else if (pendingDelete.value) closeDelete()
   else if (userManageModal.value) closeUserManage()
@@ -2537,6 +2597,7 @@ onMounted(async () => {
   }
   window.addEventListener('resize', updateViewport)
   document.addEventListener('keydown', handleKeydown)
+  document.addEventListener('pointerdown', handleDocumentPointerDown)
 })
 
 onBeforeUnmount(() => {
@@ -2547,6 +2608,7 @@ onBeforeUnmount(() => {
   if (resizeObserver) resizeObserver.disconnect()
   window.removeEventListener('resize', updateViewport)
   document.removeEventListener('keydown', handleKeydown)
+  document.removeEventListener('pointerdown', handleDocumentPointerDown)
   if (toastTimer) clearTimeout(toastTimer)
 })
 </script>
@@ -2629,47 +2691,115 @@ onBeforeUnmount(() => {
           <span class="btn-label">队列</span>
           <span v-if="activeTaskCount" class="badge">{{ activeTaskCount }}</span>
         </button>
-        <button class="btn ghost icon-only-mobile" title="回收站" @click="openTrashDialog">
-          <AppIcon name="restore" :size="18" />
-          <span class="btn-label">回收站</span>
-        </button>
-        <button class="btn ghost icon-only-mobile" title="分享链接" @click="openShareDialog()">
-          <AppIcon name="link" :size="18" />
-          <span class="btn-label">分享</span>
-        </button>
-        <button v-if="isAdmin" class="btn ghost icon-only-mobile" title="客户端更新管理" @click="openUpdateDialog">
-          <AppIcon name="refresh" :size="18" />
-          <span class="btn-label">更新</span>
-        </button>
-        <button v-if="isAdmin" class="btn ghost icon-only-mobile" title="存储面板" @click="openStorageDialog">
-          <AppIcon name="storage" :size="18" />
-          <span class="btn-label">存储</span>
-        </button>
-        <button v-if="isAdmin" class="btn ghost icon-only-mobile" title="数据备份" @click="openBackupDialog">
-          <AppIcon name="backup" :size="18" />
-          <span class="btn-label">备份</span>
-        </button>
-        <button v-if="isAdmin" class="btn ghost icon-only-mobile" title="审计日志" @click="openAuditDialog">
-          <AppIcon name="audit" :size="18" />
-          <span class="btn-label">审计</span>
-        </button>
+        <div ref="settingsMenuRef" class="settings-menu">
+          <button
+            ref="settingsMenuButton"
+            type="button"
+            class="btn ghost settings-trigger icon-only-mobile"
+            title="系统设置"
+            aria-haspopup="true"
+            :aria-expanded="settingsMenuOpen"
+            aria-controls="system-settings-menu"
+            @click="toggleSettingsMenu"
+            @keydown="handleSettingsTriggerKeydown"
+          >
+            <AppIcon name="settings" :size="18" />
+            <span class="btn-label">系统设置</span>
+            <AppIcon name="chevronDown" :size="14" class="settings-chevron" />
+          </button>
+          <div
+            v-if="settingsMenuOpen"
+            id="system-settings-menu"
+            class="settings-dropdown"
+            role="menu"
+            aria-label="系统设置"
+            @keydown="handleSettingsMenuKeydown"
+          >
+            <div class="settings-group" role="group" aria-label="文件工具">
+              <div class="settings-group-title">文件工具</div>
+              <button type="button" class="settings-item" role="menuitem" @click="runSettingsAction(openTrashDialog)">
+                <span class="settings-item-icon"><AppIcon name="restore" :size="17" /></span>
+                <span class="settings-item-copy">
+                  <span class="settings-item-title">回收站</span>
+                  <span class="settings-item-desc">还原或永久删除已删除文件</span>
+                </span>
+              </button>
+              <button type="button" class="settings-item" role="menuitem" @click="runSettingsAction(openShareDialog)">
+                <span class="settings-item-icon"><AppIcon name="link" :size="17" /></span>
+                <span class="settings-item-copy">
+                  <span class="settings-item-title">分享链接</span>
+                  <span class="settings-item-desc">查看、创建与撤销分享链接</span>
+                </span>
+              </button>
+            </div>
+            <div v-if="isAdmin" class="settings-group" role="group" aria-label="系统管理">
+              <div class="settings-group-title">系统管理</div>
+              <button
+                v-if="authState.enabled"
+                type="button"
+                class="settings-item"
+                role="menuitem"
+                @click="runSettingsAction(openUserManage)"
+              >
+                <span class="settings-item-icon"><AppIcon name="server" :size="17" /></span>
+                <span class="settings-item-copy">
+                  <span class="settings-item-title">用户与权限</span>
+                  <span class="settings-item-desc">管理账号、目录权限与访问范围</span>
+                </span>
+              </button>
+              <button type="button" class="settings-item" role="menuitem" @click="runSettingsAction(openStorageDialog)">
+                <span class="settings-item-icon"><AppIcon name="storage" :size="17" /></span>
+                <span class="settings-item-copy">
+                  <span class="settings-item-title">存储概览</span>
+                  <span class="settings-item-desc">查看容量占用与文件类型分布</span>
+                </span>
+              </button>
+              <button type="button" class="settings-item" role="menuitem" @click="runSettingsAction(openBackupDialog)">
+                <span class="settings-item-icon"><AppIcon name="backup" :size="17" /></span>
+                <span class="settings-item-copy">
+                  <span class="settings-item-title">数据备份</span>
+                  <span class="settings-item-desc">创建、下载与清理元数据库备份</span>
+                </span>
+              </button>
+              <button type="button" class="settings-item" role="menuitem" @click="runSettingsAction(openAuditDialog)">
+                <span class="settings-item-icon"><AppIcon name="audit" :size="17" /></span>
+                <span class="settings-item-copy">
+                  <span class="settings-item-title">审计日志</span>
+                  <span class="settings-item-desc">查询登录与文件操作记录</span>
+                </span>
+              </button>
+              <button type="button" class="settings-item" role="menuitem" @click="runSettingsAction(openUpdateDialog)">
+                <span class="settings-item-icon"><AppIcon name="download" :size="17" /></span>
+                <span class="settings-item-copy">
+                  <span class="settings-item-title">客户端更新</span>
+                  <span class="settings-item-desc">发布与维护客户端安装包</span>
+                </span>
+              </button>
+            </div>
+            <div v-if="authState.enabled && authState.user" class="settings-group" role="group" aria-label="账号与安全">
+              <div class="settings-group-title">账号与安全</div>
+              <button type="button" class="settings-item" role="menuitem" @click="runSettingsAction(openKeyManage)">
+                <span class="settings-item-icon"><AppIcon name="key" :size="17" /></span>
+                <span class="settings-item-copy">
+                  <span class="settings-item-title">登录密钥</span>
+                  <span class="settings-item-desc">管理当前账号的免密登录密钥</span>
+                </span>
+              </button>
+              <button type="button" class="settings-item danger" role="menuitem" @click="runSettingsAction(logout)">
+                <span class="settings-item-icon"><AppIcon name="close" :size="17" /></span>
+                <span class="settings-item-copy">
+                  <span class="settings-item-title">退出登录</span>
+                  <span class="settings-item-desc">结束当前登录会话</span>
+                </span>
+              </button>
+            </div>
+          </div>
+        </div>
         <div v-if="authState.enabled && authState.user" class="account-area">
           <span class="account-chip" :title="`${authState.user.username} · ${authState.user.role === 'ADMIN' ? '管理员' : '普通用户'}`">
             <span class="account-name">{{ authState.user.displayName || authState.user.username }}</span>
             <span v-if="authState.user.role === 'ADMIN'" class="account-role">管理员</span>
           </span>
-          <button class="btn ghost icon-only-mobile" title="登录密钥管理" @click="openKeyManage">
-            <AppIcon name="key" :size="18" />
-            <span class="btn-label">密钥</span>
-          </button>
-          <button v-if="isAdmin" class="btn ghost icon-only-mobile" title="用户与权限管理" @click="openUserManage">
-            <AppIcon name="server" :size="18" />
-            <span class="btn-label">用户</span>
-          </button>
-          <button class="btn ghost icon-only-mobile" title="退出登录" @click="logout">
-            <AppIcon name="close" :size="18" />
-            <span class="btn-label">退出</span>
-          </button>
         </div>
       </div>
     </header>

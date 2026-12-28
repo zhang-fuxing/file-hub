@@ -68,10 +68,10 @@ FileHub（原名 `download-service`，已重命名并迁移）不是一个单纯
 | 分享链接管理（创建/复制/撤销/列表/可选提取密码） | ✅ 密码分享解锁接口与解锁页 | ✅ 分享弹窗输入密码与「密码保护」标记 | ✅ 分享面板输入密码与「密码保护」标记 |
 | 客户端检查更新（版本对比 + 下载安装） | ✅ `metadata/updates` | ✅ 更新管理 | ✅ 启动检查 + 更多菜单检查更新（桌面端工具中心） |
 | 音频播放 / 文本预览 / PDF 等外部打开 | — | — | ✅ 安卓端内置音频播放器、文本预览、外部文档交给系统应用；桌面端文本预览 + 系统默认应用打开 |
-| 审计日志（登录/文件/回收站/分享/用户权限/更新发布） | ✅ `audit_log` 表 + `GET/DELETE /api/admin/audit` | ✅ 顶栏「审计」弹窗（筛选、分页、清空） | —（管理功能仅 Web） |
-| 元数据库自动/手动备份（定时任务、保留份数、gzip 快照） | ✅ `BackupService`/`BackupJob` + `GET/POST/DELETE /api/admin/backups` | ✅ 顶栏「备份」弹窗（立即备份/列表/删除） | —（管理功能仅 Web） |
+| 审计日志（登录/文件/回收站/分享/用户权限/更新发布） | ✅ `audit_log` 表 + `GET/DELETE /api/admin/audit` | ✅ 系统设置 → 审计日志弹窗（筛选、分页、清空） | —（管理功能仅 Web） |
+| 元数据库自动/手动备份（定时任务、保留份数、gzip 快照） | ✅ `BackupService`/`BackupJob` + `GET/POST/DELETE /api/admin/backups` | ✅ 系统设置 → 数据备份弹窗（立即备份/列表/删除） | —（管理功能仅 Web） |
 | 子目录级权限（最长前缀覆盖、浏览过滤、整体操作保护） | ✅ `auth_path_permission` + `PermissionService.requirePath/requirePathTree` | ✅ 用户权限编辑支持子目录规则 | 按根级权限提示，越权由服务端 403 |
-| 存储面板（容量/类型分布/回收站占用/最大文件） | ✅ `GET /api/admin/storage/overview` | ✅ 顶栏「存储」弹窗（重新统计） | —（管理功能仅 Web） |
+| 存储面板（容量/类型分布/回收站占用/最大文件） | ✅ `GET /api/admin/storage/overview` | ✅ 系统设置 → 存储概览弹窗（重新统计） | —（管理功能仅 Web） |
 
 ---
 
@@ -372,7 +372,7 @@ Android 客户端（用户对交互有明确要求）：
 - **已挂钩操作**：`AuthController`（LOGIN/LOGOUT/KEY_LOGIN/PASSWORD_CHANGE/KEY_REGISTER/KEY_DELETE）、`AdminUserController`（USER_CREATE/UPDATE/DELETE/RESET_PASSWORD/CLEAR_KEYS、PERMISSION_UPDATE）、`AdminFileController`（FOLDER_CREATE、FILE_DELETE/RENAME/MOVE/COPY/ARCHIVE，批量操作逐项记录成功与失败）、`AdminUploadController.complete`（FILE_UPLOAD）、`TrashController`（TRASH_RESTORE/PURGE/EMPTY）、`ShareController`（SHARE_CREATE/REVOKE）、`AdminRootController`（ROOT_CREATE/UPDATE/DELETE）、`AppUpdateController`（APP_UPDATE_PUBLISH/META/DELETE）、`AuditController.clear`（AUDIT_CLEAR）。
 - **查询与清理**：`GET /api/admin/audit`（仅管理员，`action/actor/root/outcome/from/to/keyword/page/size`，`size` 最大 200，`keyword` 模糊匹配 user/root/path/target/detail，`LIKE` 通配符已转义）；`DELETE /api/admin/audit[?before=毫秒]` 清空后补记一条 AUDIT_CLEAR；`AuditLogCleanupJob` 按 `file-hub.audit.retention-days`（`<=0` 不清理，默认 90 天）随 `file-hub.cleanup.cron` 清理。
 - **存储面板**：`StorageStatsService` 遍历各共享根（跳过根下 `.file-hub`，回收站单独统计 `trashSize/trashFiles`，不跟随符号链接，不可访问路径跳过；不存在的共享根 `available=false`），输出各根及汇总的 `size/files/directories/types`（类型使用 `FileTypes.classify`：image/video/audio/document/archive/other）、磁盘 `freeSpace/totalSpace` 与全局最大 10 个文件；结果按 `file-hub.storage.cache-seconds`（默认 60 秒）缓存，`GET /api/admin/storage/overview?refresh=true` 强制重算；仅管理员可访问。
-- **Web**：`frontend/src/App.vue` 顶栏新增管理员按钮「存储」「审计」（`adminApi.storageOverview / audit / clearAudit`），对应 `.storage-modal` 与 `.audit-modal` 弹窗；`AppIcon.vue` 新增 `storage`、`audit` 图标。
+- **Web**：`frontend/src/App.vue` 顶栏次级入口统一收进「系统设置」下拉菜单：文件工具（回收站、分享链接）、系统管理（用户与权限、存储概览、数据备份、审计日志、客户端更新）、账号与安全（登录密钥、退出登录）；无认证时隐藏账号与用户管理，普通用户只保留文件工具与账号入口。菜单支持点击外部关闭、Esc 关闭并恢复焦点、方向键/Home/End 导航；`adminApi.storageOverview / audit / clearAudit` 保持不变；`AppIcon.vue` 新增 `settings`、`chevronDown` 图标。注意 `.topbar` 不要加 `backdrop-filter`，否则 Chromium 会裁剪顶栏内部的下拉菜单绘制区域。
 
 ## 7. HTTP 接口速查
 
