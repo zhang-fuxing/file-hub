@@ -83,6 +83,7 @@ public class ArchiveExtractService {
 
     private final RootPathRegistry rootPathRegistry;
     private final FileHubProperties properties;
+    private final ImageThumbnailService imageThumbnailService;
     private final ConcurrentHashMap<String, ExtractTask> tasks = new ConcurrentHashMap<>();
     private final ExecutorService extractExecutor = Executors.newFixedThreadPool(2, r -> {
         Thread thread = new Thread(r, "archive-extract-worker");
@@ -90,9 +91,11 @@ public class ArchiveExtractService {
         return thread;
     });
 
-    public ArchiveExtractService(RootPathRegistry rootPathRegistry, FileHubProperties properties) {
+    public ArchiveExtractService(RootPathRegistry rootPathRegistry, FileHubProperties properties,
+                                 ImageThumbnailService imageThumbnailService) {
         this.rootPathRegistry = rootPathRegistry;
         this.properties = properties;
+        this.imageThumbnailService = imageThumbnailService;
     }
 
     @PreDestroy
@@ -256,6 +259,13 @@ public class ArchiveExtractService {
             Files.move(staging, target);
             moved = true;
             String targetRel = parentRel.isEmpty() ? targetName : parentRel + "/" + targetName;
+            // 解压完成后台预生成其中的图片缩略图，避免随后浏览时大量 10MB+ 大图同时现场解码
+            try {
+                imageThumbnailService.prefetchDirectory(rootName, target);
+            } catch (RuntimeException e) {
+                log.debug("解压后触发缩略图预生成失败，已忽略: root={}, target={}, reason={}",
+                        rootName, targetRel, e.getMessage());
+            }
             return new ExtractResult(rootName, sourceRel, targetRel, targetName, stats.files, stats.bytes, engine);
         } catch (IOException e) {
             throw new InvalidDownloadRequestException("解压失败：" + safeIoMessage(e));

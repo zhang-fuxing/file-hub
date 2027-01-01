@@ -248,6 +248,12 @@ file-hub:
     directory: ${FILE_HUB_THUMBNAIL_DIR:./metadata/thumbnails}
     # 持久化缩略图的最大边长；请求更小尺寸时由已保存文件缩放，不重新生成
     size: 320
+    # 服务端同时解码/生成缩略图的最大并发数：大图解码耗 CPU 与内存，限制并发避免拖慢其它接口
+    max-concurrency: ${FILE_HUB_THUMBNAIL_MAX_CONCURRENCY:2}
+    # 缩略图未生成时请求最多等待后台生成的时间；超时返回 503 并带 Retry-After，由客户端重试
+    request-wait: ${FILE_HUB_THUMBNAIL_REQUEST_WAIT:8s}
+    # 不支持或无法生成缩略图时回退原图的最大文件大小；超过则返回错误，避免列表下发大图
+    fallback-max-bytes: ${FILE_HUB_THUMBNAIL_FALLBACK_MAX_BYTES:2MB}
     # 文件夹缩略图（可选）：用文件夹内第一张图片作为封面，找不到时客户端回退文件夹图标
     folder:
       # 是否启用文件夹缩略图

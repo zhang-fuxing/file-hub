@@ -12,6 +12,10 @@ import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 
+import javax.imageio.ImageIO;
+import java.awt.Color;
+import java.awt.Graphics2D;
+import java.awt.image.BufferedImage;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.net.URI;
@@ -37,7 +41,8 @@ import static org.assertj.core.api.Assertions.assertThat;
         "file-hub.cleanup.enabled=false",
         "file-hub.upload.enabled=false",
         "file-hub.archive.max-entries=4",
-        "file-hub.archive.max-total-size=1KB"
+        "file-hub.archive.max-total-size=1KB",
+        "file-hub.thumbnail.scan-on-startup=false"
 })
 class ArchiveExtractApiTest {
 
@@ -63,6 +68,7 @@ class ArchiveExtractApiTest {
         registry.add("file-hub.favorites.file", () -> WORK.resolve("favorites.json").toString());
         registry.add("file-hub.roots[0].name", () -> "rootA");
         registry.add("file-hub.roots[0].path", ROOT_A::toString);
+        registry.add("file-hub.thumbnail.directory", () -> WORK.resolve("thumbnails").toString());
     }
 
     @Test
@@ -184,6 +190,48 @@ class ArchiveExtractApiTest {
         assertThat(response.statusCode()).isEqualTo(400);
         assertThat(response.body()).contains("总大小超过限制");
         assertThat(Files.exists(ROOT_A.resolve("t7/big"))).isFalse();
+    }
+
+    @Test
+    void extractionPrefetchesImageThumbnailsInBackground() throws Exception {
+        BufferedImage image = new BufferedImage(160, 100, BufferedImage.TYPE_INT_RGB);
+        Graphics2D graphics = image.createGraphics();
+        try {
+            graphics.setColor(Color.ORANGE);
+            graphics.fillRect(0, 0, 160, 100);
+        } finally {
+            graphics.dispose();
+        }
+        ByteArrayOutputStream png = new ByteArrayOutputStream();
+        ImageIO.write(image, "png", png);
+        assertThat(png.size()).isLessThanOrEqualTo(1024);
+
+        Path zip = ROOT_A.resolve("t11/photos.zip");
+        Files.createDirectories(zip.getParent());
+        try (ZipOutputStream zos = new ZipOutputStream(Files.newOutputStream(zip), StandardCharsets.UTF_8)) {
+            zos.putNextEntry(new ZipEntry("album/photo.png"));
+            zos.write(png.toByteArray());
+            zos.closeEntry();
+        }
+
+        HttpResponse<String> response = extract("rootA", "t11/photos.zip", null);
+        assertThat(response.statusCode()).isEqualTo(200);
+
+        Path imagesDir = WORK.resolve("thumbnails/images");
+        long deadline = System.currentTimeMillis() + 10_000;
+        long generated = 0;
+        while (System.currentTimeMillis() < deadline) {
+            if (Files.isDirectory(imagesDir)) {
+                try (var files = Files.list(imagesDir)) {
+                    generated = files.filter(Files::isRegularFile).count();
+                }
+            }
+            if (generated > 0) {
+                break;
+            }
+            Thread.sleep(50);
+        }
+        assertThat(generated).isGreaterThan(0);
     }
 
     @Test

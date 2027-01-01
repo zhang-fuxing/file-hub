@@ -3,14 +3,20 @@ package cn.com.zhangfuxing.filehub.service;
 import cn.com.zhangfuxing.filehub.config.FileHubProperties;
 import cn.com.zhangfuxing.filehub.config.RootPathRegistry;
 import cn.com.zhangfuxing.filehub.exception.DownloadLinkNotFoundException;
+import cn.com.zhangfuxing.filehub.exception.OperationFailedException;
 import cn.com.zhangfuxing.filehub.store.ImageThumbnailMetadataStore;
 import cn.com.zhangfuxing.filehub.store.ImageThumbnailMetadataStore.Metadata;
 import jakarta.annotation.PreDestroy;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
+import org.springframework.util.unit.DataSize;
 
 import javax.imageio.ImageIO;
+import javax.imageio.ImageReadParam;
+import javax.imageio.ImageReader;
+import javax.imageio.stream.FileImageInputStream;
+import javax.imageio.stream.ImageInputStream;
 import java.awt.Color;
 import java.awt.Graphics2D;
 import java.awt.RenderingHints;
@@ -30,7 +36,10 @@ import java.nio.file.StandardCopyOption;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Iterator;
 import java.util.HashSet;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
@@ -40,10 +49,14 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.locks.ReentrantReadWriteLock;
 import java.util.stream.Collectors;
 
@@ -62,6 +75,17 @@ public class ImageThumbnailService {
     private static final int MIN_TARGET_SIZE = 64;
     private static final int MAX_TARGET_SIZE = 1024;
     private static final int KEY_LOCK_STRIPES = 64;
+    private static final int VARIANT_CACHE_SIZE = 512;
+    private static final long MAX_SOURCE_PIXELS = 300_000_000L;
+
+    /** 缩略图查询状态：就绪 / 仍在后台生成（客户端稍后重试）/ 无法解码。 */
+    public enum LookupStatus { READY, PENDING, FAILED }
+
+    public record ThumbnailLookup(LookupStatus status, ThumbnailResult result) {
+        public boolean ready() {
+            return status == LookupStatus.READY && result != null;
+        }
+    }
 
     private final FileHubProperties properties;
     private final RootPathRegistry rootPathRegistry;
@@ -71,6 +95,18 @@ public class ImageThumbnailService {
     private final Object initLock = new Object();
     private final Object[] keyLocks = new Object[KEY_LOCK_STRIPES];
     private final ReentrantReadWriteLock cleanupLock = new ReentrantReadWriteLock();
+    private final Map<String, byte[]> variantCache = Collections.synchronizedMap(
+            new LinkedHashMap<>(64, 0.75f, true) {
+                @Override
+                protected boolean removeEldestEntry(Map.Entry<String, byte[]> eldest) {
+                    return size() > VARIANT_CACHE_SIZE;
+                }
+            });
+    private final ConcurrentHashMap<String, CompletableFuture<Optional<StoredThumbnail>>> inflightRequests =
+            new ConcurrentHashMap<>();
+    private final int requestPoolSize;
+    private final ExecutorService requestExecutor;
+    private final ExecutorService prefetchExecutor;
     private final ExecutorService uploadExecutor = Executors.newSingleThreadExecutor(runnable -> {
         Thread thread = new Thread(runnable, "image-thumbnail-upload");
         thread.setDaemon(true);
@@ -88,6 +124,17 @@ public class ImageThumbnailService {
         for (int i = 0; i < keyLocks.length; i++) {
             keyLocks[i] = new Object();
         }
+        this.requestPoolSize = Math.max(1, Math.min(8, properties.getThumbnail().getMaxConcurrency()));
+        this.requestExecutor = Executors.newFixedThreadPool(requestPoolSize, runnable -> {
+            Thread thread = new Thread(runnable, "image-thumbnail-worker");
+            thread.setDaemon(true);
+            return thread;
+        });
+        this.prefetchExecutor = Executors.newSingleThreadExecutor(runnable -> {
+            Thread thread = new Thread(runnable, "image-thumbnail-prefetch");
+            thread.setDaemon(true);
+            return thread;
+        });
     }
 
     public boolean isEnabled() {
@@ -110,22 +157,226 @@ public class ImageThumbnailService {
     }
 
     /**
-     * 读取已持久化的图片缩略图；不存在、已过期（原图大小/修改时间变化）或缩略图文件丢失时重新生成并落盘。
+     * 同步读取或生成缩略图（兼容旧调用/内部直接调用）：在调用线程完成生成，返回按请求尺寸缩放后的 JPEG。
+     * 不存在、已过期（原图大小/修改时间变化）或缩略图文件丢失时重新生成并落盘；
      * 无法解码的图片会记录 FAILED 元数据并返回空，由调用方决定是否回退原图。
      */
     public Optional<ThumbnailResult> getOrGenerate(String root, String relativePath, Path imagePath, int targetSize)
             throws IOException {
+        int normalizedTarget = normalizeTargetSize(targetSize);
+        return loadOrGenerateStored(root, relativePath, imagePath)
+                .map(stored -> scaleResult(stored, normalizedTarget));
+    }
+
+    /**
+     * 非阻塞优先的缩略图请求（列表页缩略图入口）：
+     * 1) 已是最新缓存直接返回 READY；
+     * 2) 缺少缓存或原图已变化时提交到固定并发的后台线程池，同一路径的并发请求合并为一次生成，
+     *    请求线程最多等待 file-hub.thumbnail.request-wait，超时返回 PENDING（由客户端稍后重试）；
+     * 3) 无法解码的图片返回 FAILED，避免每次浏览都重复解码损坏文件。
+     */
+    public ThumbnailLookup requestThumbnail(String root, String relativePath, Path imagePath, int targetSize)
+            throws IOException {
         BasicFileAttributes attributes = readImageAttributes(imagePath);
         long sourceSize = attributes.size();
         long sourceMtime = attributes.lastModifiedTime().toMillis();
-        int normalizedTarget = Math.max(MIN_TARGET_SIZE, Math.min(targetSize, MAX_TARGET_SIZE));
+        int normalizedTarget = normalizeTargetSize(targetSize);
         ImageThumbnailMetadataStore store = storeOrInitialize();
+        CachedLookup cached = lookupCached(store, root, relativePath, sourceSize, sourceMtime);
+        if (cached.stored() != null) {
+            return readyLookup(cached.stored(), normalizedTarget);
+        }
+        if (cached.failed()) {
+            return new ThumbnailLookup(LookupStatus.FAILED, null);
+        }
+        String key = key(root, relativePath);
+        CompletableFuture<Optional<StoredThumbnail>> created = new CompletableFuture<>();
+        CompletableFuture<Optional<StoredThumbnail>> existing = inflightRequests.putIfAbsent(key, created);
+        CompletableFuture<Optional<StoredThumbnail>> future = existing != null ? existing : created;
+        if (existing == null) {
+            try {
+                requestExecutor.execute(() -> {
+                    try {
+                        created.complete(loadOrGenerateStored(root, relativePath, imagePath));
+                    } catch (Throwable e) {
+                        created.completeExceptionally(e);
+                    } finally {
+                        inflightRequests.remove(key, created);
+                    }
+                });
+            } catch (RejectedExecutionException e) {
+                inflightRequests.remove(key, created);
+                throw new OperationFailedException("缩略图生成队列已关闭");
+            }
+        }
+        try {
+            long waitMillis = Math.max(0L, requestWait().toMillis());
+            Optional<StoredThumbnail> generated = future.get(waitMillis, TimeUnit.MILLISECONDS);
+            if (generated.isEmpty()) {
+                return new ThumbnailLookup(LookupStatus.FAILED, null);
+            }
+            return readyLookup(generated.get(), normalizedTarget);
+        } catch (TimeoutException e) {
+            return new ThumbnailLookup(LookupStatus.PENDING, null);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return new ThumbnailLookup(LookupStatus.PENDING, null);
+        } catch (ExecutionException e) {
+            Throwable cause = e.getCause();
+            if (cause instanceof IOException io) {
+                throw io;
+            }
+            if (cause instanceof RuntimeException runtime) {
+                throw runtime;
+            }
+            throw new IOException("缩略图生成失败", cause);
+        }
+    }
 
+    /**
+     * 解压完成后在后台（单线程）预生成目录内全部受支持图片的缩略图，
+     * 使用户随后浏览列表时直接命中缓存，不再临时解码大量原图。
+     */
+    public void prefetchDirectory(String root, Path directory) {
+        if (!isEnabled() || root == null || directory == null) {
+            return;
+        }
+        try {
+            prefetchExecutor.execute(() -> prefetchTask(root, directory));
+        } catch (RejectedExecutionException e) {
+            log.debug("缩略图预生成队列已关闭，跳过: root={}, dir={}", root, directory);
+        }
+    }
+
+    /** 不支持/无法生成缩略图时允许回退原图的最大字节数（超过则由接口返回错误，避免列表下发大图）。 */
+    public long getFallbackMaxBytes() {
+        DataSize configured = properties.getThumbnail().getFallbackMaxBytes();
+        if (configured == null || configured.isNegative()) {
+            return 0L;
+        }
+        return configured.toBytes();
+    }
+
+    private void prefetchTask(String root, Path directory) {
+        if (!isEnabled() || !Files.isDirectory(directory)) {
+            return;
+        }
+        long start = System.currentTimeMillis();
+        int scanned = 0;
+        int generated = 0;
+        try {
+            Path rootPath;
+            try {
+                rootPath = rootPathRegistry.rootPath(root);
+            } catch (RuntimeException e) {
+                log.debug("跳过图片缩略图预生成，无法解析共享目录: root={}, reason={}", root, e.getMessage());
+                return;
+            }
+            List<Path> images = new ArrayList<>();
+            Files.walkFileTree(directory, new SimpleFileVisitor<>() {
+                @Override
+                public FileVisitResult preVisitDirectory(Path dir, BasicFileAttributes attrs) {
+                    if (!dir.equals(directory)
+                            && RootPathRegistry.INTERNAL_DIR_NAME.equals(dir.getFileName().toString())) {
+                        return FileVisitResult.SKIP_SUBTREE;
+                    }
+                    return FileVisitResult.CONTINUE;
+                }
+
+                @Override
+                public FileVisitResult visitFile(Path file, BasicFileAttributes attrs) {
+                    if (attrs.isRegularFile() && !attrs.isSymbolicLink()
+                            && file.startsWith(directory)
+                            && isSupportedImageFileName(file.getFileName().toString())) {
+                        images.add(file);
+                    }
+                    return FileVisitResult.CONTINUE;
+                }
+
+                @Override
+                public FileVisitResult visitFileFailed(Path file, IOException exc) {
+                    return FileVisitResult.CONTINUE;
+                }
+            });
+            for (Path image : images) {
+                if (Thread.currentThread().isInterrupted()) {
+                    break;
+                }
+                scanned++;
+                try {
+                    String relativePath = rootPathRegistry.relativePath(rootPath, image);
+                    if (generateIfNeeded(root, relativePath, image)) {
+                        generated++;
+                    }
+                } catch (IOException | RuntimeException e) {
+                    log.debug("预生成图片缩略图失败，已跳过: root={}, file={}, reason={}",
+                            root, image, e.getMessage());
+                }
+            }
+            if (scanned > 0) {
+                log.info("目录图片缩略图预生成完成: root={}, dir={}, 图片={}, 新生成={}, 耗时={}ms",
+                        root, directory, scanned, generated, System.currentTimeMillis() - start);
+            }
+        } catch (IOException | RuntimeException e) {
+            log.warn("目录图片缩略图预生成异常: root={}, dir={}, reason={}", root, directory, e.getMessage());
+        }
+    }
+
+    private boolean generateIfNeeded(String root, String relativePath, Path imagePath) throws IOException {
+        BasicFileAttributes attrs = Files.readAttributes(imagePath, BasicFileAttributes.class);
+        ImageThumbnailMetadataStore store = storeOrInitialize();
         cleanupLock.readLock().lock();
         try {
             synchronized (lockFor(root, relativePath)) {
-                EnsureResult result = ensureMetadataLocked(
-                        store, root, relativePath, imagePath, sourceSize, sourceMtime);
+                EnsureResult result = ensureMetadataLocked(store, root, relativePath, imagePath,
+                        attrs.size(), attrs.lastModifiedTime().toMillis());
+                return result.generated() && result.metadata().ready();
+            }
+        } finally {
+            cleanupLock.readLock().unlock();
+        }
+    }
+
+    private CachedLookup lookupCached(ImageThumbnailMetadataStore store, String root, String relativePath,
+                                      long sourceSize, long sourceMtime) throws IOException {
+        cleanupLock.readLock().lock();
+        try {
+            synchronized (lockFor(root, relativePath)) {
+                Optional<Metadata> existingOpt = store.find(root, relativePath);
+                if (existingOpt.isEmpty()) {
+                    return CachedLookup.MISS;
+                }
+                Metadata existing = existingOpt.get();
+                if (!existing.matchesSource(sourceSize, sourceMtime)) {
+                    return CachedLookup.MISS;
+                }
+                if (!existing.ready()) {
+                    return CachedLookup.FAILED;
+                }
+                Path thumbnailFile = resolveThumbnailFile(existing.thumbnailFile());
+                if (thumbnailFile == null || !Files.isRegularFile(thumbnailFile)) {
+                    return CachedLookup.MISS;
+                }
+                byte[] bytes = Files.readAllBytes(thumbnailFile);
+                return new CachedLookup(new StoredThumbnail(bytes, existing.width(), existing.height(),
+                        existing.generatedAt(), existing.thumbnailFile()), false);
+            }
+        } finally {
+            cleanupLock.readLock().unlock();
+        }
+    }
+
+    private Optional<StoredThumbnail> loadOrGenerateStored(String root, String relativePath, Path imagePath)
+            throws IOException {
+        BasicFileAttributes attributes = readImageAttributes(imagePath);
+        long sourceSize = attributes.size();
+        long sourceMtime = attributes.lastModifiedTime().toMillis();
+        ImageThumbnailMetadataStore store = storeOrInitialize();
+        cleanupLock.readLock().lock();
+        try {
+            synchronized (lockFor(root, relativePath)) {
+                EnsureResult result = ensureMetadataLocked(store, root, relativePath, imagePath,
+                        sourceSize, sourceMtime);
                 Metadata metadata = result.metadata();
                 if (!metadata.ready()) {
                     return Optional.empty();
@@ -134,13 +385,39 @@ public class ImageThumbnailService {
                 if (thumbnailFile == null || !Files.isRegularFile(thumbnailFile)) {
                     return Optional.empty();
                 }
-                byte[] storedBytes = Files.readAllBytes(thumbnailFile);
-                byte[] scaled = scaleForRequest(storedBytes, metadata.width(), metadata.height(), normalizedTarget);
-                return Optional.of(new ThumbnailResult(scaled, metadata.generatedAt()));
+                byte[] bytes = Files.readAllBytes(thumbnailFile);
+                return Optional.of(new StoredThumbnail(bytes, metadata.width(), metadata.height(),
+                        metadata.generatedAt(), metadata.thumbnailFile()));
             }
         } finally {
             cleanupLock.readLock().unlock();
         }
+    }
+
+    private ThumbnailLookup readyLookup(StoredThumbnail stored, int targetSize) {
+        return new ThumbnailLookup(LookupStatus.READY, scaleResult(stored, targetSize));
+    }
+
+    private ThumbnailResult scaleResult(StoredThumbnail stored, int targetSize) {
+        if (targetSize >= Math.max(stored.width(), stored.height())) {
+            return new ThumbnailResult(stored.bytes(), stored.generatedAt());
+        }
+        String cacheKey = stored.cacheId() + "|" + targetSize + "|" + stored.generatedAt();
+        byte[] scaled = variantCache.get(cacheKey);
+        if (scaled == null) {
+            scaled = scaleForRequest(stored.bytes(), stored.width(), stored.height(), targetSize);
+            variantCache.put(cacheKey, scaled);
+        }
+        return new ThumbnailResult(scaled, stored.generatedAt());
+    }
+
+    private static int normalizeTargetSize(int targetSize) {
+        return Math.max(MIN_TARGET_SIZE, Math.min(targetSize, MAX_TARGET_SIZE));
+    }
+
+    private Duration requestWait() {
+        Duration configured = properties.getThumbnail().getRequestWait();
+        return configured == null || configured.isNegative() ? Duration.ZERO : configured;
     }
 
     /**
@@ -338,9 +615,13 @@ public class ImageThumbnailService {
 
     @PreDestroy
     public void close() {
+        requestExecutor.shutdownNow();
+        prefetchExecutor.shutdownNow();
         uploadExecutor.shutdownNow();
         try {
-            uploadExecutor.awaitTermination(2, TimeUnit.SECONDS);
+            requestExecutor.awaitTermination(2, TimeUnit.SECONDS);
+            prefetchExecutor.awaitTermination(1, TimeUnit.SECONDS);
+            uploadExecutor.awaitTermination(1, TimeUnit.SECONDS);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
         }
@@ -435,13 +716,41 @@ public class ImageThumbnailService {
         }
     }
 
+    /**
+     * 解码并生成缩略图：先读取原图尺寸，再按目标边长计算采样因子交给 ImageReader 直接降采样解码，
+     * 避免把 10MB+ 大图按原始分辨率完整解码进内存（例如 6000x4000 解码后约 96MB，降采样后仅几 MB）。
+     */
     private EncodedImage encodeImageFile(Path imagePath, int targetSize) {
-        try {
-            BufferedImage source = ImageIO.read(imagePath.toFile());
-            if (source == null || source.getWidth() <= 0 || source.getHeight() <= 0) {
-                return null;
+        try (ImageInputStream stream = new FileImageInputStream(imagePath.toFile())) {
+            ImageReader reader = null;
+            try {
+                Iterator<ImageReader> readers = ImageIO.getImageReaders(stream);
+                if (!readers.hasNext()) {
+                    return null;
+                }
+                reader = readers.next();
+                reader.setInput(stream, false, true);
+                int width = reader.getWidth(0);
+                int height = reader.getHeight(0);
+                if (width <= 0 || height <= 0 || (long) width * height > MAX_SOURCE_PIXELS) {
+                    return null;
+                }
+                int maxDimension = Math.max(width, height);
+                int subsample = Math.max(1, maxDimension / Math.max(1, targetSize * 2));
+                ImageReadParam param = reader.getDefaultReadParam();
+                if (subsample > 1) {
+                    param.setSourceSubsampling(subsample, subsample, 0, 0);
+                }
+                BufferedImage source = reader.read(0, param);
+                if (source == null || source.getWidth() <= 0 || source.getHeight() <= 0) {
+                    return null;
+                }
+                return encodeScaledJpeg(source, targetSize);
+            } finally {
+                if (reader != null) {
+                    reader.dispose();
+                }
             }
-            return encodeScaledJpeg(source, targetSize);
         } catch (Exception e) {
             return null;
         }
@@ -656,6 +965,14 @@ public class ImageThumbnailService {
     }
 
     private record EncodedImage(byte[] bytes, int width, int height) {
+    }
+
+    private record StoredThumbnail(byte[] bytes, int width, int height, long generatedAt, String cacheId) {
+    }
+
+    private record CachedLookup(StoredThumbnail stored, boolean failed) {
+        private static final CachedLookup MISS = new CachedLookup(null, false);
+        private static final CachedLookup FAILED = new CachedLookup(null, true);
     }
 
     public record ThumbnailResult(byte[] bytes, long generatedAt) {

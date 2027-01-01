@@ -899,6 +899,15 @@ public class FileHubProperties {
 
         private int size = 320;
 
+        /** 服务端同时解码/生成缩略图的最大并发数（保护 CPU 与大图内存） */
+        private int maxConcurrency = 2;
+
+        /** 缩略图请求在缺少缓存时等待后台生成的最长时间，超时返回 503 由客户端重试 */
+        private Duration requestWait = Duration.ofSeconds(8);
+
+        /** 不支持或无法生成缩略图时回退原图的最大文件大小，超过则不再下发原图 */
+        private DataSize fallbackMaxBytes = DataSize.ofMegabytes(2);
+
         private Ffmpeg ffmpeg = new Ffmpeg();
 
         private Folder folder = new Folder();
@@ -933,6 +942,30 @@ public class FileHubProperties {
 
         public void setSize(int size) {
             this.size = size;
+        }
+
+        public int getMaxConcurrency() {
+            return maxConcurrency;
+        }
+
+        public void setMaxConcurrency(int maxConcurrency) {
+            this.maxConcurrency = maxConcurrency;
+        }
+
+        public Duration getRequestWait() {
+            return requestWait;
+        }
+
+        public void setRequestWait(Duration requestWait) {
+            this.requestWait = requestWait;
+        }
+
+        public DataSize getFallbackMaxBytes() {
+            return fallbackMaxBytes;
+        }
+
+        public void setFallbackMaxBytes(DataSize fallbackMaxBytes) {
+            this.fallbackMaxBytes = fallbackMaxBytes;
         }
 
         public Ffmpeg getFfmpeg() {

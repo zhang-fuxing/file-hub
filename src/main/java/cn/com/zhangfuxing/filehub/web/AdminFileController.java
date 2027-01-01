@@ -66,7 +66,6 @@ import java.util.Set;
 public class AdminFileController {
 
     private static final MediaType DEFAULT_MEDIA_TYPE = MediaType.APPLICATION_OCTET_STREAM;
-    private static final long THUMBNAIL_FALLBACK_MAX_BYTES = 50L * 1024 * 1024;
     private static final int MAX_BATCH_DELETE = 1000;
     private static final MediaType IMAGE_JPEG = MediaType.IMAGE_JPEG;
 
@@ -480,7 +479,8 @@ public class AdminFileController {
     public ResponseEntity<byte[]> thumbnail(
             @RequestParam String root,
             @RequestParam String path,
-            @RequestParam(required = false, defaultValue = "320") int size) throws IOException {
+            @RequestParam(required = false, defaultValue = "320") int size,
+            @RequestHeader(value = "If-None-Match", required = false) String ifNoneMatch) throws IOException {
         String rootName = root == null ? "" : root.trim();
         if (!StringUtils.hasText(rootName) || !StringUtils.hasText(path)) {
             throw new InvalidDownloadRequestException("root 和 path 不能为空");
@@ -491,17 +491,17 @@ public class AdminFileController {
         int target = Math.max(64, Math.min(size, 1024));
 
         if (Files.isDirectory(realPath)) {
-            return folderThumbnail(rootName, rootPath, realPath, target);
+            return folderThumbnail(rootName, rootPath, realPath, target, ifNoneMatch);
         }
         if (!Files.isRegularFile(realPath)) {
             throw new DownloadLinkNotFoundException("文件不存在");
         }
         String relativePath = rootPathRegistry.relativePath(rootPath, realPath);
-        return fileThumbnail(rootName, relativePath, realPath, target);
+        return fileThumbnail(rootName, relativePath, realPath, target, ifNoneMatch);
     }
 
-    private ResponseEntity<byte[]> folderThumbnail(String rootName, Path rootPath, Path folderPath, int target)
-            throws IOException {
+    private ResponseEntity<byte[]> folderThumbnail(String rootName, Path rootPath, Path folderPath, int target,
+                                                   String ifNoneMatch) throws IOException {
         if (!folderThumbnailService.isEnabled()) {
             throw new DownloadLinkNotFoundException("未开启文件夹缩略图");
         }
@@ -510,15 +510,15 @@ public class AdminFileController {
         try {
             // 文件夹封面直接复用封面图片自身的持久化缩略图，避免同一张图片重复生成
             String coverRelativePath = rootPathRegistry.relativePath(rootPath, cover);
-            return imageThumbnail(rootName, coverRelativePath, cover, target);
+            return imageThumbnail(rootName, coverRelativePath, cover, target, ifNoneMatch);
         } catch (NoSuchFileException e) {
             folderThumbnailService.invalidate(folderPath);
             throw new DownloadLinkNotFoundException("文件夹内没有可用图片");
         }
     }
 
-    private ResponseEntity<byte[]> fileThumbnail(String rootName, String relativePath, Path realPath, int target)
-            throws IOException {
+    private ResponseEntity<byte[]> fileThumbnail(String rootName, String relativePath, Path realPath, int target,
+                                                 String ifNoneMatch) throws IOException {
         long fileSize = Files.size(realPath);
         Instant lastModified = Files.getLastModifiedTime(realPath).toInstant();
         String fileName = realPath.getFileName().toString();
@@ -529,37 +529,51 @@ public class AdminFileController {
             String cacheKey = "video|" + rootName + "|" + relativePath + "|"
                     + fileSize + "|" + lastModified.toEpochMilli() + "|" + target
                     + "|" + result.generatedAt();
-            return jpegResponse(result.bytes(), cacheKey);
+            return jpegResponse(result.bytes(), cacheKey, ifNoneMatch);
         }
-        return imageThumbnail(rootName, relativePath, realPath, target);
+        return imageThumbnail(rootName, relativePath, realPath, target, ifNoneMatch);
     }
 
-    private ResponseEntity<byte[]> imageThumbnail(String rootName, String relativePath, Path realPath, int target)
-            throws IOException {
+    private ResponseEntity<byte[]> imageThumbnail(String rootName, String relativePath, Path realPath, int target,
+                                                  String ifNoneMatch) throws IOException {
         long fileSize = Files.size(realPath);
         Instant lastModified = Files.getLastModifiedTime(realPath).toInstant();
         String fileName = realPath.getFileName().toString();
 
+        long fallbackMaxBytes = imageThumbnailService.getFallbackMaxBytes();
         if (!ImageThumbnailService.isSupportedImageFileName(fileName)) {
-            if (fileSize > THUMBNAIL_FALLBACK_MAX_BYTES) {
+            if (fileSize > fallbackMaxBytes) {
                 throw new InvalidDownloadRequestException(
                         "不支持为该格式生成缩略图: " + extensionOf(fileName));
             }
             return originalFileResponse(realPath, fileName, fileSize);
         }
 
-        Optional<ImageThumbnailService.ThumbnailResult> result =
-                imageThumbnailService.getOrGenerate(rootName, relativePath, realPath, target);
-        if (result.isPresent()) {
+        ImageThumbnailService.ThumbnailLookup lookup =
+                imageThumbnailService.requestThumbnail(rootName, relativePath, realPath, target);
+        if (lookup.ready()) {
+            ImageThumbnailService.ThumbnailResult result = lookup.result();
             String cacheKey = "image|" + rootName + "|" + relativePath + "|"
                     + fileSize + "|" + lastModified.toEpochMilli() + "|" + target
-                    + "|" + result.get().generatedAt();
-            return jpegResponse(result.get().bytes(), cacheKey);
+                    + "|" + result.generatedAt();
+            return jpegResponse(result.bytes(), cacheKey, ifNoneMatch);
         }
-        if (fileSize > THUMBNAIL_FALLBACK_MAX_BYTES) {
+        if (lookup.status() == ImageThumbnailService.LookupStatus.PENDING) {
+            // 后台仍在解码大图：快速返回 503 + Retry-After，避免请求线程被长时间占用/客户端超时卡死
+            return pendingThumbnailResponse();
+        }
+        if (fileSize > fallbackMaxBytes) {
             throw new InvalidDownloadRequestException("图片过大，无法生成缩略图");
         }
         return originalFileResponse(realPath, fileName, fileSize);
+    }
+
+    private static ResponseEntity<byte[]> pendingThumbnailResponse() {
+        return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE)
+                .cacheControl(CacheControl.noStore())
+                .header("Retry-After", "1")
+                .header("X-Thumbnail-Status", "pending")
+                .build();
     }
 
     private static ResponseEntity<byte[]> originalFileResponse(Path realPath, String fileName, long fileSize)
@@ -620,14 +634,38 @@ public class AdminFileController {
                 frameTimeSeconds, info.customTime(), info.generatedAt());
     }
 
-    private ResponseEntity<byte[]> jpegResponse(byte[] bytes, String cacheKey) {
+    private ResponseEntity<byte[]> jpegResponse(byte[] bytes, String cacheKey, String ifNoneMatch) {
+        String etag = "\"" + Integer.toHexString(cacheKey.hashCode()) + "\"";
         HttpHeaders headers = new HttpHeaders();
+        headers.setETag(etag);
+        headers.setCacheControl(CacheControl.maxAge(Duration.ofMinutes(10)).cachePrivate());
+        headers.set("X-Content-Type-Options", "nosniff");
+        if (etagMatches(ifNoneMatch, etag)) {
+            return ResponseEntity.status(HttpStatus.NOT_MODIFIED).headers(headers).build();
+        }
         headers.setContentType(IMAGE_JPEG);
         headers.setContentLength(bytes.length);
-        headers.setCacheControl(CacheControl.maxAge(Duration.ofMinutes(10)).cachePrivate());
-        headers.setETag("\"" + Integer.toHexString(cacheKey.hashCode()) + "\"");
-        headers.set("X-Content-Type-Options", "nosniff");
         return ResponseEntity.ok().headers(headers).body(bytes);
+    }
+
+    private static boolean etagMatches(String ifNoneMatch, String etag) {
+        if (ifNoneMatch == null || ifNoneMatch.isBlank()) {
+            return false;
+        }
+        String value = ifNoneMatch.trim();
+        if ("*".equals(value)) {
+            return true;
+        }
+        for (String candidate : value.split(",")) {
+            String trimmed = candidate.trim();
+            if (trimmed.startsWith("W/")) {
+                trimmed = trimmed.substring(2).trim();
+            }
+            if (etag.equals(trimmed)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private static String extensionOf(String fileName) {
