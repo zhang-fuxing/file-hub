@@ -270,6 +270,24 @@ data class ArchiveRequest(
 )
 
 @Serializable
+data class ExtractRequest(
+    val root: String,
+    val path: String,
+    val password: String? = null
+)
+
+@Serializable
+data class ExtractResult(
+    val root: String = "",
+    val sourcePath: String = "",
+    val targetPath: String = "",
+    val targetName: String = "",
+    val fileCount: Long = 0L,
+    val totalBytes: Long = 0L,
+    val engine: String = ""
+)
+
+@Serializable
 data class OperationCompletedItem(
     val root: String = "",
     val path: String = "",

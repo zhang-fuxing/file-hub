@@ -271,6 +271,15 @@ export const adminApi = {
     })
   },
 
+  extractArchive(root, path, password = '') {
+    const payload = password ? { root, path, password } : { root, path }
+    return request('files/extract', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    })
+  },
+
   async archiveEntries(items) {
     const response = await fetch(`${API_ROOT}files/archive`, {
       method: 'POST',

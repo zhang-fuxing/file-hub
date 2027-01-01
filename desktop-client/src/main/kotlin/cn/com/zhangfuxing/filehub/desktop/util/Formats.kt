@@ -19,6 +19,8 @@ private val EXTERNAL_DOCUMENT_EXTENSIONS = setOf(
 
 fun FileEntry.isDirectory(): Boolean = type.equals("directory", ignoreCase = true)
 
+fun FileEntry.isArchive(): Boolean = !isDirectory() && fileType.equals("archive", ignoreCase = true)
+
 fun FileEntry.extension(): String = name.substringAfterLast('.', "").lowercase(Locale.ROOT)
 
 fun FileEntry.isImage(): Boolean = !isDirectory() && extension() in IMAGE_EXTENSIONS

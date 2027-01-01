@@ -5,6 +5,7 @@ import cn.com.zhangfuxing.filehub.client.data.SettingsStore
 import cn.com.zhangfuxing.filehub.client.util.formatDurationMs
 import cn.com.zhangfuxing.filehub.client.util.formatModifiedShort
 import cn.com.zhangfuxing.filehub.client.util.formatSize
+import cn.com.zhangfuxing.filehub.client.util.isArchive
 import cn.com.zhangfuxing.filehub.client.util.isAudio
 import cn.com.zhangfuxing.filehub.client.util.isDirectory
 import cn.com.zhangfuxing.filehub.client.util.isExternalDocument
@@ -48,6 +49,14 @@ class FormatsTest {
         assertTrue(FileEntry(name = "manual.pdf", type = "file").isExternalDocument())
         assertTrue(FileEntry(name = "report.docx", type = "file").isExternalDocument())
         assertFalse(FileEntry(name = "folder", type = "directory").isExternalDocument())
+    }
+
+    @Test
+    fun archiveDetection() {
+        assertTrue(FileEntry(name = "pack.zip", type = "file", fileType = "archive").isArchive())
+        assertTrue(FileEntry(name = "data.7z", type = "file", fileType = "ARCHIVE").isArchive())
+        assertFalse(FileEntry(name = "folder", type = "directory", fileType = "archive").isArchive())
+        assertFalse(FileEntry(name = "note.txt", type = "file", fileType = "document").isArchive())
     }
 
     @Test

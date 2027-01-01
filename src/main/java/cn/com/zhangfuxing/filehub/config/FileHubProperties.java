@@ -36,6 +36,8 @@ public class FileHubProperties {
 
     private Upload upload = new Upload();
 
+    private Archive archive = new Archive();
+
     private Cleanup cleanup = new Cleanup();
 
     private Thumbnail thumbnail = new Thumbnail();
@@ -142,6 +144,14 @@ public class FileHubProperties {
 
     public void setUpload(Upload upload) {
         this.upload = upload;
+    }
+
+    public Archive getArchive() {
+        return archive;
+    }
+
+    public void setArchive(Archive archive) {
+        this.archive = archive;
     }
 
     public Cleanup getCleanup() {
@@ -806,6 +816,53 @@ public class FileHubProperties {
 
         public void setSessionTtl(Duration sessionTtl) {
             this.sessionTtl = sessionTtl;
+        }
+    }
+
+    /**
+     * 压缩包解压配置：zip/tar/gz/tgz 由内置 Java 实现处理；
+     * rar/7z/加密/分卷等压缩包调用 7-Zip 可执行文件。
+     */
+    public static class Archive {
+
+        private String sevenZipExecutable = "";
+
+        private int maxEntries = 10000;
+
+        private DataSize maxTotalSize = DataSize.ofGigabytes(10);
+
+        private Duration timeout = Duration.ofMinutes(10);
+
+        public String getSevenZipExecutable() {
+            return sevenZipExecutable;
+        }
+
+        public void setSevenZipExecutable(String sevenZipExecutable) {
+            this.sevenZipExecutable = sevenZipExecutable;
+        }
+
+        public int getMaxEntries() {
+            return maxEntries;
+        }
+
+        public void setMaxEntries(int maxEntries) {
+            this.maxEntries = maxEntries;
+        }
+
+        public DataSize getMaxTotalSize() {
+            return maxTotalSize;
+        }
+
+        public void setMaxTotalSize(DataSize maxTotalSize) {
+            this.maxTotalSize = maxTotalSize;
+        }
+
+        public Duration getTimeout() {
+            return timeout;
+        }
+
+        public void setTimeout(Duration timeout) {
+            this.timeout = timeout;
         }
     }
 

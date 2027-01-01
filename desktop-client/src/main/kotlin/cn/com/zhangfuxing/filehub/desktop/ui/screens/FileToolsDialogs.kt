@@ -60,6 +60,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -75,13 +76,14 @@ import cn.com.zhangfuxing.filehub.desktop.ui.components.ModalOverlay
 import cn.com.zhangfuxing.filehub.desktop.ui.components.TextPromptDialog
 import cn.com.zhangfuxing.filehub.desktop.util.formatModifiedTime
 import cn.com.zhangfuxing.filehub.desktop.util.formatSize
+import cn.com.zhangfuxing.filehub.desktop.util.isArchive
 import cn.com.zhangfuxing.filehub.desktop.util.isDirectory
 import cn.com.zhangfuxing.filehub.desktop.util.parentPath
 import kotlinx.coroutines.launch
 import java.awt.Toolkit
 import java.awt.datatransfer.StringSelection
 
-enum class EntryAction { RENAME, MOVE, COPY, FAVORITE, SHARE, DOWNLOAD, DELETE }
+enum class EntryAction { RENAME, MOVE, COPY, FAVORITE, SHARE, EXTRACT, DOWNLOAD, DELETE }
 
 enum class DesktopTransferMode { MOVE, COPY }
 
@@ -113,6 +115,16 @@ fun DesktopEntryMenu(
                     onAction(EntryAction.SHARE)
                 }
             )
+            if (canWrite && entry.isArchive()) {
+                DropdownMenuItem(
+                    text = { Text("解压到同名文件夹") },
+                    leadingIcon = { Icon(Icons.Default.Folder, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                    onClick = {
+                        onDismiss()
+                        onAction(EntryAction.EXTRACT)
+                    }
+                )
+            }
         }
         if (canWrite) {
             DropdownMenuItem(
@@ -199,6 +211,76 @@ fun RenameEntryDialog(state: AppState, entry: FileEntry, onDismiss: () -> Unit) 
         },
         onDismiss = { if (!busy) onDismiss() }
     )
+}
+
+@Composable
+fun ExtractArchiveDialog(state: AppState, entry: FileEntry, onDismiss: () -> Unit) {
+    val scope = rememberCoroutineScope()
+    var password by remember { mutableStateOf("") }
+    var busy by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+    ModalOverlay(onDismiss = { if (!busy) onDismiss() }) {
+        Card(
+            modifier = Modifier
+                .widthIn(max = 460.dp)
+                .fillMaxWidth()
+                .padding(20.dp),
+            shape = RoundedCornerShape(20.dp),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+            elevation = CardDefaults.cardElevation(defaultElevation = 6.dp)
+        ) {
+            Column(
+                modifier = Modifier.padding(22.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text("解压压缩包", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                Text(
+                    "将解压到同目录下的同名文件夹（已存在时自动追加序号），原压缩包保留。rar/7z 与加密压缩包需要服务端安装 7-Zip。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Text(
+                    "压缩包：${entry.name}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                OutlinedTextField(
+                    value = password,
+                    onValueChange = { password = it },
+                    label = { Text("解压密码（无密码留空）") },
+                    singleLine = true,
+                    enabled = !busy,
+                    visualTransformation = PasswordVisualTransformation(),
+                    modifier = Modifier.fillMaxWidth()
+                )
+                if (error != null) {
+                    Text(error!!, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End)
+                ) {
+                    TextButton(onClick = onDismiss, enabled = !busy) { Text("取消") }
+                    Button(
+                        onClick = {
+                            if (busy) return@Button
+                            busy = true
+                            error = null
+                            scope.launch {
+                                val result = state.extractArchive(entry, password)
+                                busy = false
+                                result.onSuccess { onDismiss() }
+                                    .onFailure { error = it.message ?: "解压失败" }
+                            }
+                        },
+                        enabled = !busy
+                    ) {
+                        Text(if (busy) "解压中…" else "开始解压")
+                    }
+                }
+            }
+        }
+    }
 }
 
 @Composable

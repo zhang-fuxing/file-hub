@@ -1998,6 +1998,48 @@ async function submitRename() {
   }
 }
 
+// 解压压缩包
+const extractDialog = reactive({
+  visible: false, root: '', path: '', name: '', password: '', error: '', busy: false
+})
+
+function isExtractableEntry(entry) {
+  return Boolean(entry) && entry.type === 'file' && entryFileTypeKey(entry) === 'archive'
+}
+
+function openExtractDialog(entry) {
+  if (!isExtractableEntry(entry)) return
+  extractDialog.visible = true
+  extractDialog.root = entryRoot(entry)
+  extractDialog.path = entry.path
+  extractDialog.name = entry.name
+  extractDialog.password = ''
+  extractDialog.error = ''
+  extractDialog.busy = false
+}
+
+function closeExtractDialog() {
+  if (extractDialog.busy) return
+  extractDialog.visible = false
+}
+
+async function submitExtract() {
+  if (extractDialog.busy) return
+  extractDialog.busy = true
+  extractDialog.error = ''
+  try {
+    const result = await adminApi.extractArchive(extractDialog.root, extractDialog.path, (extractDialog.password || '').trim())
+    extractDialog.visible = false
+    extractDialog.password = ''
+    showToast(`已解压到：${result?.targetName || '同名文件夹'}`, 'success')
+    await reloadEntries()
+  } catch (error) {
+    extractDialog.error = error.message || '解压失败'
+  } finally {
+    extractDialog.busy = false
+  }
+}
+
 // 移动 / 复制
 const moveCopyDialog = reactive({
   visible: false, mode: 'move', items: [], targetRoot: '', targetPath: '', busy: false, error: ''
@@ -2353,6 +2395,7 @@ const AUDIT_ACTION_LABELS = {
   FILE_MOVE: '移动',
   FILE_COPY: '复制',
   FILE_ARCHIVE: '打包下载',
+  FILE_EXTRACT: '解压压缩包',
   TRASH_RESTORE: '还原回收站条目',
   TRASH_PURGE: '永久删除',
   TRASH_EMPTY: '清空回收站',
@@ -3206,6 +3249,15 @@ onBeforeUnmount(() => {
                         <AppIcon name="edit" :size="16" />
                       </button>
                       <button
+                        v-if="viewportWidth > 900 && isExtractableEntry(card.entry) && canRoot(entryRoot(card.entry), 'WRITE')"
+                        class="card-action-btn"
+                        :title="`解压 ${card.entry.name}`"
+                        :aria-label="`解压 ${card.entry.name}`"
+                        @click="openExtractDialog(card.entry)"
+                      >
+                        <AppIcon name="archive" :size="16" />
+                      </button>
+                      <button
                         v-if="viewportWidth > 900 && card.entry.type === 'file'"
                         class="card-action-btn"
                         :title="`分享 ${card.entry.name}`"
@@ -3306,6 +3358,15 @@ onBeforeUnmount(() => {
                       @click="openRenameDialog(row.entry)"
                     >
                       <AppIcon name="edit" :size="17" />
+                    </button>
+                    <button
+                      v-if="isExtractableEntry(row.entry) && canRoot(entryRoot(row.entry), 'WRITE')"
+                      class="icon-action"
+                      title="解压"
+                      :aria-label="`解压 ${row.entry.name}`"
+                      @click="openExtractDialog(row.entry)"
+                    >
+                      <AppIcon name="archive" :size="17" />
                     </button>
                     <button
                       v-if="row.entry.type === 'file'"
@@ -4005,6 +4066,38 @@ onBeforeUnmount(() => {
           <button class="btn ghost" :disabled="renameDialog.saving" @click="closeRenameDialog">取消</button>
           <button class="btn primary" :disabled="renameDialog.saving" @click="submitRename">
             {{ renameDialog.saving ? '保存中…' : '确定重命名' }}
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <!-- 解压压缩包 -->
+    <div v-if="extractDialog.visible" class="modal-backdrop" @click.self="closeExtractDialog">
+      <div class="modal-card" role="dialog" aria-modal="true" aria-label="解压压缩包">
+        <div class="modal-head">
+          <h3>解压压缩包</h3>
+          <button class="icon-btn" title="关闭" @click="closeExtractDialog"><AppIcon name="close" :size="18" /></button>
+        </div>
+        <div class="modal-body">
+          <p class="form-hint">将解压到压缩包同目录下的同名文件夹（已存在时自动追加序号），原压缩包保留。</p>
+          <p class="form-hint">压缩包：{{ extractDialog.name }}（{{ extractDialog.root }}:/{{ extractDialog.path }}）</p>
+          <label for="extract-password-input">解压密码（无密码留空）</label>
+          <input
+            id="extract-password-input"
+            v-model="extractDialog.password"
+            class="text-input"
+            type="password"
+            autocomplete="off"
+            :disabled="extractDialog.busy"
+            @keyup.enter="submitExtract"
+          />
+          <p class="form-hint">rar/7z 与加密压缩包需要服务端安装 7-Zip；解压会校验子目录 WRITE 权限。</p>
+          <p v-if="extractDialog.error" class="form-error">{{ extractDialog.error }}</p>
+        </div>
+        <div class="modal-actions">
+          <button class="btn ghost" :disabled="extractDialog.busy" @click="closeExtractDialog">取消</button>
+          <button class="btn primary" :disabled="extractDialog.busy" @click="submitExtract">
+            {{ extractDialog.busy ? '解压中…' : '开始解压' }}
           </button>
         </div>
       </div>

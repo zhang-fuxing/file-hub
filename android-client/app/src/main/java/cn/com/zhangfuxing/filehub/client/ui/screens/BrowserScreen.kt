@@ -161,6 +161,7 @@ import cn.com.zhangfuxing.filehub.client.util.FILE_TYPE_FILTER_OPTIONS
 import cn.com.zhangfuxing.filehub.client.util.fileTypeChipLabel
 import cn.com.zhangfuxing.filehub.client.util.fileTypeLabel
 import cn.com.zhangfuxing.filehub.client.util.formatSize
+import cn.com.zhangfuxing.filehub.client.util.isArchive
 import cn.com.zhangfuxing.filehub.client.util.isAudio
 import cn.com.zhangfuxing.filehub.client.util.isDirectory
 import cn.com.zhangfuxing.filehub.client.util.isExternalDocument
@@ -248,6 +249,7 @@ fun BrowserScreen(
     var coverTarget by remember { mutableStateOf<FileEntry?>(null) }
     var showExitDialog by remember { mutableStateOf(false) }
     var renameTarget by remember { mutableStateOf<FileEntry?>(null) }
+    var extractTarget by remember { mutableStateOf<FileEntry?>(null) }
     var moveCopyRequest by remember { mutableStateOf<Pair<TransferMode, List<FileEntry>>?>(null) }
     var showShareDialog by remember { mutableStateOf(false) }
     var shareTarget by remember { mutableStateOf<FileEntry?>(null) }
@@ -1053,6 +1055,7 @@ fun BrowserScreen(
                                             onCopy = { requestCopy(entry) },
                                             onToggleFavorite = { requestToggleFavorite(entry) },
                                             onShare = { requestShare(entry) },
+                                            onExtract = { extractTarget = entry },
                                             onDelete = { requestDelete(entry) }
                                         )
                                     }
@@ -1194,6 +1197,7 @@ fun BrowserScreen(
                                         onCopy = { requestCopy(entry) },
                                         onToggleFavorite = { requestToggleFavorite(entry) },
                                         onShare = { requestShare(entry) },
+                                        onExtract = { extractTarget = entry },
                                         onDelete = { requestDelete(entry) }
                                     )
                                 }
@@ -1327,6 +1331,21 @@ fun BrowserScreen(
                     resultCallback(result)
                     if (result.isSuccess) {
                         renameTarget = null
+                    }
+                }
+            }
+        )
+    }
+
+    extractTarget?.let { target ->
+        ExtractArchiveDialog(
+            entry = target,
+            onDismiss = { extractTarget = null },
+            onConfirm = { password, resultCallback ->
+                viewModel.extractArchive(target, password) { result ->
+                    resultCallback(result)
+                    if (result.isSuccess) {
+                        extractTarget = null
                     }
                 }
             }
@@ -1930,6 +1949,7 @@ private fun FileRow(
     onCopy: () -> Unit,
     onToggleFavorite: () -> Unit,
     onShare: () -> Unit,
+    onExtract: () -> Unit,
     onDelete: () -> Unit,
     selectionMode: Boolean = false,
     selected: Boolean = false,
@@ -2125,6 +2145,7 @@ private fun FileRow(
                     onCopy = onCopy,
                     onToggleFavorite = onToggleFavorite,
                     onShare = onShare,
+                    onExtract = onExtract,
                     onDelete = onDelete
                 )
             }
@@ -2188,6 +2209,7 @@ private fun FileCard(
     onCopy: () -> Unit,
     onToggleFavorite: () -> Unit,
     onShare: () -> Unit,
+    onExtract: () -> Unit,
     onDelete: () -> Unit,
     selectionMode: Boolean = false,
     selected: Boolean = false,
@@ -2392,6 +2414,7 @@ private fun FileCard(
                             onCopy = onCopy,
                             onToggleFavorite = onToggleFavorite,
                             onShare = onShare,
+                            onExtract = onExtract,
                             onDelete = onDelete
                         )
                     }
@@ -2469,6 +2492,7 @@ private fun EntryActionMenu(
     onCopy: () -> Unit,
     onToggleFavorite: () -> Unit,
     onShare: () -> Unit,
+    onExtract: () -> Unit,
     onDelete: () -> Unit
 ) {
     DropdownMenu(
@@ -2587,6 +2611,16 @@ private fun EntryActionMenu(
                 onClick = {
                     onDismiss()
                     onShare()
+                }
+            )
+        }
+        if (canWrite && entry.isArchive()) {
+            DropdownMenuItem(
+                text = { Text("解压到同名文件夹") },
+                leadingIcon = { Icon(Icons.Default.FolderZip, contentDescription = null) },
+                onClick = {
+                    onDismiss()
+                    onExtract()
                 }
             )
         }

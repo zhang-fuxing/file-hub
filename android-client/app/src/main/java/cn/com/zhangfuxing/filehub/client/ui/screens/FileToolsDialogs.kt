@@ -52,8 +52,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import cn.com.zhangfuxing.filehub.client.data.FavoriteItem
+import cn.com.zhangfuxing.filehub.client.data.ExtractResult
 import cn.com.zhangfuxing.filehub.client.data.FileEntry
 import cn.com.zhangfuxing.filehub.client.data.FileOperationResponse
 import cn.com.zhangfuxing.filehub.client.data.ShareItem
@@ -118,6 +120,67 @@ fun RenameDialog(
         },
         dismissButton = {
             TextButton(onClick = onDismiss, enabled = !saving) { Text("取消") }
+        }
+    )
+}
+
+@Composable
+fun ExtractArchiveDialog(
+    entry: FileEntry,
+    onDismiss: () -> Unit,
+    onConfirm: (String, (Result<ExtractResult>) -> Unit) -> Unit
+) {
+    var password by remember(entry.root, entry.path) { mutableStateOf("") }
+    var running by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+    AlertDialog(
+        onDismissRequest = { if (!running) onDismiss() },
+        title = { Text("解压压缩包") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    "将 ${entry.name} 解压到当前目录的同名子文件夹，原压缩包保留。",
+                    style = MaterialTheme.typography.bodyMedium
+                )
+                OutlinedTextField(
+                    value = password,
+                    onValueChange = {
+                        password = it
+                        error = null
+                    },
+                    label = { Text("解压密码（可选）") },
+                    placeholder = { Text("未加密请留空") },
+                    singleLine = true,
+                    enabled = !running,
+                    visualTransformation = PasswordVisualTransformation(),
+                    modifier = Modifier.fillMaxWidth()
+                )
+                if (!error.isNullOrBlank()) {
+                    Text(error ?: "", color = MaterialTheme.colorScheme.error)
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                enabled = !running,
+                onClick = {
+                    running = true
+                    error = null
+                    onConfirm(password) { result ->
+                        running = false
+                        result.onFailure { error = it.message ?: "解压失败" }
+                    }
+                }
+            ) {
+                if (running) {
+                    CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                    Spacer(Modifier.width(6.dp))
+                }
+                Text("开始解压")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss, enabled = !running) { Text("取消") }
         }
     )
 }

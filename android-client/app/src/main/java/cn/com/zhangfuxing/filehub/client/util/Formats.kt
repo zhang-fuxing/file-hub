@@ -32,6 +32,8 @@ fun FileEntry.isTextPreviewable(): Boolean = !isDirectory() && extension() in TE
 
 fun FileEntry.isExternalDocument(): Boolean = !isDirectory() && extension() in EXTERNAL_DOCUMENT_EXTENSIONS
 
+fun FileEntry.isArchive(): Boolean = !isDirectory() && fileType.equals("archive", ignoreCase = true)
+
 val FILE_TYPE_LABELS = linkedMapOf(
     "directory" to "文件夹",
     "image" to "图片",

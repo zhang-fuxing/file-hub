@@ -7,6 +7,7 @@ import cn.com.zhangfuxing.filehub.exception.ConflictException;
 import cn.com.zhangfuxing.filehub.exception.DownloadLinkNotFoundException;
 import cn.com.zhangfuxing.filehub.exception.ForbiddenException;
 import cn.com.zhangfuxing.filehub.exception.InvalidDownloadRequestException;
+import cn.com.zhangfuxing.filehub.service.ArchiveExtractService;
 import cn.com.zhangfuxing.filehub.service.ArchiveService;
 import cn.com.zhangfuxing.filehub.service.AuditService;
 import cn.com.zhangfuxing.filehub.service.DownloadStreamer;
@@ -78,6 +79,7 @@ public class AdminFileController {
     private final TrashService trashService;
     private final FileOperationService fileOperationService;
     private final ArchiveService archiveService;
+    private final ArchiveExtractService archiveExtractService;
     private final AuditService auditService;
 
     public AdminFileController(RootPathRegistry rootPathRegistry,
@@ -90,6 +92,7 @@ public class AdminFileController {
                                TrashService trashService,
                                FileOperationService fileOperationService,
                                ArchiveService archiveService,
+                               ArchiveExtractService archiveExtractService,
                                AuditService auditService) {
         this.rootPathRegistry = rootPathRegistry;
         this.fileBrowserService = fileBrowserService;
@@ -101,6 +104,7 @@ public class AdminFileController {
         this.trashService = trashService;
         this.fileOperationService = fileOperationService;
         this.archiveService = archiveService;
+        this.archiveExtractService = archiveExtractService;
         this.auditService = auditService;
     }
 
@@ -218,6 +222,24 @@ public class AdminFileController {
         FileOperationService.OperationResult result = fileOperationService.copy(
                 request.items(), request.targetRoot(), request.targetPath());
         recordTransferred("FILE_COPY", result, request.targetRoot(), request.targetPath());
+        return result;
+    }
+
+    /**
+     * 解压压缩包到同目录下的同名子文件夹（已存在时自动追加序号），保留原压缩包。
+     * 压缩包需要 READ 权限，所在目录需要 WRITE 权限；rar/7z/加密包依赖服务端 7-Zip。
+     */
+    @PostMapping("/files/extract")
+    public ArchiveExtractService.ExtractResult extract(@RequestBody ExtractRequest request) {
+        if (request == null) {
+            throw new InvalidDownloadRequestException("请求体不能为空");
+        }
+        permissionService.requirePath(request.root(), request.path(), RootPermission.READ);
+        permissionService.requirePath(request.root(), parentPath(request.path()), RootPermission.WRITE);
+        ArchiveExtractService.ExtractResult result = archiveExtractService.extract(
+                request.root(), request.path(), request.password());
+        auditService.record("FILE_EXTRACT", request.root(), request.path(), result.targetPath(),
+                AuditService.SUCCESS, "files=" + result.fileCount() + ",engine=" + result.engine());
         return result;
     }
 
@@ -706,6 +728,9 @@ public class AdminFileController {
     }
 
     public record ArchiveRequest(List<ArchiveService.Item> items) {
+    }
+
+    public record ExtractRequest(String root, String path, String password) {
     }
 
     private static String parentPath(String path) {

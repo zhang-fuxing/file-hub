@@ -35,6 +35,8 @@ import cn.com.zhangfuxing.filehub.client.data.CreateShareRequest
 import cn.com.zhangfuxing.filehub.client.data.DownloadStatus
 import cn.com.zhangfuxing.filehub.client.data.DownloadTask
 import cn.com.zhangfuxing.filehub.client.data.EmptyTrashRequest
+import cn.com.zhangfuxing.filehub.client.data.ExtractRequest
+import cn.com.zhangfuxing.filehub.client.data.ExtractResult
 import cn.com.zhangfuxing.filehub.client.data.FavoriteItem
 import cn.com.zhangfuxing.filehub.client.data.FavoriteRequest
 import cn.com.zhangfuxing.filehub.client.data.FileEntry
@@ -1515,6 +1517,32 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             )
             if (result.isSuccess) {
                 postMessage("已重命名为：$trimmed")
+                reload()
+                loadFavorites()
+            }
+            onResult(result)
+        }
+    }
+
+    fun extractArchive(entry: FileEntry, password: String, onResult: (Result<ExtractResult>) -> Unit) {
+        if (entry.isDirectory()) {
+            onResult(Result.failure(IllegalArgumentException("只能解压文件")))
+            return
+        }
+        if (!canWriteRoot(entry.root)) {
+            onResult(Result.failure(ApiException(403, "当前共享目录没有写入权限")))
+            return
+        }
+        val trimmed = password.trim().takeIf { it.isNotEmpty() }
+        viewModelScope.launch {
+            val result = runCatching {
+                apiCall { extract(ExtractRequest(entry.root, entry.path, trimmed)) }
+            }.fold(
+                onSuccess = { Result.success(it) },
+                onFailure = { Result.failure(mapFailure(it)) }
+            )
+            result.onSuccess { extracted ->
+                postMessage("已解压到：${extracted.targetName.ifBlank { extracted.targetPath }}")
                 reload()
                 loadFavorites()
             }

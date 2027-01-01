@@ -63,6 +63,7 @@ FileHub（原名 `download-service`，已重命名并迁移）不是一个单纯
 | 图片/视频手势（单击显隐控制、双击播放暂停、自动播放、系统返回） | — | 浏览器默认行为 | ✅ 已定制 |
 | 重命名 / 移动到 / 复制到 | ✅ | ✅ 行操作与多选栏 | ✅ 更多菜单/多选栏，带目录选择弹窗（桌面端与安卓端） |
 | 多选批量打包下载（ZIP） | ✅ 流式打包 | ✅ | ✅ 保存到系统下载目录 / 本机下载目录 |
+| 解压压缩包（zip/tar/tgz/rar/7z，支持密码与安全限制） | ✅ 解压按钮 + 密码弹窗 | ✅ 更多菜单 → 解压到同名文件夹 | ✅ 更多菜单 → 解压到同名文件夹 |
 | 回收站（移入/还原/永久删除/清空/过期清理） | ✅ `.file-hub/trash` | ✅ 回收站弹窗 | ✅ 更多菜单 → 回收站（安卓端底部操作栏/弹窗、桌面端工具中心） |
 | 收藏（服务端按登录用户隔离） | ✅ | ✅ 侧栏收藏 | ✅ 更多菜单收藏 + 我的收藏列表 |
 | 分享链接管理（创建/复制/撤销/列表/可选提取密码） | ✅ 密码分享解锁接口与解锁页 | ✅ 分享弹窗输入密码与「密码保护」标记 | ✅ 分享面板输入密码与「密码保护」标记 |
@@ -358,6 +359,7 @@ Android 客户端（用户对交互有明确要求）：
 - **客户端上传冲突**：409 时任务进入 `CONFLICT`，三端（Web/Android/桌面）统一提供「保留两者」（自动改名为 `name (1).ext` 并递增后重试）、「覆盖」、「跳过/取消」。
 - **安卓端预览**：点击音频进入内置 ExoPlayer 音频播放页（MediaTarget.AudioPlayer），文本/Markdown/代码进入 `TextPreviewScreen`（拉取前 512 KB 以 UTF-8 显示，可选中复制），PDF/Office 进入 `DocumentPreviewScreen` 下载到 `cacheDir/preview` 后用 FileProvider 交给系统应用打开。桌面端文本预览走 `TextPreviewDialog`，音频/外部文档下载到临时目录后由 `Desktop.open` 打开。**新增 MediaTarget 分支时记得在 `MainActivity.kt` 的 overlay `when` 中补上并保持 BrowserScreen 不重建。**
 - **桌面端入口**：顶栏新增 收藏/回收站/分享管理/检查更新 四个图标，打开同一个 `ToolsCenterDialog`（收藏/回收站/分享/更新 四个标签）；行/卡片操作新增「更多」菜单（重命名/移动到/复制到/收藏/分享/下载/删除）；多选栏新增 移动到…/复制到…/打包下载。桌面端版本常量在 `desktop-client/util/AppVersion.kt`，需与 `build.gradle.kts` 一致。
+- **压缩包解压**（`ArchiveExtractService` + `POST /api/admin/files/extract`）：请求体 `{root, path, password?}`，源文件需 READ、父目录需 WRITE，审计 `FILE_EXTRACT`（detail 含 `files=` 与 `engine=`）；返回 `{root, sourcePath, targetPath, targetName, fileCount, totalBytes, engine}`。解压到同目录同名子文件夹（剥离 `.tar.gz`/`.tgz`/`.zip`/`.rar`/`.7z`/`.tar`/`.gz` 等后缀；已存在自动追加 ` (2)` 递增编号），先写入同目录临时目录 `.file-hub-extract-<UUID>` 校验后 `Files.move` 为目标目录，失败在 finally 清理。zip/jar/war 用 `ZipArchiveInputStream`（UTF-8 优先、GBK 回退），tar/tar.gz/tgz 用 `TarArchiveInputStream`，gz 解单文件；无密码且内置实现失败（非安全类异常）时回退 7-Zip。rar/7z/加密包/不支持格式走 7-Zip：`seven-zip-executable` 显式配置优先，否则按 PATH/常见目录候选查找，找不到报 400 提示安装或配置；先 `l -slt` 预扫描条目/总大小/符号链接，再 `x -y -o<staging> -- <src>`，关闭 stdin 防等待输入，超时强杀；密码参数 `-p<密码>`（空则 `-p`）；错误按输出映射为「压缩包已加密」「密码错误」「压缩包已损坏或格式不受支持」。安全限制：条目名拒绝绝对路径、`:` 与 `..`（`InvalidDownloadRequestException`→400），拒绝符号链接/硬链接/设备文件，`max-entries`/`max-total-size` 超限 400（含 7-Zip 预扫描与解压后 `validateTree` 二次校验），`timeout` 默认 10m；配置见 `file-hub.archive.*`（`FILE_HUB_ARCHIVE_7Z`）。前端 `api.extractArchive` + `App.vue` 密码弹窗（仅 `fileType==='archive'` 且该根 WRITE 时显示）；桌面端 `AppState.extractArchive` + `ExtractArchiveDialog` + `EntryAction.EXTRACT`；安卓端 `AppViewModel.extractArchive` + `ExtractArchiveDialog` + 更多菜单项（`FileEntry.isArchive()`）。测试见 `ArchiveExtractApiTest`（含 zip slip/GBK 文件名/超限/7z 加密包）。
 
 ### 6.11 统一元数据库与 PostgreSQL 支持（2026-12-26）
 

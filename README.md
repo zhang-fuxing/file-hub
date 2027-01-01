@@ -10,6 +10,7 @@ FileHub 是一个文件管理与传输服务：上游服务登记共享目录中
 - 同步流式输出（JDK 21 虚拟线程）+ 可选单连接限速
 - 管理页面 `/admin/`：以虚拟根目录 `/` 统一浏览所有共享目录（共享目录像文件夹一样挂在 `/` 下，根目录本身不可上传或新建文件夹），面包屑浏览、新建文件夹、删除文件/空目录、多选批量删除与强制递归删除文件夹、文件直接下载（支持 Range）；支持列表/卡片视图切换，图片与视频在列表和卡片中显示缩略图/封面（加载中显示骨架占位、失败回退文件/视频图标），视频支持通过管理页面重新抽帧并指定抽帧时间；大目录支持分页加载、虚拟滚动、搜索（当前目录 / 当前目录及子目录 / 所有共享目录及子目录；位于 `/` 时固定搜索所有共享目录）、排序（名称 / 文件类型 / 大小 / 修改时间，升降序；名称使用自然排序，`c1,c2,c3,c12,c23,c33` 而非字典序）与按文件类型筛选；列表新增“类型”列（如 `PNG 图片`、`MP4 视频`、`ZIP 压缩包`、`文件夹`）
 - 分片断点上传：原始请求体分片 PUT，不经过 multipart，支持乱序/重复分片、暂停、续传、失败重试、同名覆盖；单个文件上限默认 1TB（几百 GB 场景按需调整）
+- 压缩包解压：Web、Android、桌面端均可把 zip/jar/war、tar、tar.gz/tgz（内置 Java 实现）以及 rar/7z、带密码压缩包（7-Zip CLI）解压到同目录同名子文件夹，支持密码、防路径穿越/符号链接、条目数与解压总大小限制
 - 安卓客户端（`android-client/`）：Kotlin + Jetpack Compose + Material 3 原生客户端，支持虚拟根目录 `/` 统一浏览共享目录、文件搜索/排序/下拉刷新、分片断点上传与下载、图片查看/幻灯片播放、视频流式播放、动态共享目录管理、外观与自定义背景等；关闭图片/视频查看器后保留原目录与滚动位置
 
 > **AI 接手开发**：请先阅读根目录的 [AGENTS.md](AGENTS.md)，其中汇总了技术栈、环境要求、核心不变量、按任务定位文件、测试命令和常见坑，无需先全项目扫描。
@@ -229,6 +230,10 @@ export ANDROID_HOME=/path/to/android-sdk
 | `file-hub.backup.retention-count` | 保留最近多少份备份文件（`<=0` 表示不自动清理）；环境变量 `FILE_HUB_BACKUP_RETENTION_COUNT` | `7` |
 | `file-hub.backup.pg-dump-executable` | PostgreSQL 模式下 `pg_dump` 可执行文件路径（留空按系统 PATH 查找）；环境变量 `FILE_HUB_BACKUP_PG_DUMP` | 空 |
 | `file-hub.updates.directory` | 客户端自动更新的元数据与资源目录：元数据 `<platform>.json`，资源 `<platform>/<fileName>`；环境变量 `FILE_HUB_UPDATES_DIR` | `./metadata/updates` |
+| `file-hub.archive.seven-zip-executable` | 解压 rar/7z 及带密码压缩包所用 7-Zip 可执行文件路径；留空按系统 PATH 与常见安装目录查找；环境变量 `FILE_HUB_ARCHIVE_7Z` | 空 |
+| `file-hub.archive.max-entries` | 单次解压允许的最大条目数（防压缩炸弹） | `10000` |
+| `file-hub.archive.max-total-size` | 单次解压后总大小上限（防压缩炸弹） | `10GB` |
+| `file-hub.archive.timeout` | 调用 7-Zip 解压的超时时间 | `10m` |
 
 服务端与代理相关的固定配置（`application.yml`）：
 
@@ -663,6 +668,8 @@ java -jar target/file-hub-0.1.2.jar --spring.main.web-application-type=none \
 ## 文件管理增强与客户端自动更新
 
 - **重命名 / 移动到 / 复制到 / ZIP 打包下载**：Web、Android、桌面客户端均已接入；打包下载由服务端流式生成 ZIP（不落临时文件），多选后在客户端保存到系统下载目录。
+- **解压压缩包**：Web、Android、桌面客户端均支持在压缩包操作菜单中执行「解压到同名文件夹」——在当前目录下生成与压缩包同名的文件夹（已存在时自动追加 ` (2)`、` (3)`…），原压缩包保留；需要源文件 READ 且目标目录 WRITE 权限。zip/jar/war、tar、tar.gz/tgz 由内置 Java 实现；rar、7z 及带密码的压缩包调用 7-Zip 可执行文件（`file-hub.archive.seven-zip-executable`，留空时在 PATH 与常见安装目录查找）。支持密码（留空表示无密码）；拒绝路径穿越与符号链接，限制条目数 `archive.max-entries` 与解压后总大小 `archive.max-total-size`，7-Zip 调用超时 `archive.timeout`；失败时自动清理临时目录不留半成品。
+  - 接口：`POST /api/admin/files/extract`，请求体 `{"root","path","password"(可选)}`，返回 `{root, sourcePath, targetPath, targetName, fileCount, totalBytes, engine}`（`engine` 为 `java` 或 `7z`）；审计动作 `FILE_EXTRACT`。
 - **回收站**：删除默认移入服务端 `根/.file-hub/trash/<id>`，在客户端「回收站」中可还原（原位置已存在会提示冲突）、永久删除或清空；过期条目在查询/删除时自动清理。关闭 `file-hub.trash.enabled` 后恢复直接删除。
 - **收藏与分享管理**：收藏按登录用户隔离；分享链接可设置有效期、可选提取密码（4-64 位，PBKDF2 哈希入库）并随时撤销。
 - **分享链接密码保护**：创建分享时传 `password`（Web 分享弹窗 / 安卓与桌面端分享面板均提供「提取密码（可选）」输入框，留空则无需密码）；列表与返回体用 `passwordProtected` 标记，不返回哈希。

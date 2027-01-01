@@ -16,6 +16,8 @@ import cn.com.zhangfuxing.filehub.desktop.data.CreateRootRequest
 import cn.com.zhangfuxing.filehub.desktop.data.CreateShareRequest
 import cn.com.zhangfuxing.filehub.desktop.data.DownloadStatus
 import cn.com.zhangfuxing.filehub.desktop.data.EmptyTrashRequest
+import cn.com.zhangfuxing.filehub.desktop.data.ExtractRequest
+import cn.com.zhangfuxing.filehub.desktop.data.ExtractResult
 import cn.com.zhangfuxing.filehub.desktop.data.FavoriteItem
 import cn.com.zhangfuxing.filehub.desktop.data.FavoriteRequest
 import cn.com.zhangfuxing.filehub.desktop.data.DownloadTask
@@ -1300,6 +1302,27 @@ class AppState(
             postMessage("已重命名为：$trimmed")
             reload()
             loadFavorites()
+        }
+        return result
+    }
+
+    suspend fun extractArchive(entry: FileEntry, password: String): Result<ExtractResult> {
+        if (entry.isDirectory()) {
+            return Result.failure(IllegalArgumentException("只能解压普通文件"))
+        }
+        if (!canWriteRoot(entry.root)) {
+            return Result.failure(ApiException(403, "当前共享目录没有写入权限"))
+        }
+        val trimmedPassword = password.trim().takeIf { it.isNotEmpty() }
+        val result = runCatching {
+            apiCall { extract(ExtractRequest(entry.root, entry.path, trimmedPassword)) }
+        }.fold(
+            onSuccess = { Result.success(it) },
+            onFailure = { Result.failure(mapFailure(it)) }
+        )
+        result.onSuccess { extracted ->
+            postMessage("已解压到：${extracted.targetName.ifBlank { "同名文件夹" }}")
+            reload()
         }
         return result
     }

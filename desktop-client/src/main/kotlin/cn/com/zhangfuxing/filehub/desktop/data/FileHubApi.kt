@@ -121,6 +121,9 @@ interface FileHubApi {
     @POST("api/admin/files/archive")
     suspend fun archive(@Body request: ArchiveRequest): Response<ResponseBody>
 
+    @POST("api/admin/files/extract")
+    suspend fun extract(@Body request: ExtractRequest): ExtractResult
+
     @GET("api/admin/files/content")
     suspend fun fileContent(
         @Query("root") root: String,

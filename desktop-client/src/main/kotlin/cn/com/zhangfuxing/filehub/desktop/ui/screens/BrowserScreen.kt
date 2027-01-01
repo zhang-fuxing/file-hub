@@ -172,6 +172,7 @@ fun BrowserScreen(
     var showBatchDelete by remember { mutableStateOf(false) }
     var coverTarget by remember { mutableStateOf<FileEntry?>(null) }
     var renameTarget by remember { mutableStateOf<FileEntry?>(null) }
+    var extractTarget by remember { mutableStateOf<FileEntry?>(null) }
     var moveCopyRequest by remember { mutableStateOf<Pair<DesktopTransferMode, List<FileEntry>>?>(null) }
     var toolsTab by remember { mutableStateOf<Int?>(null) }
     var shareEntry by remember { mutableStateOf<FileEntry?>(null) }
@@ -271,6 +272,7 @@ fun BrowserScreen(
             EntryAction.RENAME -> renameTarget = entry
             EntryAction.MOVE -> moveCopyRequest = DesktopTransferMode.MOVE to listOf(entry)
             EntryAction.COPY -> moveCopyRequest = DesktopTransferMode.COPY to listOf(entry)
+            EntryAction.EXTRACT -> extractTarget = entry
             EntryAction.FAVORITE -> scope.launch { state.toggleFavorite(entry) }
             EntryAction.SHARE -> {
                 shareEntry = entry
@@ -865,6 +867,9 @@ fun BrowserScreen(
         }
         renameTarget?.let { target ->
             RenameEntryDialog(state = state, entry = target, onDismiss = { renameTarget = null })
+        }
+        extractTarget?.let { target ->
+            ExtractArchiveDialog(state = state, entry = target, onDismiss = { extractTarget = null })
         }
         moveCopyRequest?.let { (mode, entries) ->
             MoveCopyDialog(
