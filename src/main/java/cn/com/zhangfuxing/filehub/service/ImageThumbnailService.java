@@ -12,11 +12,15 @@ import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 import org.springframework.util.unit.DataSize;
 
+import javax.imageio.IIOImage;
 import javax.imageio.ImageIO;
 import javax.imageio.ImageReadParam;
 import javax.imageio.ImageReader;
+import javax.imageio.ImageWriteParam;
+import javax.imageio.ImageWriter;
 import javax.imageio.stream.FileImageInputStream;
 import javax.imageio.stream.ImageInputStream;
+import javax.imageio.stream.ImageOutputStream;
 import java.awt.Color;
 import java.awt.Graphics2D;
 import java.awt.RenderingHints;
@@ -74,6 +78,8 @@ public class ImageThumbnailService {
 
     private static final int MIN_TARGET_SIZE = 64;
     private static final int MAX_TARGET_SIZE = 1024;
+    private static final int MIN_PREVIEW_SIZE = 512;
+    private static final int MAX_PREVIEW_SIZE = 4096;
     private static final int KEY_LOCK_STRIPES = 64;
     private static final int VARIANT_CACHE_SIZE = 512;
     private static final long MAX_SOURCE_PIXELS = 300_000_000L;
@@ -92,6 +98,8 @@ public class ImageThumbnailService {
     private final Path thumbnailDirectory;
     private final Path imagesDirectory;
     private final Path metadataFile;
+    private final Path previewDirectory;
+    private final Path previewMetadataFile;
     private final Object initLock = new Object();
     private final Object[] keyLocks = new Object[KEY_LOCK_STRIPES];
     private final ReentrantReadWriteLock cleanupLock = new ReentrantReadWriteLock();
@@ -104,6 +112,8 @@ public class ImageThumbnailService {
             });
     private final ConcurrentHashMap<String, CompletableFuture<Optional<StoredThumbnail>>> inflightRequests =
             new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<String, CompletableFuture<Optional<StoredThumbnail>>> previewInflightRequests =
+            new ConcurrentHashMap<>();
     private final int requestPoolSize;
     private final ExecutorService requestExecutor;
     private final ExecutorService prefetchExecutor;
@@ -114,6 +124,7 @@ public class ImageThumbnailService {
     });
 
     private volatile ImageThumbnailMetadataStore metadataStore;
+    private volatile ImageThumbnailMetadataStore previewMetadataStore;
 
     public ImageThumbnailService(FileHubProperties properties, RootPathRegistry rootPathRegistry) {
         this.properties = properties;
@@ -121,6 +132,8 @@ public class ImageThumbnailService {
         this.thumbnailDirectory = Path.of(properties.getThumbnail().getDirectory()).toAbsolutePath().normalize();
         this.imagesDirectory = thumbnailDirectory.resolve("images");
         this.metadataFile = thumbnailDirectory.resolve("image-metadata.db");
+        this.previewDirectory = thumbnailDirectory.resolve("previews");
+        this.previewMetadataFile = thumbnailDirectory.resolve("preview-metadata.db");
         for (int i = 0; i < keyLocks.length; i++) {
             keyLocks[i] = new Object();
         }
@@ -164,8 +177,9 @@ public class ImageThumbnailService {
     public Optional<ThumbnailResult> getOrGenerate(String root, String relativePath, Path imagePath, int targetSize)
             throws IOException {
         int normalizedTarget = normalizeTargetSize(targetSize);
-        return loadOrGenerateStored(root, relativePath, imagePath)
-                .map(stored -> scaleResult(stored, normalizedTarget));
+        return loadOrGenerateStored(metadataStoreOrInitialize(), imagesDirectory, root, relativePath,
+                imagePath, configuredSize(), 0f)
+                .map(stored -> scaleResult(stored, normalizedTarget, 0f));
     }
 
     /**
@@ -182,9 +196,9 @@ public class ImageThumbnailService {
         long sourceMtime = attributes.lastModifiedTime().toMillis();
         int normalizedTarget = normalizeTargetSize(targetSize);
         ImageThumbnailMetadataStore store = storeOrInitialize();
-        CachedLookup cached = lookupCached(store, root, relativePath, sourceSize, sourceMtime);
+        CachedLookup cached = lookupCached(store, imagesDirectory, root, relativePath, sourceSize, sourceMtime);
         if (cached.stored() != null) {
-            return readyLookup(cached.stored(), normalizedTarget);
+            return readyLookup(cached.stored(), normalizedTarget, 0f);
         }
         if (cached.failed()) {
             return new ThumbnailLookup(LookupStatus.FAILED, null);
@@ -197,7 +211,8 @@ public class ImageThumbnailService {
             try {
                 requestExecutor.execute(() -> {
                     try {
-                        created.complete(loadOrGenerateStored(root, relativePath, imagePath));
+                        created.complete(loadOrGenerateStored(store, imagesDirectory, root, relativePath,
+                                imagePath, configuredSize(), 0f));
                     } catch (Throwable e) {
                         created.completeExceptionally(e);
                     } finally {
@@ -215,7 +230,7 @@ public class ImageThumbnailService {
             if (generated.isEmpty()) {
                 return new ThumbnailLookup(LookupStatus.FAILED, null);
             }
-            return readyLookup(generated.get(), normalizedTarget);
+            return readyLookup(generated.get(), normalizedTarget, 0f);
         } catch (TimeoutException e) {
             return new ThumbnailLookup(LookupStatus.PENDING, null);
         } catch (InterruptedException e) {
@@ -328,8 +343,8 @@ public class ImageThumbnailService {
         cleanupLock.readLock().lock();
         try {
             synchronized (lockFor(root, relativePath)) {
-                EnsureResult result = ensureMetadataLocked(store, root, relativePath, imagePath,
-                        attrs.size(), attrs.lastModifiedTime().toMillis());
+                EnsureResult result = ensureMetadataLocked(store, imagesDirectory, root, relativePath, imagePath,
+                        attrs.size(), attrs.lastModifiedTime().toMillis(), configuredSize(), 0f);
                 return result.generated() && result.metadata().ready();
             }
         } finally {
@@ -337,8 +352,8 @@ public class ImageThumbnailService {
         }
     }
 
-    private CachedLookup lookupCached(ImageThumbnailMetadataStore store, String root, String relativePath,
-                                      long sourceSize, long sourceMtime) throws IOException {
+    private CachedLookup lookupCached(ImageThumbnailMetadataStore store, Path directory, String root,
+                                      String relativePath, long sourceSize, long sourceMtime) throws IOException {
         cleanupLock.readLock().lock();
         try {
             synchronized (lockFor(root, relativePath)) {
@@ -353,62 +368,145 @@ public class ImageThumbnailService {
                 if (!existing.ready()) {
                     return CachedLookup.FAILED;
                 }
-                Path thumbnailFile = resolveThumbnailFile(existing.thumbnailFile());
+                Path thumbnailFile = resolveThumbnailFile(directory, existing.thumbnailFile());
                 if (thumbnailFile == null || !Files.isRegularFile(thumbnailFile)) {
                     return CachedLookup.MISS;
                 }
                 byte[] bytes = Files.readAllBytes(thumbnailFile);
                 return new CachedLookup(new StoredThumbnail(bytes, existing.width(), existing.height(),
-                        existing.generatedAt(), existing.thumbnailFile()), false);
+                        existing.generatedAt(), cacheId(directory, existing.thumbnailFile())), false);
             }
         } finally {
             cleanupLock.readLock().unlock();
         }
     }
 
-    private Optional<StoredThumbnail> loadOrGenerateStored(String root, String relativePath, Path imagePath)
-            throws IOException {
+    private Optional<StoredThumbnail> loadOrGenerateStored(ImageThumbnailMetadataStore store, Path directory,
+                                                           String root, String relativePath, Path imagePath,
+                                                           int targetSize, float quality) throws IOException {
         BasicFileAttributes attributes = readImageAttributes(imagePath);
         long sourceSize = attributes.size();
         long sourceMtime = attributes.lastModifiedTime().toMillis();
-        ImageThumbnailMetadataStore store = storeOrInitialize();
         cleanupLock.readLock().lock();
         try {
             synchronized (lockFor(root, relativePath)) {
-                EnsureResult result = ensureMetadataLocked(store, root, relativePath, imagePath,
-                        sourceSize, sourceMtime);
+                EnsureResult result = ensureMetadataLocked(store, directory, root, relativePath, imagePath,
+                        sourceSize, sourceMtime, targetSize, quality);
                 Metadata metadata = result.metadata();
                 if (!metadata.ready()) {
                     return Optional.empty();
                 }
-                Path thumbnailFile = resolveThumbnailFile(metadata.thumbnailFile());
+                Path thumbnailFile = resolveThumbnailFile(directory, metadata.thumbnailFile());
                 if (thumbnailFile == null || !Files.isRegularFile(thumbnailFile)) {
                     return Optional.empty();
                 }
                 byte[] bytes = Files.readAllBytes(thumbnailFile);
                 return Optional.of(new StoredThumbnail(bytes, metadata.width(), metadata.height(),
-                        metadata.generatedAt(), metadata.thumbnailFile()));
+                        metadata.generatedAt(), cacheId(directory, metadata.thumbnailFile())));
             }
         } finally {
             cleanupLock.readLock().unlock();
         }
     }
 
-    private ThumbnailLookup readyLookup(StoredThumbnail stored, int targetSize) {
-        return new ThumbnailLookup(LookupStatus.READY, scaleResult(stored, targetSize));
+    private ThumbnailLookup readyLookup(StoredThumbnail stored, int targetSize, float quality) {
+        return new ThumbnailLookup(LookupStatus.READY, scaleResult(stored, targetSize, quality));
     }
 
-    private ThumbnailResult scaleResult(StoredThumbnail stored, int targetSize) {
+    private ThumbnailResult scaleResult(StoredThumbnail stored, int targetSize, float quality) {
         if (targetSize >= Math.max(stored.width(), stored.height())) {
             return new ThumbnailResult(stored.bytes(), stored.generatedAt());
         }
-        String cacheKey = stored.cacheId() + "|" + targetSize + "|" + stored.generatedAt();
+        String cacheKey = stored.cacheId() + "|" + targetSize + "|" + quality + "|" + stored.generatedAt();
         byte[] scaled = variantCache.get(cacheKey);
         if (scaled == null) {
-            scaled = scaleForRequest(stored.bytes(), stored.width(), stored.height(), targetSize);
+            scaled = scaleForRequest(stored.bytes(), stored.width(), stored.height(), targetSize, quality);
             variantCache.put(cacheKey, scaled);
         }
         return new ThumbnailResult(scaled, stored.generatedAt());
+    }
+
+    /** 是否启用大图预览变体（缩略图总开关也必须开启）。 */
+    public boolean isPreviewEnabled() {
+        return isEnabled() && properties.getThumbnail().getPreview().isEnabled();
+    }
+
+    /** 预览变体持久化的最大边长（像素），限制在 512~4096。 */
+    public int configuredPreviewSize() {
+        return Math.max(MIN_PREVIEW_SIZE, Math.min(properties.getThumbnail().getPreview().getSize(), MAX_PREVIEW_SIZE));
+    }
+
+    private float previewQuality() {
+        float quality = properties.getThumbnail().getPreview().getQuality();
+        return quality > 0f && quality <= 1f ? quality : 0.85f;
+    }
+
+    /**
+     * 非阻塞优先的大图预览请求（图片查看器/轮播入口）：与缩略图逻辑一致，
+     * 首次按 configuredPreviewSize() 降采样解码并持久化到 previews 目录，后续命中缓存直接返回；
+     * 请求尺寸小于基准尺寸时由基准文件即时缩放（内存变体缓存），大于基准尺寸时按基准尺寸返回。
+     * 返回 READY（JPEG 字节）、PENDING（后台仍在生成，客户端稍后重试）或 FAILED（无法解码，客户端回退原图）。
+     */
+    public ThumbnailLookup requestPreview(String root, String relativePath, Path imagePath, int targetSize)
+            throws IOException {
+        BasicFileAttributes attributes = readImageAttributes(imagePath);
+        long sourceSize = attributes.size();
+        long sourceMtime = attributes.lastModifiedTime().toMillis();
+        int baseSize = configuredPreviewSize();
+        int normalizedTarget = Math.max(MIN_PREVIEW_SIZE,
+                Math.min(targetSize <= 0 ? baseSize : targetSize, baseSize));
+        float quality = previewQuality();
+        ImageThumbnailMetadataStore store = previewStoreOrInitialize();
+        CachedLookup cached = lookupCached(store, previewDirectory, root, relativePath, sourceSize, sourceMtime);
+        if (cached.stored() != null) {
+            return readyLookup(cached.stored(), normalizedTarget, quality);
+        }
+        if (cached.failed()) {
+            return new ThumbnailLookup(LookupStatus.FAILED, null);
+        }
+        String key = "preview|" + key(root, relativePath);
+        CompletableFuture<Optional<StoredThumbnail>> created = new CompletableFuture<>();
+        CompletableFuture<Optional<StoredThumbnail>> existing = previewInflightRequests.putIfAbsent(key, created);
+        CompletableFuture<Optional<StoredThumbnail>> future = existing != null ? existing : created;
+        if (existing == null) {
+            try {
+                requestExecutor.execute(() -> {
+                    try {
+                        created.complete(loadOrGenerateStored(store, previewDirectory, root, relativePath,
+                                imagePath, baseSize, quality));
+                    } catch (Throwable e) {
+                        created.completeExceptionally(e);
+                    } finally {
+                        previewInflightRequests.remove(key, created);
+                    }
+                });
+            } catch (RejectedExecutionException e) {
+                previewInflightRequests.remove(key, created);
+                throw new OperationFailedException("缩略图生成队列已关闭");
+            }
+        }
+        try {
+            long waitMillis = Math.max(0L, requestWait().toMillis());
+            Optional<StoredThumbnail> generated = future.get(waitMillis, TimeUnit.MILLISECONDS);
+            if (generated.isEmpty()) {
+                return new ThumbnailLookup(LookupStatus.FAILED, null);
+            }
+            return readyLookup(generated.get(), normalizedTarget, quality);
+        } catch (TimeoutException e) {
+            return new ThumbnailLookup(LookupStatus.PENDING, null);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return new ThumbnailLookup(LookupStatus.PENDING, null);
+        } catch (ExecutionException e) {
+            Throwable cause = e.getCause();
+            if (cause instanceof IOException io) {
+                throw io;
+            }
+            if (cause instanceof RuntimeException runtime) {
+                throw runtime;
+            }
+            throw new IOException("预览图生成失败", cause);
+        }
     }
 
     private static int normalizeTargetSize(int targetSize) {
@@ -448,8 +546,8 @@ public class ImageThumbnailService {
             cleanupLock.readLock().lock();
             try {
                 synchronized (lockFor(root, relativePath)) {
-                    result = ensureMetadataLocked(store, root, relativePath, imagePath,
-                            attrs.size(), attrs.lastModifiedTime().toMillis());
+                    result = ensureMetadataLocked(store, imagesDirectory, root, relativePath, imagePath,
+                            attrs.size(), attrs.lastModifiedTime().toMillis(), configuredSize(), 0f);
                 }
             } finally {
                 cleanupLock.readLock().unlock();
@@ -470,15 +568,25 @@ public class ImageThumbnailService {
      * 删除单张图片对应的缩略图元数据与缩略图文件；原图由管理接口删除时调用。
      */
     public void deleteMetadata(String root, String relativePath) {
+        if (!isEnabled() || root == null || relativePath == null) {
+            return;
+        }
         ImageThumbnailMetadataStore store = metadataStore;
-        if (!isEnabled() || store == null || root == null || relativePath == null) {
+        ImageThumbnailMetadataStore previewStore = previewMetadataStore;
+        if (store == null && previewStore == null) {
             return;
         }
         cleanupLock.writeLock().lock();
         try {
             synchronized (lockFor(root, relativePath)) {
-                Optional<Metadata> removed = store.delete(root, relativePath);
-                removed.ifPresent(row -> deleteThumbnailQuietly(row.thumbnailFile()));
+                if (store != null) {
+                    store.delete(root, relativePath).ifPresent(
+                            row -> deleteThumbnailQuietly(imagesDirectory, row.thumbnailFile()));
+                }
+                if (previewStore != null) {
+                    previewStore.delete(root, relativePath).ifPresent(
+                            row -> deleteThumbnailQuietly(previewDirectory, row.thumbnailFile()));
+                }
             }
         } catch (RuntimeException e) {
             log.warn("清理图片缩略图元数据失败: root={}, path={}, reason={}", root, relativePath, e.getMessage());
@@ -491,15 +599,27 @@ public class ImageThumbnailService {
      * 清理某个共享目录下全部图片缩略图元数据与缩略图文件；动态共享目录修改或删除时调用。
      */
     public int deleteByRoot(String root) {
+        if (!isEnabled() || root == null) {
+            return 0;
+        }
         ImageThumbnailMetadataStore store = metadataStore;
-        if (!isEnabled() || store == null || root == null) {
+        ImageThumbnailMetadataStore previewStore = previewMetadataStore;
+        if (store == null && previewStore == null) {
             return 0;
         }
         cleanupLock.writeLock().lock();
         try {
-            List<Metadata> removed = store.deleteByRoot(root);
-            removed.forEach(row -> deleteThumbnailQuietly(row.thumbnailFile()));
-            return removed.size();
+            int removedCount = 0;
+            if (store != null) {
+                List<Metadata> removed = store.deleteByRoot(root);
+                removed.forEach(row -> deleteThumbnailQuietly(imagesDirectory, row.thumbnailFile()));
+                removedCount = removed.size();
+            }
+            if (previewStore != null) {
+                previewStore.deleteByRoot(root).forEach(
+                        row -> deleteThumbnailQuietly(previewDirectory, row.thumbnailFile()));
+            }
+            return removedCount;
         } catch (RuntimeException e) {
             log.warn("按共享目录清理图片缩略图元数据失败: root={}, reason={}", root, e.getMessage());
             return 0;
@@ -555,8 +675,8 @@ public class ImageThumbnailService {
                     try {
                         synchronized (lockFor(rootName, relativePath)) {
                             result = ensureMetadataLocked(
-                                    store, rootName, relativePath, imagePath, attrs.size(),
-                                    attrs.lastModifiedTime().toMillis());
+                                    store, imagesDirectory, rootName, relativePath, imagePath, attrs.size(),
+                                    attrs.lastModifiedTime().toMillis(), configuredSize(), 0f);
                         }
                     } finally {
                         cleanupLock.readLock().unlock();
@@ -594,11 +714,26 @@ public class ImageThumbnailService {
                 for (Metadata row : invalidRows) {
                     Optional<Metadata> removed = store.delete(row.root(), row.relPath());
                     if (removed.isPresent()) {
-                        deleteThumbnailQuietly(removed.get().thumbnailFile());
+                        deleteThumbnailQuietly(imagesDirectory, removed.get().thumbnailFile());
                         cleanedMetadata++;
                     }
                 }
-                cleanedOrphanFiles = deleteOrphanThumbnailFiles(store);
+                cleanedOrphanFiles = deleteOrphanThumbnailFiles(store, imagesDirectory);
+                ImageThumbnailMetadataStore previewStore = previewMetadataStore;
+                if (previewStore != null) {
+                    for (Metadata row : previewStore.findAll()) {
+                        if (seenKeys.contains(key(row.root(), row.relPath()))) {
+                            continue;
+                        }
+                        if (isCurrentImageFile(row.root(), row.relPath())) {
+                            continue;
+                        }
+                        previewStore.delete(row.root(), row.relPath()).ifPresent(removed -> {
+                            deleteThumbnailQuietly(previewDirectory, removed.thumbnailFile());
+                        });
+                    }
+                    cleanedOrphanFiles += deleteOrphanThumbnailFiles(previewStore, previewDirectory);
+                }
             } finally {
                 cleanupLock.writeLock().unlock();
             }
@@ -630,7 +765,35 @@ public class ImageThumbnailService {
                 metadataStore.close();
                 metadataStore = null;
             }
+            if (previewMetadataStore != null) {
+                previewMetadataStore.close();
+                previewMetadataStore = null;
+            }
         }
+    }
+
+    private ImageThumbnailMetadataStore previewStoreOrInitialize() {
+        ImageThumbnailMetadataStore current = previewMetadataStore;
+        if (current != null) {
+            return current;
+        }
+        synchronized (initLock) {
+            if (previewMetadataStore == null) {
+                try {
+                    Files.createDirectories(previewDirectory);
+                } catch (IOException e) {
+                    throw new IllegalStateException("无法创建图片预览目录: " + previewDirectory, e);
+                }
+                previewMetadataStore = new ImageThumbnailMetadataStore(previewMetadataFile,
+                        "file-hub-image-preview-sqlite", ImageThumbnailMetadataStore.PREVIEW_TABLE);
+                log.info("图片大图预览持久化目录初始化完成: directory={}", previewDirectory);
+            }
+            return previewMetadataStore;
+        }
+    }
+
+    private ImageThumbnailMetadataStore metadataStoreOrInitialize() {
+        return storeOrInitialize();
     }
 
     private ImageThumbnailMetadataStore storeOrInitialize() {
@@ -661,11 +824,14 @@ public class ImageThumbnailService {
     }
 
     private EnsureResult ensureMetadataLocked(ImageThumbnailMetadataStore store,
+                                              Path directory,
                                               String root,
                                               String relativePath,
                                               Path imagePath,
                                               long sourceSize,
-                                              long sourceMtime) throws IOException {
+                                              long sourceMtime,
+                                              int targetSize,
+                                              float quality) throws IOException {
         Optional<Metadata> existingOpt = store.find(root, relativePath);
         if (existingOpt.isPresent()) {
             Metadata existing = existingOpt.get();
@@ -673,45 +839,51 @@ public class ImageThumbnailService {
                 if (!existing.ready()) {
                     return new EnsureResult(existing, false);
                 }
-                Path thumbnailFile = resolveThumbnailFile(existing.thumbnailFile());
+                Path thumbnailFile = resolveThumbnailFile(directory, existing.thumbnailFile());
                 if (thumbnailFile != null && Files.isRegularFile(thumbnailFile)) {
                     return new EnsureResult(existing, false);
                 }
             }
         }
-        return generateAndStoreLocked(store, root, relativePath, imagePath,
-                sourceSize, sourceMtime, existingOpt);
+        return generateAndStoreLocked(store, directory, root, relativePath, imagePath,
+                sourceSize, sourceMtime, existingOpt, targetSize, quality);
     }
 
     private EnsureResult generateAndStoreLocked(ImageThumbnailMetadataStore store,
+                                                Path directory,
                                                 String root,
                                                 String relativePath,
                                                 Path imagePath,
                                                 long sourceSize,
                                                 long sourceMtime,
-                                                Optional<Metadata> existingOpt) throws IOException {
-        String thumbnailName = thumbnailFileName(root, relativePath);
-        Path thumbnailFile = imagesDirectory.resolve(thumbnailName);
-        EncodedImage encoded = encodeImageFile(imagePath, configuredSize());
+                                                Optional<Metadata> existingOpt,
+                                                int targetSize,
+                                                float quality) throws IOException {
+        boolean preview = directory == previewDirectory;
+        String thumbnailName = preview
+                ? previewFileName(root, relativePath, targetSize)
+                : thumbnailFileName(root, relativePath);
+        Path thumbnailFile = directory.resolve(thumbnailName);
+        EncodedImage encoded = encodeImageFile(imagePath, targetSize, quality, preview);
         if (encoded == null) {
-            deleteExistingThumbnails(existingOpt, thumbnailName);
-            deleteThumbnailQuietly(thumbnailName);
+            deleteExistingThumbnails(directory, existingOpt, thumbnailName);
+            deleteThumbnailQuietly(directory, thumbnailName);
             Metadata failedRow = new Metadata(root, relativePath, sourceSize, sourceMtime,
                     null, 0, 0, ImageThumbnailMetadataStore.STATUS_FAILED, nextGeneratedAt(existingOpt));
             store.upsert(failedRow);
             return new EnsureResult(failedRow, true);
         }
         try {
-            Files.createDirectories(imagesDirectory);
-            writeAtomically(thumbnailFile, encoded.bytes());
+            Files.createDirectories(directory);
+            writeAtomically(directory, thumbnailFile, encoded.bytes());
             Metadata ready = new Metadata(root, relativePath, sourceSize, sourceMtime,
                     thumbnailName, encoded.width(), encoded.height(),
                     ImageThumbnailMetadataStore.STATUS_READY, nextGeneratedAt(existingOpt));
             store.upsert(ready);
-            deleteExistingThumbnails(existingOpt, thumbnailName);
+            deleteExistingThumbnails(directory, existingOpt, thumbnailName);
             return new EnsureResult(ready, true);
         } catch (IOException | RuntimeException e) {
-            deleteThumbnailQuietly(thumbnailName);
+            deleteThumbnailQuietly(directory, thumbnailName);
             throw e;
         }
     }
@@ -720,7 +892,7 @@ public class ImageThumbnailService {
      * 解码并生成缩略图：先读取原图尺寸，再按目标边长计算采样因子交给 ImageReader 直接降采样解码，
      * 避免把 10MB+ 大图按原始分辨率完整解码进内存（例如 6000x4000 解码后约 96MB，降采样后仅几 MB）。
      */
-    private EncodedImage encodeImageFile(Path imagePath, int targetSize) {
+    private EncodedImage encodeImageFile(Path imagePath, int targetSize, float quality, boolean preview) {
         try (ImageInputStream stream = new FileImageInputStream(imagePath.toFile())) {
             ImageReader reader = null;
             try {
@@ -736,7 +908,13 @@ public class ImageThumbnailService {
                     return null;
                 }
                 int maxDimension = Math.max(width, height);
-                int subsample = Math.max(1, maxDimension / Math.max(1, targetSize * 2));
+                // 缩略图按 2 倍目标边长降采样后再双线性缩小以获得更平滑的结果；
+                // 大图预览目标边长较大（默认 2560），改为按最接近目标尺寸的采样因子降采样，
+                // 使解码位图边长落在目标尺寸的 0.75~1.5 倍以内：既保留接近目标尺寸的清晰度，
+                // 又避免 30~40MB 的超大原图按原始分辨率完整解码进内存（一张 8000x12000 图约 380MB）。
+                int subsample = preview
+                        ? Math.max(1, (int) Math.round((double) maxDimension / Math.max(1, targetSize)))
+                        : Math.max(1, maxDimension / Math.max(1, targetSize * 2));
                 ImageReadParam param = reader.getDefaultReadParam();
                 if (subsample > 1) {
                     param.setSourceSubsampling(subsample, subsample, 0, 0);
@@ -745,7 +923,7 @@ public class ImageThumbnailService {
                 if (source == null || source.getWidth() <= 0 || source.getHeight() <= 0) {
                     return null;
                 }
-                return encodeScaledJpeg(source, targetSize);
+                return encodeScaledJpeg(source, targetSize, quality);
             } finally {
                 if (reader != null) {
                     reader.dispose();
@@ -756,7 +934,7 @@ public class ImageThumbnailService {
         }
     }
 
-    private EncodedImage encodeScaledJpeg(BufferedImage source, int targetSize) throws IOException {
+    private EncodedImage encodeScaledJpeg(BufferedImage source, int targetSize, float quality) throws IOException {
         double scale = Math.min(1.0, (double) targetSize / Math.max(source.getWidth(), source.getHeight()));
         int width = Math.max(1, (int) Math.round(source.getWidth() * scale));
         int height = Math.max(1, (int) Math.round(source.getHeight() * scale));
@@ -772,14 +950,45 @@ public class ImageThumbnailService {
         } finally {
             graphics.dispose();
         }
-        ByteArrayOutputStream output = new ByteArrayOutputStream();
-        if (!ImageIO.write(thumbnail, "jpg", output)) {
+        byte[] bytes = quality > 0f ? encodeJpegWithQuality(thumbnail, quality) : encodeJpegDefault(thumbnail);
+        if (bytes == null) {
             return null;
         }
-        return new EncodedImage(output.toByteArray(), width, height);
+        return new EncodedImage(bytes, width, height);
     }
 
-    private byte[] scaleForRequest(byte[] storedBytes, int storedWidth, int storedHeight, int targetSize) {
+    private static byte[] encodeJpegDefault(BufferedImage image) throws IOException {
+        ByteArrayOutputStream output = new ByteArrayOutputStream();
+        if (!ImageIO.write(image, "jpg", output)) {
+            return null;
+        }
+        return output.toByteArray();
+    }
+
+    private static byte[] encodeJpegWithQuality(BufferedImage image, float quality) throws IOException {
+        Iterator<ImageWriter> writers = ImageIO.getImageWritersByFormatName("jpg");
+        if (!writers.hasNext()) {
+            return encodeJpegDefault(image);
+        }
+        ImageWriter writer = writers.next();
+        ByteArrayOutputStream buffer = new ByteArrayOutputStream();
+        try (ImageOutputStream output = ImageIO.createImageOutputStream(buffer)) {
+            ImageWriteParam param = writer.getDefaultWriteParam();
+            param.setCompressionMode(ImageWriteParam.MODE_EXPLICIT);
+            param.setCompressionQuality(quality);
+            writer.setOutput(output);
+            writer.write(null, new IIOImage(image, null, null), param);
+            output.flush();
+            return buffer.toByteArray();
+        } catch (IOException | RuntimeException e) {
+            return encodeJpegDefault(image);
+        } finally {
+            writer.dispose();
+        }
+    }
+
+    private byte[] scaleForRequest(byte[] storedBytes, int storedWidth, int storedHeight, int targetSize,
+                                   float quality) {
         int maxDimension = Math.max(storedWidth, storedHeight);
         if (targetSize >= maxDimension || maxDimension <= 0) {
             return storedBytes;
@@ -789,7 +998,7 @@ public class ImageThumbnailService {
             if (image == null) {
                 return storedBytes;
             }
-            EncodedImage scaled = encodeScaledJpeg(image, targetSize);
+            EncodedImage scaled = encodeScaledJpeg(image, targetSize, quality);
             return scaled == null ? storedBytes : scaled.bytes();
         } catch (IOException e) {
             return storedBytes;
@@ -803,12 +1012,18 @@ public class ImageThumbnailService {
                 .orElse(now);
     }
 
-    private void deleteExistingThumbnails(Optional<Metadata> existingOpt, String currentThumbnailName) {
+    private void deleteExistingThumbnails(Path directory, Optional<Metadata> existingOpt,
+                                           String currentThumbnailName) {
         existingOpt.ifPresent(existing -> {
             if (existing.thumbnailFile() != null && !existing.thumbnailFile().equals(currentThumbnailName)) {
-                deleteThumbnailQuietly(existing.thumbnailFile());
+                deleteThumbnailQuietly(directory, existing.thumbnailFile());
             }
         });
+    }
+
+    /** 内存变体缓存 key 前缀：缩略图与预览图分别存放在不同目录，文件名可能相同，缓存里需区分。 */
+    private String cacheId(Path directory, String fileName) {
+        return (directory == previewDirectory ? "p:" : "") + fileName;
     }
 
     private int configuredSize() {
@@ -876,8 +1091,8 @@ public class ImageThumbnailService {
         }
     }
 
-    private int deleteOrphanThumbnailFiles(ImageThumbnailMetadataStore store) {
-        if (!Files.isDirectory(imagesDirectory)) {
+    private int deleteOrphanThumbnailFiles(ImageThumbnailMetadataStore store, Path directory) {
+        if (!Files.isDirectory(directory)) {
             return 0;
         }
         Set<String> referenced = store.findAll().stream()
@@ -885,7 +1100,7 @@ public class ImageThumbnailService {
                 .filter(Objects::nonNull)
                 .collect(Collectors.toSet());
         int deleted = 0;
-        try (DirectoryStream<Path> stream = Files.newDirectoryStream(imagesDirectory)) {
+        try (DirectoryStream<Path> stream = Files.newDirectoryStream(directory)) {
             for (Path file : stream) {
                 String name = file.getFileName().toString();
                 if (!Files.isRegularFile(file) || referenced.contains(name)) {
@@ -900,13 +1115,13 @@ public class ImageThumbnailService {
                 }
             }
         } catch (IOException e) {
-            log.warn("列举图片缩略图目录失败: dir={}, reason={}", imagesDirectory, e.getMessage());
+            log.warn("列举图片缩略图目录失败: dir={}, reason={}", directory, e.getMessage());
         }
         return deleted;
     }
 
-    private void writeAtomically(Path target, byte[] bytes) throws IOException {
-        Path temp = Files.createTempFile(imagesDirectory, "thumb-", ".tmp");
+    private void writeAtomically(Path directory, Path target, byte[] bytes) throws IOException {
+        Path temp = Files.createTempFile(directory, "thumb-", ".tmp");
         try {
             Files.write(temp, bytes);
             try {
@@ -919,8 +1134,8 @@ public class ImageThumbnailService {
         }
     }
 
-    private void deleteThumbnailQuietly(String thumbnailName) {
-        Path file = resolveThumbnailFile(thumbnailName);
+    private void deleteThumbnailQuietly(Path directory, String thumbnailName) {
+        Path file = resolveThumbnailFile(directory, thumbnailName);
         if (file == null) {
             return;
         }
@@ -931,12 +1146,12 @@ public class ImageThumbnailService {
         }
     }
 
-    private Path resolveThumbnailFile(String thumbnailName) {
+    private Path resolveThumbnailFile(Path directory, String thumbnailName) {
         if (thumbnailName == null || thumbnailName.isBlank()) {
             return null;
         }
-        Path candidate = imagesDirectory.resolve(thumbnailName).normalize();
-        return candidate.startsWith(imagesDirectory) ? candidate : null;
+        Path candidate = directory.resolve(thumbnailName).normalize();
+        return candidate.startsWith(directory) ? candidate : null;
     }
 
     private Object lockFor(String root, String relativePath) {
@@ -950,6 +1165,10 @@ public class ImageThumbnailService {
 
     private static String thumbnailFileName(String root, String relativePath) {
         return sha256Hex(key(root, relativePath)) + ".jpg";
+    }
+
+    private static String previewFileName(String root, String relativePath, int targetSize) {
+        return sha256Hex(key(root, relativePath) + "|preview|" + targetSize) + ".jpg";
     }
 
     private static String sha256Hex(String value) {

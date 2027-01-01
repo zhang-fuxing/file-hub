@@ -53,6 +53,8 @@ class AdminMediaApiTest {
     private static final Path METADATA_DB = THUMBNAILS.resolve("metadata.db");
     private static final Path IMAGES = THUMBNAILS.resolve("images");
     private static final Path IMAGE_METADATA_DB = THUMBNAILS.resolve("image-metadata.db");
+    private static final Path PREVIEWS = THUMBNAILS.resolve("previews");
+    private static final Path PREVIEW_METADATA_DB = THUMBNAILS.resolve("preview-metadata.db");
     private static final byte[] VIDEO_BYTES = new byte[256];
 
     @LocalServerPort
@@ -78,10 +80,23 @@ class AdminMediaApiTest {
         }
         ImageIO.write(image, "png", ROOT.resolve("photo.png").toFile());
         Files.write(ROOT.resolve("dummy.webp"), new byte[]{1, 2, 3, 4, 5});
+        createNoisyJpeg(ROOT.resolve("big-photo.jpg"), 3200, 1600);
         createTestVideo(ROOT.resolve("video.mp4"));
         Files.copy(ROOT.resolve("video.mp4"), ROOT.resolve("deletable.mp4"));
         createColoredTestVideo(ROOT.resolve("colored.mp4"));
         createColoredTestVideo(ROOT.resolve("refresh-fail.mp4"));
+    }
+
+    /** 生成带随机噪点的大尺寸 JPEG（体积接近真实相机大图，压缩率低）。 */
+    private static void createNoisyJpeg(Path file, int width, int height) throws IOException {
+        BufferedImage image = new BufferedImage(width, height, BufferedImage.TYPE_INT_RGB);
+        java.util.Random random = new java.util.Random(42L);
+        for (int y = 0; y < height; y++) {
+            for (int x = 0; x < width; x++) {
+                image.setRGB(x, y, random.nextInt(0xFFFFFF));
+            }
+        }
+        ImageIO.write(image, "jpg", file.toFile());
     }
 
     private static void createTestVideo(Path file) throws IOException {
@@ -295,6 +310,96 @@ class AdminMediaApiTest {
         assertThat(persisted).isNotNull();
         assertThat(persisted.getWidth()).isEqualTo(200);
         assertThat(persisted.getHeight()).isEqualTo(200);
+    }
+
+    @Test
+    void previewEndpointGeneratesAndCachesScreenSizedVariant() throws Exception {
+        long originalSize = Files.size(ROOT.resolve("big-photo.jpg"));
+        HttpResponse<byte[]> first = getBytes(
+                "/api/admin/files/preview?root=media&path=big-photo.jpg&size=2560", null);
+        assertThat(first.statusCode()).isEqualTo(200);
+        assertThat(first.headers().firstValue("Content-Type")).hasValue("image/jpeg");
+        assertThat(first.headers().firstValue("Cache-Control").orElse("")).contains("max-age=600").contains("private");
+        BufferedImage preview = ImageIO.read(new ByteArrayInputStream(first.body()));
+        assertThat(preview).isNotNull();
+        assertThat(preview.getWidth()).isEqualTo(2560);
+        assertThat(preview.getHeight()).isEqualTo(1280);
+        // 预览图应显著小于 3200x1600 的原图，适合作为查看器/轮播的默认加载源
+        assertThat((long) first.body().length).isLessThan(originalSize);
+
+        Path previewFile = PREVIEWS.resolve(previewFileName("media", "big-photo.jpg", 2560));
+        assertThat(previewFile).exists();
+        BufferedImage persisted = ImageIO.read(previewFile.toFile());
+        assertThat(persisted).isNotNull();
+        assertThat(persisted.getWidth()).isEqualTo(2560);
+        assertThat(previewMetadataString("status", "media", "big-photo.jpg")).isEqualTo("READY");
+        long persistedModified = Files.getLastModifiedTime(previewFile).toMillis();
+
+        HttpResponse<byte[]> second = getBytes(
+                "/api/admin/files/preview?root=media&path=big-photo.jpg&size=2560", null);
+        assertThat(second.statusCode()).isEqualTo(200);
+        assertThat(second.body()).isEqualTo(first.body());
+        // 原图未变化时直接复用已落盘的预览变体，不会重新生成覆盖
+        assertThat(Files.getLastModifiedTime(previewFile).toMillis()).isEqualTo(persistedModified);
+
+        String etag = first.headers().firstValue("ETag").orElseThrow();
+        HttpRequest conditional = HttpRequest.newBuilder(
+                        uri("/api/admin/files/preview?root=media&path=big-photo.jpg&size=2560"))
+                .header("If-None-Match", etag).GET().build();
+        HttpResponse<byte[]> notModified = HTTP.send(conditional, HttpResponse.BodyHandlers.ofByteArray());
+        assertThat(notModified.statusCode()).isEqualTo(304);
+
+        // 请求更小尺寸时由持久化的基准变体缩放返回，不重新生成文件
+        HttpResponse<byte[]> smaller = getBytes(
+                "/api/admin/files/preview?root=media&path=big-photo.jpg&size=640", null);
+        assertThat(smaller.statusCode()).isEqualTo(200);
+        BufferedImage small = ImageIO.read(new ByteArrayInputStream(smaller.body()));
+        assertThat(small).isNotNull();
+        assertThat(small.getWidth()).isEqualTo(640);
+        assertThat(small.getHeight()).isEqualTo(320);
+        assertThat(smaller.body().length).isLessThan(first.body().length);
+        assertThat(Files.getLastModifiedTime(previewFile).toMillis()).isEqualTo(persistedModified);
+    }
+
+    @Test
+    void previewEndpointRejectsUnsupportedAndMissingFiles() throws Exception {
+        HttpResponse<byte[]> unsupported = getBytes(
+                "/api/admin/files/preview?root=media&path=dummy.webp", null);
+        assertThat(unsupported.statusCode()).isEqualTo(400);
+        HttpResponse<byte[]> missing = getBytes(
+                "/api/admin/files/preview?root=media&path=not-exists.jpg", null);
+        assertThat(missing.statusCode()).isEqualTo(404);
+        HttpResponse<byte[]> blankPath = getBytes("/api/admin/files/preview?root=media&path=", null);
+        assertThat(blankPath.statusCode()).isEqualTo(400);
+        assertThat(Files.exists(PREVIEWS.resolve(previewFileName("media", "dummy.webp", 2560)))).isFalse();
+    }
+
+    @Test
+    void deletingImageRemovesPersistedPreviewVariant() throws Exception {
+        Path source = ROOT.resolve("deletable-preview.jpg");
+        BufferedImage image = new BufferedImage(800, 400, BufferedImage.TYPE_INT_RGB);
+        Graphics2D graphics = image.createGraphics();
+        try {
+            graphics.setColor(Color.MAGENTA);
+            graphics.fillRect(0, 0, 800, 400);
+        } finally {
+            graphics.dispose();
+        }
+        ImageIO.write(image, "jpg", source.toFile());
+        HttpResponse<byte[]> preview = getBytes(
+                "/api/admin/files/preview?root=media&path=deletable-preview.jpg&size=2560", null);
+        assertThat(preview.statusCode()).isEqualTo(200);
+        Path previewFile = PREVIEWS.resolve(previewFileName("media", "deletable-preview.jpg", 2560));
+        assertThat(previewFile).exists();
+        assertThat(previewMetadataCount("media", "deletable-preview.jpg")).isEqualTo(1);
+
+        HttpResponse<byte[]> deleted = HTTP.send(HttpRequest.newBuilder(
+                        uri("/api/admin/files?root=media&path=deletable-preview.jpg"))
+                .DELETE().build(), HttpResponse.BodyHandlers.ofByteArray());
+        assertThat(deleted.statusCode()).isEqualTo(204);
+        assertThat(source).doesNotExist();
+        assertThat(previewFile).doesNotExist();
+        assertThat(previewMetadataCount("media", "deletable-preview.jpg")).isZero();
     }
 
     @Test
@@ -649,5 +754,41 @@ class AdminMediaApiTest {
         MessageDigest digest = MessageDigest.getInstance("SHA-256");
         byte[] hash = digest.digest((root + "\u0000" + relPath).getBytes(StandardCharsets.UTF_8));
         return HexFormat.of().formatHex(hash) + ".jpg";
+    }
+
+    private static String previewFileName(String root, String relPath, int previewSize) throws Exception {
+        MessageDigest digest = MessageDigest.getInstance("SHA-256");
+        byte[] hash = digest.digest((root + "\u0000" + relPath + "|preview|" + previewSize)
+                .getBytes(StandardCharsets.UTF_8));
+        return HexFormat.of().formatHex(hash) + ".jpg";
+    }
+
+    private static Connection openPreviewMetadataDb() throws Exception {
+        return DriverManager.getConnection("jdbc:sqlite:" + PREVIEW_METADATA_DB);
+    }
+
+    private static String previewMetadataString(String column, String root, String relPath) throws Exception {
+        try (Connection connection = openPreviewMetadataDb();
+             PreparedStatement statement = connection.prepareStatement(
+                     "SELECT " + column + " FROM image_preview WHERE root = ? AND rel_path = ?")) {
+            statement.setString(1, root);
+            statement.setString(2, relPath);
+            try (ResultSet rs = statement.executeQuery()) {
+                return rs.next() ? rs.getString(1) : null;
+            }
+        }
+    }
+
+    private static int previewMetadataCount(String root, String relPath) throws Exception {
+        try (Connection connection = openPreviewMetadataDb();
+             PreparedStatement statement = connection.prepareStatement(
+                     "SELECT COUNT(*) FROM image_preview WHERE root = ? AND rel_path = ?")) {
+            statement.setString(1, root);
+            statement.setString(2, relPath);
+            try (ResultSet rs = statement.executeQuery()) {
+                assertThat(rs.next()).isTrue();
+                return rs.getInt(1);
+            }
+        }
     }
 }

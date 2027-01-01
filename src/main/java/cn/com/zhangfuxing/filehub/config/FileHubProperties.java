@@ -912,6 +912,8 @@ public class FileHubProperties {
 
         private Folder folder = new Folder();
 
+        private Preview preview = new Preview();
+
         public boolean isEnabled() {
             return enabled;
         }
@@ -982,6 +984,53 @@ public class FileHubProperties {
 
         public void setFolder(Folder folder) {
             this.folder = folder;
+        }
+
+        public Preview getPreview() {
+            return preview;
+        }
+
+        public void setPreview(Preview preview) {
+            this.preview = preview;
+        }
+    }
+
+    /**
+     * 大图预览配置：图片查看器（轮播）按需生成屏幕级大图 JPEG 变体，避免直接下载并解码原图。
+     * 持久化在 thumbnail.directory/previews 下，按原图大小/修改时间自动失效。
+     */
+    public static class Preview {
+
+        private boolean enabled = true;
+
+        /** 预览图最大边长（像素）；客户端请求更大尺寸时按该上限返回 */
+        private int size = 2560;
+
+        /** 预览图 JPEG 压缩质量（0~1） */
+        private float quality = 0.85f;
+
+        public boolean isEnabled() {
+            return enabled;
+        }
+
+        public void setEnabled(boolean enabled) {
+            this.enabled = enabled;
+        }
+
+        public int getSize() {
+            return size;
+        }
+
+        public void setSize(int size) {
+            this.size = size;
+        }
+
+        public float getQuality() {
+            return quality;
+        }
+
+        public void setQuality(float quality) {
+            this.quality = quality;
         }
     }
 

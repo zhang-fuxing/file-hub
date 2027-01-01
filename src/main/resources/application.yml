@@ -260,6 +260,15 @@ file-hub:
       enabled: ${FILE_HUB_THUMBNAIL_FOLDER_ENABLED:false}
       # 是否递归在子目录中查找第一张图片；false 时只检查直接子文件
       recursive: ${FILE_HUB_THUMBNAIL_FOLDER_RECURSIVE:true}
+    # 大图预览（可选）：图片查看器/轮播按需生成屏幕级大图 JPEG 变体并持久化到缩略图目录下的 previews，
+    # 避免查看器直接下载并完整解码 20~40MB 的原图；原图变化时自动失效，默认开启
+    preview:
+      # 是否启用大图预览变体（关闭后接口返回 400，客户端回退加载原图）
+      enabled: ${FILE_HUB_THUMBNAIL_PREVIEW_ENABLED:true}
+      # 预览图最大边长（像素），范围 512~4096；客户端请求更大尺寸时按该上限返回
+      size: ${FILE_HUB_THUMBNAIL_PREVIEW_SIZE:2560}
+      # 预览图 JPEG 压缩质量（0~1）
+      quality: ${FILE_HUB_THUMBNAIL_PREVIEW_QUALITY:0.85}
     # 视频封面抽帧（可选）：默认内置 JCodec（仅 H.264）；启用 ffmpeg 后支持 HEVC/AV1 等
     # 按 priority 顺序依次调用，前一个失败自动尝试下一个
     ffmpeg:

@@ -11,44 +11,76 @@ import java.util.List;
 import java.util.Optional;
 
 /**
- * 图片缩略图元数据的独立 SQLite 存储。
+ * 图片缩略图（以及大图预览变体）元数据的独立 SQLite 存储。
  * <p>
- * 元数据固定保存在缩略图目录下的 image-metadata.db，不依赖 file-hub.store.type；
- * 缩略图文件保存在同目录 images 下，记录原图大小与修改时间用于判断是否过期。
+ * 缩略图元数据固定保存在缩略图目录下的 image-metadata.db（表 image_thumbnail），
+ * 大图预览元数据保存在同目录的 preview-metadata.db（表 image_preview），均不依赖 file-hub.store.type；
+ * 变体文件分别保存在缩略图目录的 images / previews 子目录下，记录原图大小与修改时间用于判断是否过期。
  */
 public class ImageThumbnailMetadataStore implements AutoCloseable {
 
     public static final String STATUS_READY = "READY";
     public static final String STATUS_FAILED = "FAILED";
 
-    private static final String CREATE_TABLE_SQL = """
-            CREATE TABLE IF NOT EXISTS image_thumbnail (
-                root           VARCHAR(128)  NOT NULL,
-                rel_path       VARCHAR(2048) NOT NULL,
-                source_size    BIGINT        NOT NULL,
-                source_mtime   BIGINT        NOT NULL,
-                thumbnail_file VARCHAR(255),
-                width          INTEGER       NOT NULL,
-                height         INTEGER       NOT NULL,
-                status         VARCHAR(16)   NOT NULL,
-                generated_at   BIGINT        NOT NULL,
-                PRIMARY KEY (root, rel_path)
-            )
-            """;
+    public static final String DEFAULT_TABLE = "image_thumbnail";
+    public static final String PREVIEW_TABLE = "image_preview";
 
-    private static final String SELECT_COLUMNS = """
-            SELECT root, rel_path, source_size, source_mtime, thumbnail_file,
-                   width, height, status, generated_at
-            FROM image_thumbnail
-            """;
+    private final String createTableSql;
+    private final String selectColumns;
+    private final String updateSql;
+    private final String insertSql;
+    private final String deleteSql;
+    private final String deleteByRootSql;
+    private final String selectColumnsByRoot;
 
     private final HikariDataSource dataSource;
     private final JdbcTemplate jdbcTemplate;
 
     public ImageThumbnailMetadataStore(Path dbFile) {
+        this(dbFile, "file-hub-image-thumbnail-sqlite", DEFAULT_TABLE);
+    }
+
+    public ImageThumbnailMetadataStore(Path dbFile, String poolName, String tableName) {
+        if (!DEFAULT_TABLE.equals(tableName) && !PREVIEW_TABLE.equals(tableName)) {
+            throw new IllegalArgumentException("不支持的表名: " + tableName);
+        }
+        this.createTableSql = """
+                CREATE TABLE IF NOT EXISTS %s (
+                    root           VARCHAR(128)  NOT NULL,
+                    rel_path       VARCHAR(2048) NOT NULL,
+                    source_size    BIGINT        NOT NULL,
+                    source_mtime   BIGINT        NOT NULL,
+                    thumbnail_file VARCHAR(255),
+                    width          INTEGER       NOT NULL,
+                    height         INTEGER       NOT NULL,
+                    status         VARCHAR(16)   NOT NULL,
+                    generated_at   BIGINT        NOT NULL,
+                    PRIMARY KEY (root, rel_path)
+                )
+                """.formatted(tableName);
+        this.selectColumns = """
+                SELECT root, rel_path, source_size, source_mtime, thumbnail_file,
+                       width, height, status, generated_at
+                FROM %s
+                """.formatted(tableName);
+        this.selectColumnsByRoot = selectColumns + " WHERE root = ?";
+        this.updateSql = """
+                UPDATE %s
+                SET source_size = ?, source_mtime = ?, thumbnail_file = ?,
+                    width = ?, height = ?, status = ?, generated_at = ?
+                WHERE root = ? AND rel_path = ?
+                """.formatted(tableName);
+        this.insertSql = """
+                INSERT INTO %s
+                    (root, rel_path, source_size, source_mtime, thumbnail_file,
+                     width, height, status, generated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """.formatted(tableName);
+        this.deleteSql = "DELETE FROM " + tableName + " WHERE root = ? AND rel_path = ?";
+        this.deleteByRootSql = "DELETE FROM " + tableName + " WHERE root = ?";
         ensureParentDirectory(dbFile);
         HikariConfig config = new HikariConfig();
-        config.setPoolName("file-hub-image-thumbnail-sqlite");
+        config.setPoolName(poolName);
         config.setDriverClassName("org.sqlite.JDBC");
         config.setJdbcUrl("jdbc:sqlite:" + dbFile.toString().replace('\\', '/'));
         // SQLite 单文件写入串行化，元数据读写量很小，单连接可避免 SQLITE_BUSY
@@ -56,39 +88,29 @@ public class ImageThumbnailMetadataStore implements AutoCloseable {
         config.setConnectionTimeout(10_000);
         this.dataSource = new HikariDataSource(config);
         this.jdbcTemplate = new JdbcTemplate(dataSource);
-        this.jdbcTemplate.execute(CREATE_TABLE_SQL);
+        this.jdbcTemplate.execute(createTableSql);
     }
 
     public synchronized Optional<Metadata> find(String root, String relPath) {
         List<Metadata> rows = jdbcTemplate.query(
-                SELECT_COLUMNS + " WHERE root = ? AND rel_path = ?",
+                selectColumns + " WHERE root = ? AND rel_path = ?",
                 (rs, rowNum) -> mapRow(rs), root, relPath);
         return rows.isEmpty() ? Optional.empty() : Optional.of(rows.get(0));
     }
 
     public synchronized List<Metadata> findAll() {
-        return jdbcTemplate.query(SELECT_COLUMNS, (rs, rowNum) -> mapRow(rs));
+        return jdbcTemplate.query(selectColumns, (rs, rowNum) -> mapRow(rs));
     }
 
     public synchronized void upsert(Metadata metadata) {
-        int updated = jdbcTemplate.update("""
-                        UPDATE image_thumbnail
-                        SET source_size = ?, source_mtime = ?, thumbnail_file = ?,
-                            width = ?, height = ?, status = ?, generated_at = ?
-                        WHERE root = ? AND rel_path = ?
-                        """,
+        int updated = jdbcTemplate.update(updateSql,
                 metadata.sourceSize(), metadata.sourceMtime(), metadata.thumbnailFile(),
                 metadata.width(), metadata.height(), metadata.status(), metadata.generatedAt(),
                 metadata.root(), metadata.relPath());
         if (updated > 0) {
             return;
         }
-        jdbcTemplate.update("""
-                        INSERT INTO image_thumbnail
-                            (root, rel_path, source_size, source_mtime, thumbnail_file,
-                             width, height, status, generated_at)
-                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-                        """,
+        jdbcTemplate.update(insertSql,
                 metadata.root(), metadata.relPath(), metadata.sourceSize(), metadata.sourceMtime(),
                 metadata.thumbnailFile(), metadata.width(), metadata.height(), metadata.status(),
                 metadata.generatedAt());
@@ -96,17 +118,15 @@ public class ImageThumbnailMetadataStore implements AutoCloseable {
 
     public synchronized Optional<Metadata> delete(String root, String relPath) {
         Optional<Metadata> existing = find(root, relPath);
-        existing.ifPresent(row -> jdbcTemplate.update(
-                "DELETE FROM image_thumbnail WHERE root = ? AND rel_path = ?", root, relPath));
+        existing.ifPresent(row -> jdbcTemplate.update(deleteSql, root, relPath));
         return existing;
     }
 
     public synchronized List<Metadata> deleteByRoot(String root) {
         List<Metadata> existing = jdbcTemplate.query(
-                SELECT_COLUMNS + " WHERE root = ?",
-                (rs, rowNum) -> mapRow(rs), root);
+                selectColumnsByRoot, (rs, rowNum) -> mapRow(rs), root);
         if (!existing.isEmpty()) {
-            jdbcTemplate.update("DELETE FROM image_thumbnail WHERE root = ?", root);
+            jdbcTemplate.update(deleteByRootSql, root);
         }
         return existing;
     }

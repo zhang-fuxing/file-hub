@@ -576,6 +576,56 @@ public class AdminFileController {
                 .build();
     }
 
+    /**
+     * 大图预览接口：供图片查看器/轮播加载屏幕级大图 JPEG 变体（默认长边 2560、质量 0.85），
+     * 避免客户端直接下载并完整解码 20~40MB 的原图。变体按原图大小/修改时间持久化缓存，
+     * 首次请求时后台降采样生成：等待超时返回 503 + Retry-After（X-Preview-Status: pending）由客户端重试；
+     * 预览功能关闭、格式不支持或图片无法解码时返回 400，由客户端回退加载原图。
+     */
+    @GetMapping("/files/preview")
+    public ResponseEntity<byte[]> preview(
+            @RequestParam String root,
+            @RequestParam String path,
+            @RequestParam(required = false, defaultValue = "2560") int size,
+            @RequestHeader(value = "If-None-Match", required = false) String ifNoneMatch) throws IOException {
+        String rootName = root == null ? "" : root.trim();
+        if (!StringUtils.hasText(rootName) || !StringUtils.hasText(path)) {
+            throw new InvalidDownloadRequestException("root 和 path 不能为空");
+        }
+        if (!imageThumbnailService.isPreviewEnabled()) {
+            throw new InvalidDownloadRequestException("未开启大图预览");
+        }
+        permissionService.requirePath(rootName, path, RootPermission.READ);
+        Path rootPath = rootPathRegistry.rootPath(rootName);
+        Path realPath = rootPathRegistry.resolveExisting(rootName, path);
+        if (!Files.isRegularFile(realPath)) {
+            throw new DownloadLinkNotFoundException("文件不存在");
+        }
+        String fileName = realPath.getFileName().toString();
+        if (!ImageThumbnailService.isSupportedImageFileName(fileName)) {
+            throw new InvalidDownloadRequestException("不支持生成预览图: " + extensionOf(fileName));
+        }
+        String relativePath = rootPathRegistry.relativePath(rootPath, realPath);
+        long fileSize = Files.size(realPath);
+        Instant lastModified = Files.getLastModifiedTime(realPath).toInstant();
+        ImageThumbnailService.ThumbnailLookup lookup =
+                imageThumbnailService.requestPreview(rootName, relativePath, realPath, size);
+        if (lookup.ready()) {
+            ImageThumbnailService.ThumbnailResult result = lookup.result();
+            String cacheKey = "preview|" + rootName + "|" + relativePath + "|" + fileSize + "|"
+                    + lastModified.toEpochMilli() + "|" + size + "|" + result.generatedAt();
+            return jpegResponse(result.bytes(), cacheKey, ifNoneMatch);
+        }
+        if (lookup.status() == ImageThumbnailService.LookupStatus.PENDING) {
+            return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE)
+                    .cacheControl(CacheControl.noStore())
+                    .header("Retry-After", "1")
+                    .header("X-Preview-Status", "pending")
+                    .build();
+        }
+        throw new InvalidDownloadRequestException("无法生成预览图");
+    }
+
     private static ResponseEntity<byte[]> originalFileResponse(Path realPath, String fileName, long fileSize)
             throws IOException {
         return ResponseEntity.ok()
