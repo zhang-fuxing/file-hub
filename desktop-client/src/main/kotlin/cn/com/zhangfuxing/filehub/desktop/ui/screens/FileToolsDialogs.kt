@@ -335,13 +335,18 @@ fun MoveCopyDialog(
     var loadingDirs by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
+    var newFolderVisible by remember { mutableStateOf(false) }
+    var newFolderName by remember { mutableStateOf("") }
+    var creatingFolder by remember { mutableStateOf(false) }
+    var folderError by remember { mutableStateOf<String?>(null) }
     val verb = if (mode == DesktopTransferMode.MOVE) "移动" else "复制"
 
     LaunchedEffect(writableRoots) {
         val preferred = browser.selectedRoot?.takeIf { name -> writableRoots.any { it.name == name } }
         if (targetRoot.isBlank() || writableRoots.none { it.name == targetRoot }) {
             targetRoot = preferred ?: writableRoots.firstOrNull()?.name ?: ""
-            targetPath = ""
+            // 默认定位到当前浏览目录，减少手动逐级进入
+            targetPath = if (preferred != null && browser.scope != "all") browser.path else ""
         }
     }
     LaunchedEffect(targetRoot, targetPath) {
@@ -404,6 +409,8 @@ fun MoveCopyDialog(
                                         targetRoot = root.name
                                         targetPath = ""
                                         error = null
+                                        newFolderVisible = false
+                                        folderError = null
                                     }
                                 },
                                 label = root.name,
@@ -413,19 +420,93 @@ fun MoveCopyDialog(
                     }
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(
-                            "目标：$targetRoot/${if (targetPath.isBlank()) "" else targetPath}",
+                            "目标：$targetRoot/${if (targetPath.isBlank()) "（根目录）" else targetPath}",
                             style = MaterialTheme.typography.labelMedium,
                             color = MaterialTheme.colorScheme.primary,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f)
                         )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
                         if (targetPath.isNotBlank()) {
                             TextButton(
-                                onClick = { targetPath = parentPath(targetPath) },
-                                enabled = !busy,
+                                onClick = {
+                                    targetPath = parentPath(targetPath)
+                                    newFolderVisible = false
+                                    folderError = null
+                                    error = null
+                                },
+                                enabled = !busy && !creatingFolder,
                                 contentPadding = PaddingValues(horizontal = 8.dp)
                             ) { Text("返回上级") }
+                        }
+                        TextButton(
+                            onClick = {
+                                newFolderVisible = !newFolderVisible
+                                newFolderName = ""
+                                folderError = null
+                            },
+                            enabled = !busy && !creatingFolder,
+                            contentPadding = PaddingValues(horizontal = 8.dp)
+                        ) { Text(if (newFolderVisible) "收起新建" else "新建文件夹") }
+                    }
+                    if (newFolderVisible) {
+                        OutlinedTextField(
+                            value = newFolderName,
+                            onValueChange = {
+                                newFolderName = it
+                                folderError = null
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                            singleLine = true,
+                            enabled = !creatingFolder && !busy,
+                            placeholder = { Text("新文件夹名称", style = MaterialTheme.typography.bodySmall) },
+                            textStyle = MaterialTheme.typography.bodyMedium
+                        )
+                        if (!folderError.isNullOrBlank()) {
+                            Text(
+                                folderError ?: "",
+                                color = MaterialTheme.colorScheme.error,
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            TextButton(
+                                onClick = {
+                                    newFolderVisible = false
+                                    newFolderName = ""
+                                    folderError = null
+                                },
+                                enabled = !creatingFolder
+                            ) { Text("取消") }
+                            Button(
+                                enabled = !creatingFolder && !busy && newFolderName.isNotBlank(),
+                                onClick = {
+                                    val name = newFolderName.trim()
+                                    creatingFolder = true
+                                    folderError = null
+                                    scope.launch {
+                                        val result = state.createDirectoryAt(targetRoot, targetPath, name)
+                                        creatingFolder = false
+                                        result.onSuccess {
+                                            newFolderVisible = false
+                                            newFolderName = ""
+                                            folderError = null
+                                            targetPath = if (targetPath.isBlank()) name else "$targetPath/$name"
+                                            error = null
+                                        }.onFailure { folderError = it.message ?: "创建文件夹失败" }
+                                    }
+                                }
+                            ) { Text(if (creatingFolder) "创建中…" else "创建") }
                         }
                     }
                     Card(
@@ -455,6 +536,8 @@ fun MoveCopyDialog(
                                             .clickable(enabled = !busy) {
                                                 targetPath = dir.path
                                                 error = null
+                                                newFolderVisible = false
+                                                folderError = null
                                             }
                                             .padding(horizontal = 12.dp, vertical = 8.dp),
                                         verticalAlignment = Alignment.CenterVertically

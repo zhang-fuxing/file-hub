@@ -2106,25 +2106,153 @@ async function pollExtractTask(token) {
   extractPollTimer = setTimeout(() => { pollExtractTask(token) }, 400)
 }
 
-// 移动 / 复制
+// 移动 / 复制（目录选择器：打开时定位到当前目录，可进入子目录或直接新建文件夹）
 const moveCopyDialog = reactive({
-  visible: false, mode: 'move', items: [], targetRoot: '', targetPath: '', busy: false, error: ''
+  visible: false, mode: 'move', items: [], targetRoot: '', targetPath: '',
+  busy: false, error: '',
+  directories: [], loading: false, loadError: '', loadToken: 0, hasMoreDirectories: false,
+  newFolderVisible: false, newFolderName: '', newFolderError: '', creatingFolder: false
 })
+const moveCopyNewFolderInput = ref(null)
+const moveCopySegments = computed(() => (moveCopyDialog.targetPath ? moveCopyDialog.targetPath.split('/').filter(Boolean) : []))
+const moveCopySelectionKeys = computed(() => new Set(moveCopyDialog.items.map((item) => `${item.root}\u0000${item.path}`)))
+const moveCopyTargetLabel = computed(() => {
+  const root = moveCopyDialog.targetRoot || ''
+  return moveCopyDialog.targetPath ? `${root}:/${moveCopyDialog.targetPath}` : `${root}:/（根目录）`
+})
+
+function moveCopyIsSelected(entry) {
+  return moveCopySelectionKeys.value.has(`${moveCopyDialog.targetRoot}\u0000${entry.path}`)
+}
 
 function openMoveCopy(mode) {
   if (!selectedEntries.value.length) return
   moveCopyDialog.mode = mode
   moveCopyDialog.items = selectedEntries.value.map((entry) => ({ root: entryRoot(entry), path: entry.path }))
   moveCopyDialog.targetRoot = currentRoot.value || (roots.value[0]?.name || '')
-  moveCopyDialog.targetPath = ''
+  moveCopyDialog.targetPath = currentRoot.value ? currentPath.value : ''
   moveCopyDialog.busy = false
   moveCopyDialog.error = ''
+  moveCopyDialog.directories = []
+  moveCopyDialog.loading = false
+  moveCopyDialog.loadError = ''
+  moveCopyDialog.hasMoreDirectories = false
+  moveCopyDialog.newFolderVisible = false
+  moveCopyDialog.newFolderName = ''
+  moveCopyDialog.newFolderError = ''
+  moveCopyDialog.creatingFolder = false
   moveCopyDialog.visible = true
+  loadMoveCopyDirectories()
 }
 
 function closeMoveCopy() {
   if (moveCopyDialog.busy) return
   moveCopyDialog.visible = false
+  moveCopyDialog.loadToken++
+}
+
+async function loadMoveCopyDirectories() {
+  if (!moveCopyDialog.targetRoot) return
+  const token = ++moveCopyDialog.loadToken
+  moveCopyDialog.loading = true
+  moveCopyDialog.loadError = ''
+  try {
+    const data = await adminApi.browse({
+      root: moveCopyDialog.targetRoot,
+      path: moveCopyDialog.targetPath,
+      fileType: 'directory',
+      sort: 'name',
+      order: 'asc',
+      page: 0,
+      size: 500
+    })
+    if (token !== moveCopyDialog.loadToken) return
+    if (typeof data.path === 'string') moveCopyDialog.targetPath = data.path
+    moveCopyDialog.directories = Array.isArray(data.entries)
+      ? data.entries.filter((entry) => entry.type === 'directory')
+      : []
+    moveCopyDialog.hasMoreDirectories = Boolean(data.hasMore)
+  } catch (error) {
+    if (token !== moveCopyDialog.loadToken) return
+    moveCopyDialog.directories = []
+    moveCopyDialog.loadError = error.message || '加载文件夹失败'
+  } finally {
+    if (token === moveCopyDialog.loadToken) moveCopyDialog.loading = false
+  }
+}
+
+function moveCopyEnterPath(path) {
+  if (moveCopyDialog.busy || moveCopyDialog.loading) return
+  moveCopyDialog.targetPath = path
+  moveCopyDialog.error = ''
+  moveCopyDialog.newFolderVisible = false
+  moveCopyDialog.newFolderError = ''
+  loadMoveCopyDirectories()
+}
+
+function openMoveCopyDirectory(entry) {
+  if (moveCopyIsSelected(entry)) return
+  moveCopyEnterPath(entry.path)
+}
+
+function moveCopyGoUp() {
+  if (!moveCopySegments.value.length) return
+  const segments = moveCopySegments.value.slice(0, -1)
+  moveCopyEnterPath(segments.join('/'))
+}
+
+function moveCopySelectRoot(rootName) {
+  if (moveCopyDialog.busy || !rootName || rootName === moveCopyDialog.targetRoot) return
+  moveCopyDialog.targetRoot = rootName
+  moveCopyDialog.targetPath = ''
+  moveCopyDialog.error = ''
+  moveCopyDialog.newFolderVisible = false
+  moveCopyDialog.newFolderError = ''
+  loadMoveCopyDirectories()
+}
+
+function startMoveCopyNewFolder() {
+  if (moveCopyDialog.busy) return
+  moveCopyDialog.newFolderVisible = true
+  moveCopyDialog.newFolderName = ''
+  moveCopyDialog.newFolderError = ''
+  nextTick(() => {
+    if (moveCopyNewFolderInput.value) moveCopyNewFolderInput.value.focus()
+  })
+}
+
+function cancelMoveCopyNewFolder() {
+  if (moveCopyDialog.creatingFolder) return
+  moveCopyDialog.newFolderVisible = false
+  moveCopyDialog.newFolderName = ''
+  moveCopyDialog.newFolderError = ''
+}
+
+async function createMoveCopyFolder() {
+  if (moveCopyDialog.creatingFolder) return
+  const name = moveCopyDialog.newFolderName.trim()
+  if (!name) {
+    moveCopyDialog.newFolderError = '请输入文件夹名称'
+    return
+  }
+  if (name === '.' || name === '..' || name.includes('/') || name.includes('\\')) {
+    moveCopyDialog.newFolderError = '文件夹名称不能包含路径分隔符，也不能是 . 或 ..'
+    return
+  }
+  moveCopyDialog.creatingFolder = true
+  moveCopyDialog.newFolderError = ''
+  const createdPath = joinPath(moveCopyDialog.targetPath, name)
+  try {
+    await adminApi.createDirectory(moveCopyDialog.targetRoot, createdPath)
+    moveCopyDialog.newFolderVisible = false
+    moveCopyDialog.newFolderName = ''
+    moveCopyDialog.targetPath = createdPath
+    await loadMoveCopyDirectories()
+  } catch (error) {
+    moveCopyDialog.newFolderError = error.message || '创建文件夹失败'
+  } finally {
+    moveCopyDialog.creatingFolder = false
+  }
 }
 
 async function submitMoveCopy() {
@@ -2142,6 +2270,7 @@ async function submitMoveCopy() {
     const ok = result?.completed?.length || 0
     const failed = result?.failed || []
     moveCopyDialog.visible = false
+    moveCopyDialog.loadToken++
     selectMode.value = false
     clearSelection()
     if (failed.length) {
@@ -4186,34 +4315,113 @@ onBeforeUnmount(() => {
 
     <!-- 移动 / 复制 -->
     <div v-if="moveCopyDialog.visible" class="modal-backdrop" @click.self="closeMoveCopy">
-      <div class="modal-card" role="dialog" aria-modal="true" :aria-label="moveCopyDialog.mode === 'move' ? '移动到' : '复制到'">
+      <div class="modal-card move-copy-modal" role="dialog" aria-modal="true" :aria-label="moveCopyDialog.mode === 'move' ? '移动到' : '复制到'">
         <div class="modal-head">
           <h3>{{ moveCopyDialog.mode === 'move' ? '移动到…' : '复制到…' }}</h3>
           <button class="icon-btn" title="关闭" @click="closeMoveCopy"><AppIcon name="close" :size="18" /></button>
         </div>
-        <div class="modal-body">
-          <p class="form-hint">已选择 {{ moveCopyDialog.items.length }} 项，将{{ moveCopyDialog.mode === 'move' ? '移动' : '复制' }}到以下共享目录的目标文件夹（目标文件夹需已存在）。</p>
-          <label for="move-target-root">目标共享目录</label>
-          <select id="move-target-root" v-model="moveCopyDialog.targetRoot" class="text-input" :disabled="moveCopyDialog.busy">
-            <option v-for="root in roots" :key="root.name" :value="root.name">{{ root.name }}</option>
-          </select>
-          <label for="move-target-path">目标文件夹（留空表示共享目录根目录）</label>
-          <input
-            id="move-target-path"
-            v-model="moveCopyDialog.targetPath"
-            class="text-input"
-            type="text"
-            placeholder="例如：docs/2026"
-            autocomplete="off"
-            :disabled="moveCopyDialog.busy"
-            @keyup.enter="submitMoveCopy"
-          />
+        <div class="modal-body move-copy-body">
+          <p class="form-hint">已选择 {{ moveCopyDialog.items.length }} 项，选择目标文件夹后确认；可直接进入子文件夹，或在当前位置新建文件夹。</p>
+          <div class="move-copy-toolbar">
+            <select
+              class="text-input move-copy-root"
+              :value="moveCopyDialog.targetRoot"
+              :disabled="moveCopyDialog.busy || roots.length <= 1"
+              aria-label="目标共享目录"
+              @change="moveCopySelectRoot($event.target.value)"
+            >
+              <option v-for="root in roots" :key="root.name" :value="root.name">{{ root.name }}</option>
+            </select>
+            <button
+              class="btn ghost move-copy-new-btn"
+              type="button"
+              :disabled="moveCopyDialog.busy || moveCopyDialog.creatingFolder"
+              @click="startMoveCopyNewFolder"
+            >
+              <AppIcon name="folderPlus" :size="16" /><span>新建文件夹</span>
+            </button>
+          </div>
+          <div class="move-copy-path" aria-label="当前目标路径">
+            <button
+              class="move-copy-up"
+              type="button"
+              :disabled="!moveCopySegments.length || moveCopyDialog.busy || moveCopyDialog.loading"
+              title="上一级"
+              @click="moveCopyGoUp"
+            >
+              <AppIcon name="chevronLeft" :size="15" /><span>上一级</span>
+            </button>
+            <div class="move-copy-crumbs">
+              <button
+                class="move-copy-crumb"
+                type="button"
+                :disabled="moveCopyDialog.busy || moveCopyDialog.loading"
+                @click="moveCopyEnterPath('')"
+              >{{ moveCopyDialog.targetRoot }}</button>
+              <template v-for="(segment, index) in moveCopySegments" :key="index">
+                <span class="move-copy-crumb-sep">/</span>
+                <button
+                  class="move-copy-crumb"
+                  type="button"
+                  :disabled="moveCopyDialog.busy || moveCopyDialog.loading"
+                  @click="moveCopyEnterPath(moveCopySegments.slice(0, index + 1).join('/'))"
+                >{{ segment }}</button>
+              </template>
+            </div>
+          </div>
+          <div class="move-copy-list" aria-label="子文件夹">
+            <div v-if="moveCopyDialog.newFolderVisible" class="move-copy-new-row">
+              <input
+                ref="moveCopyNewFolderInput"
+                v-model="moveCopyDialog.newFolderName"
+                class="text-input"
+                type="text"
+                placeholder="新文件夹名称"
+                autocomplete="off"
+                :disabled="moveCopyDialog.creatingFolder"
+                @keyup.enter.stop="createMoveCopyFolder"
+                @keyup.esc.stop="cancelMoveCopyNewFolder"
+              />
+              <button
+                class="btn primary"
+                type="button"
+                :disabled="moveCopyDialog.creatingFolder || !moveCopyDialog.newFolderName.trim()"
+                @click="createMoveCopyFolder"
+              >{{ moveCopyDialog.creatingFolder ? '创建中…' : '创建' }}</button>
+              <button class="btn ghost" type="button" :disabled="moveCopyDialog.creatingFolder" @click="cancelMoveCopyNewFolder">取消</button>
+            </div>
+            <p v-if="moveCopyDialog.newFolderError" class="form-error">{{ moveCopyDialog.newFolderError }}</p>
+            <div v-if="moveCopyDialog.loading" class="move-copy-empty">加载中…</div>
+            <div v-else-if="moveCopyDialog.loadError" class="move-copy-empty move-copy-empty-error">
+              <span>{{ moveCopyDialog.loadError }}</span>
+              <button class="btn ghost" type="button" @click="loadMoveCopyDirectories">重试</button>
+            </div>
+            <div v-else-if="!moveCopyDialog.directories.length" class="move-copy-empty">当前文件夹没有子文件夹，可直接确认</div>
+            <template v-else>
+              <button
+                v-for="entry in moveCopyDialog.directories"
+                :key="entry.path"
+                class="move-copy-item"
+                type="button"
+                :disabled="moveCopyDialog.busy || moveCopyIsSelected(entry)"
+                :title="moveCopyIsSelected(entry) ? '已选中的文件夹不能作为目标（不能移动到自身或其子文件夹）' : `进入 ${entry.name}`"
+                @click="openMoveCopyDirectory(entry)"
+              >
+                <AppIcon name="folder" :size="17" />
+                <span class="move-copy-item-name">{{ entry.name }}</span>
+                <span v-if="moveCopyIsSelected(entry)" class="move-copy-item-tag">已选中</span>
+                <AppIcon name="chevronRight" :size="15" />
+              </button>
+              <p v-if="moveCopyDialog.hasMoreDirectories" class="form-hint">文件夹较多，仅显示前 500 个，可进入子文件夹或新建文件夹。</p>
+            </template>
+          </div>
+          <p class="form-hint">将{{ moveCopyDialog.mode === 'move' ? '移动' : '复制' }}到：<strong class="move-copy-target">{{ moveCopyTargetLabel }}</strong></p>
           <p v-if="moveCopyDialog.error" class="form-error">{{ moveCopyDialog.error }}</p>
         </div>
         <div class="modal-actions">
           <button class="btn ghost" :disabled="moveCopyDialog.busy" @click="closeMoveCopy">取消</button>
-          <button class="btn primary" :disabled="moveCopyDialog.busy" @click="submitMoveCopy">
-            {{ moveCopyDialog.busy ? '处理中…' : (moveCopyDialog.mode === 'move' ? `移动 ${moveCopyDialog.items.length} 项` : `复制 ${moveCopyDialog.items.length} 项`) }}
+          <button class="btn primary" :disabled="moveCopyDialog.busy || moveCopyDialog.loading" @click="submitMoveCopy">
+            {{ moveCopyDialog.busy ? '处理中…' : (moveCopyDialog.mode === 'move' ? `移动 ${moveCopyDialog.items.length} 项到这里` : `复制 ${moveCopyDialog.items.length} 项到这里`) }}
           </button>
         </div>
       </div>

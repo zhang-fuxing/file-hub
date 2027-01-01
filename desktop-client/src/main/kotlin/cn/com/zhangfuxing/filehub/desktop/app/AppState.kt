@@ -1227,6 +1227,34 @@ class AppState(
         return result
     }
 
+    /** 在指定共享目录的目标路径下新建文件夹（供移动/复制弹窗使用）。 */
+    suspend fun createDirectoryAt(root: String, path: String, name: String): Result<Unit> {
+        val trimmed = name.trim()
+        if (trimmed.isEmpty() || trimmed == "." || trimmed == ".." || trimmed.contains('/') || trimmed.contains('\\')) {
+            return Result.failure(IllegalArgumentException("文件夹名称不能为空，且不能包含路径分隔符"))
+        }
+        if (root.isBlank()) {
+            return Result.failure(IllegalStateException("请选择目标共享目录"))
+        }
+        if (!canWriteRoot(root)) {
+            return Result.failure(ApiException(403, "当前共享目录没有写入权限"))
+        }
+        val result = runCatching {
+            apiCall {
+                createDirectory(CreateDirectoryRequest(root, joinPath(path, trimmed)))
+            }
+            Unit
+        }.fold(
+            onSuccess = { Result.success(it) },
+            onFailure = { Result.failure(mapFailure(it)) }
+        )
+        if (result.isSuccess) {
+            postMessage("已创建文件夹：$trimmed")
+            if (_browser.value.selectedRoot == root) reload()
+        }
+        return result
+    }
+
     suspend fun deleteFile(entry: FileEntry, recursive: Boolean = false): Result<Unit> {
         if (!canDeleteEntry(entry)) {
             return Result.failure(ApiException(403, "当前共享目录没有删除权限"))

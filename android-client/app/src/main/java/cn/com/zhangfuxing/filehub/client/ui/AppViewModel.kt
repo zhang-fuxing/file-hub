@@ -1430,6 +1430,39 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    /** 在指定共享目录的目标路径下新建文件夹（供移动/复制弹窗使用）。 */
+    fun createDirectoryAt(root: String, path: String, name: String, onResult: (Result<Unit>) -> Unit) {
+        val trimmed = name.trim()
+        if (trimmed.isEmpty() || trimmed == "." || trimmed == ".." || trimmed.contains('/') || trimmed.contains('\\')) {
+            onResult(Result.failure(IllegalArgumentException("文件夹名称不能为空，且不能包含路径分隔符")))
+            return
+        }
+        if (root.isBlank()) {
+            onResult(Result.failure(IllegalStateException("请选择目标共享目录")))
+            return
+        }
+        if (!canWriteRoot(root)) {
+            onResult(Result.failure(ApiException(403, "当前共享目录没有写入权限")))
+            return
+        }
+        viewModelScope.launch {
+            val result = runCatching {
+                apiCall {
+                    createDirectory(CreateDirectoryRequest(root, joinPath(path, trimmed)))
+                }
+                Unit
+            }.fold(
+                onSuccess = { Result.success(it) },
+                onFailure = { Result.failure(mapFailure(it)) }
+            )
+            if (result.isSuccess) {
+                postMessage("已创建文件夹：$trimmed")
+                if (_browser.value.selectedRoot == root) reload()
+            }
+            onResult(result)
+        }
+    }
+
     fun deleteFile(entry: FileEntry, recursive: Boolean = false, onResult: (Result<Unit>) -> Unit) {
         if (!canDeleteEntry(entry)) {
             onResult(Result.failure(ApiException(403, "当前共享目录没有删除权限")))
