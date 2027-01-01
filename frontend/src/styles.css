@@ -1576,6 +1576,31 @@ button {
   background: #22c55e;
 }
 
+.progress-bar.indeterminate {
+  width: 35%;
+  animation: extract-progress-indeterminate 1.1s ease-in-out infinite;
+}
+
+@keyframes extract-progress-indeterminate {
+  0% {
+    margin-left: -35%;
+  }
+  100% {
+    margin-left: 100%;
+  }
+}
+
+.extract-progress {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 10px 0 4px;
+}
+
+.extract-progress .form-hint {
+  margin: 0;
+}
+
 .progress-bar.error {
   background: #ef4444;
 }

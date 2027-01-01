@@ -288,6 +288,23 @@ data class ExtractResult(
 )
 
 @Serializable
+data class ExtractTaskView(
+    val taskId: String = "",
+    val state: String = "",
+    val root: String = "",
+    val sourcePath: String = "",
+    val targetName: String = "",
+    val totalEntries: Long = 0L,
+    val processedEntries: Long = 0L,
+    val totalBytes: Long = 0L,
+    val processedBytes: Long = 0L,
+    val percent: Int = 0,
+    val elapsedMillis: Long = 0L,
+    val result: ExtractResult? = null,
+    val error: String? = null
+)
+
+@Serializable
 data class OperationCompletedItem(
     val root: String = "",
     val path: String = "",

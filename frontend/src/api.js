@@ -279,6 +279,17 @@ export const adminApi = {
       body: JSON.stringify(payload)
     })
   },
+  startExtractTask(root, path, password = '') {
+    const payload = password ? { root, path, password } : { root, path }
+    return request('files/extract/tasks', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    })
+  },
+  getExtractTask(taskId) {
+    return request(`files/extract/tasks/${encodeURIComponent(taskId)}`)
+  },
 
   async archiveEntries(items) {
     const response = await fetch(`${API_ROOT}files/archive`, {

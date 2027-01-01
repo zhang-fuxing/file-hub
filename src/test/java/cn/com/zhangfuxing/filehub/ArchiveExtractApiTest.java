@@ -211,10 +211,104 @@ class ArchiveExtractApiTest {
         assertThat(wrong.statusCode()).isEqualTo(400);
         assertThat(wrong.body()).contains("密码");
 
-        HttpResponse<String> right = extract("rootA", "t8/secret.zip", "secret");
-        assertThat(right.statusCode()).isEqualTo(200);
-        assertThat(right.body()).contains("\"engine\":\"7z\"");
+        HttpResponse<String> started = startExtractTask("rootA", "t8/secret.zip", "secret");
+        assertThat(started.statusCode()).isEqualTo(200);
+        String body = awaitExtractTask(extractJson(started.body(), "taskId"), "SUCCESS");
+        assertThat(body).contains("\"state\":\"SUCCESS\"");
+        assertThat(body).contains("\"engine\":\"7z\"");
+        assertThat(body).contains("\"percent\":100");
+        assertThat(body).contains("\"totalEntries\":1");
         assertThat(Files.readString(ROOT_A.resolve("t8/secret/secret.txt"))).isEqualTo("top-secret");
+    }
+
+    @Test
+    void asyncExtractTaskReportsProgressAndCompletes() throws Exception {
+        Map<String, String> entries = new LinkedHashMap<>();
+        entries.put("a.txt", "alpha");
+        entries.put("sub/b.txt", "beta");
+        writeZip(ROOT_A.resolve("t9/async.zip"), entries);
+
+        HttpResponse<String> started = startExtractTask("rootA", "t9/async.zip", null);
+        assertThat(started.statusCode()).isEqualTo(200);
+        assertThat(started.body()).contains("\"state\":");
+        String taskId = extractJson(started.body(), "taskId");
+        assertThat(taskId).isNotBlank();
+
+        String finalBody = awaitExtractTask(taskId, "SUCCESS");
+        assertThat(finalBody).contains("\"state\":\"SUCCESS\"");
+        assertThat(finalBody).contains("\"percent\":100");
+        assertThat(finalBody).contains("\"processedBytes\":");
+        assertThat(finalBody).contains("\"totalBytes\":");
+        assertThat(finalBody).contains("\"elapsedMillis\":");
+        assertThat(finalBody).contains("\"targetName\":\"async\"");
+        assertThat(finalBody).contains("\"targetPath\":\"t9/async\"");
+        assertThat(finalBody).contains("\"fileCount\":2");
+        assertThat(finalBody).contains("\"engine\":\"java\"");
+        assertThat(Files.readString(ROOT_A.resolve("t9/async/a.txt"))).isEqualTo("alpha");
+        assertThat(Files.readString(ROOT_A.resolve("t9/async/sub/b.txt"))).isEqualTo("beta");
+    }
+
+    @Test
+    void asyncExtractTaskFailureIsReported() throws Exception {
+        Map<String, String> entries = new LinkedHashMap<>();
+        entries.put("../evil.txt", "evil");
+        writeZip(ROOT_A.resolve("t10/bad.zip"), entries);
+
+        HttpResponse<String> started = startExtractTask("rootA", "t10/bad.zip", null);
+        assertThat(started.statusCode()).isEqualTo(200);
+        String taskId = extractJson(started.body(), "taskId");
+
+        String finalBody = awaitExtractTask(taskId, "FAILED");
+        assertThat(finalBody).contains("\"state\":\"FAILED\"");
+        assertThat(finalBody).contains("非法路径");
+        assertThat(Files.exists(ROOT_A.resolve("t10/bad"))).isFalse();
+    }
+
+    @Test
+    void unknownExtractTaskReturns404() throws Exception {
+        HttpResponse<String> response = HTTP.send(
+                HttpRequest.newBuilder(uri("/api/admin/files/extract/tasks/not-exist"))
+                        .timeout(Duration.ofSeconds(10)).GET().build(),
+                HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+        assertThat(response.statusCode()).isEqualTo(404);
+    }
+
+    private HttpResponse<String> startExtractTask(String root, String path, String password) throws Exception {
+        String json = "{\"root\":\"" + root + "\",\"path\":\"" + path + "\""
+                + (password == null ? "" : ",\"password\":\"" + password + "\"") + "}";
+        HttpRequest request = HttpRequest.newBuilder(uri("/api/admin/files/extract/tasks"))
+                .timeout(Duration.ofSeconds(30))
+                .header("Content-Type", "application/json")
+                .POST(HttpRequest.BodyPublishers.ofString(json, StandardCharsets.UTF_8))
+                .build();
+        return HTTP.send(request, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+    }
+
+    private String awaitExtractTask(String taskId, String expectedState) throws Exception {
+        long deadline = System.currentTimeMillis() + 20_000;
+        String body = "";
+        while (System.currentTimeMillis() < deadline) {
+            HttpResponse<String> response = HTTP.send(
+                    HttpRequest.newBuilder(uri("/api/admin/files/extract/tasks/" + taskId))
+                            .timeout(Duration.ofSeconds(10)).GET().build(),
+                    HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+            assertThat(response.statusCode()).isEqualTo(200);
+            body = response.body();
+            if (body.contains("\"state\":\"" + expectedState + "\"") || body.contains("\"state\":\"FAILED\"")) {
+                return body;
+            }
+            Thread.sleep(30);
+        }
+        return body;
+    }
+
+    private static String extractJson(String json, String field) {
+        String marker = "\"" + field + "\":\"";
+        int start = json.indexOf(marker);
+        assertThat(start).isGreaterThanOrEqualTo(0);
+        int valueStart = start + marker.length();
+        int end = json.indexOf('"', valueStart);
+        return json.substring(valueStart, end);
     }
 
     private HttpResponse<String> extract(String root, String path, String password) throws Exception {

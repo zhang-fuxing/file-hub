@@ -1339,15 +1339,15 @@ fun BrowserScreen(
 
     extractTarget?.let { target ->
         ExtractArchiveDialog(
+            viewModel = viewModel,
             entry = target,
-            onDismiss = { extractTarget = null },
-            onConfirm = { password, resultCallback ->
-                viewModel.extractArchive(target, password) { result ->
-                    resultCallback(result)
-                    if (result.isSuccess) {
-                        extractTarget = null
-                    }
-                }
+            onDismiss = {
+                viewModel.clearExtractProgress()
+                extractTarget = null
+            },
+            onDone = {
+                viewModel.clearExtractProgress()
+                extractTarget = null
             }
         )
     }

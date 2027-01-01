@@ -30,6 +30,7 @@ import org.springframework.http.ResponseEntity;
 import org.springframework.util.StringUtils;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestHeader;
@@ -241,6 +242,38 @@ public class AdminFileController {
         auditService.record("FILE_EXTRACT", request.root(), request.path(), result.targetPath(),
                 AuditService.SUCCESS, "files=" + result.fileCount() + ",engine=" + result.engine());
         return result;
+    }
+
+    /**
+     * 启动后台解压任务（立即返回任务快照，客户端轮询进度与结果）。
+     */
+    @PostMapping("/files/extract/tasks")
+    public ArchiveExtractService.ExtractTaskView startExtractTask(@RequestBody ExtractRequest request) {
+        if (request == null) {
+            throw new InvalidDownloadRequestException("请求体不能为空");
+        }
+        permissionService.requirePath(request.root(), request.path(), RootPermission.READ);
+        permissionService.requirePath(request.root(), parentPath(request.path()), RootPermission.WRITE);
+        AuditService.DeferredAudit audit = auditService.defer();
+        return archiveExtractService.startTask(request.root(), request.path(), request.password(),
+                result -> audit.record("FILE_EXTRACT", request.root(), request.path(), result.targetPath(),
+                        AuditService.SUCCESS, "files=" + result.fileCount() + ",engine=" + result.engine()),
+                error -> audit.record("FILE_EXTRACT", request.root(), request.path(), "",
+                        AuditService.FAILURE, "error=" + error));
+    }
+
+    /**
+     * 查询后台解压任务进度/结果；需与起始请求相同的 READ/WRITE 权限。
+     */
+    @GetMapping("/files/extract/tasks/{taskId}")
+    public ArchiveExtractService.ExtractTaskView extractTask(@PathVariable String taskId) {
+        ArchiveExtractService.ExtractTaskView view = archiveExtractService.getTaskView(taskId);
+        if (view == null) {
+            throw new DownloadLinkNotFoundException("解压任务不存在或已过期");
+        }
+        permissionService.requirePath(view.root(), view.sourcePath(), RootPermission.READ);
+        permissionService.requirePath(view.root(), parentPath(view.sourcePath()), RootPermission.WRITE);
+        return view;
     }
 
     /**

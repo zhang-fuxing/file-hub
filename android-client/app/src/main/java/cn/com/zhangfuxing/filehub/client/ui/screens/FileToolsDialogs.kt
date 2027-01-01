@@ -56,6 +56,7 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import cn.com.zhangfuxing.filehub.client.data.FavoriteItem
 import cn.com.zhangfuxing.filehub.client.data.ExtractResult
+import cn.com.zhangfuxing.filehub.client.data.ExtractTaskView
 import cn.com.zhangfuxing.filehub.client.data.FileEntry
 import cn.com.zhangfuxing.filehub.client.data.FileOperationResponse
 import cn.com.zhangfuxing.filehub.client.data.ShareItem
@@ -126,10 +127,12 @@ fun RenameDialog(
 
 @Composable
 fun ExtractArchiveDialog(
+    viewModel: AppViewModel,
     entry: FileEntry,
     onDismiss: () -> Unit,
-    onConfirm: (String, (Result<ExtractResult>) -> Unit) -> Unit
+    onDone: () -> Unit
 ) {
+    val progress by viewModel.extractProgress.collectAsState()
     var password by remember(entry.root, entry.path) { mutableStateOf("") }
     var running by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
@@ -155,6 +158,35 @@ fun ExtractArchiveDialog(
                     visualTransformation = PasswordVisualTransformation(),
                     modifier = Modifier.fillMaxWidth()
                 )
+                if (running) {
+                    val view = progress
+                    val indeterminate = view == null || (view.totalBytes <= 0L && view.processedEntries <= 0L)
+                    if (indeterminate) {
+                        LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                    } else {
+                        LinearProgressIndicator(
+                            progress = { (view!!.percent.coerceIn(0, 100)) / 100f },
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                    Text(
+                        text = if (view != null && view.totalBytes > 0L) {
+                            buildString {
+                                append("正在解压：${view.percent}%（${formatSize(view.processedBytes)} / ${formatSize(view.totalBytes)}")
+                                if (view.totalEntries > 0L) {
+                                    append("，${view.processedEntries}/${view.totalEntries} 项")
+                                } else if (view.processedEntries > 0L) {
+                                    append("，已处理 ${view.processedEntries} 项")
+                                }
+                                append("）")
+                            }
+                        } else {
+                            "正在分析压缩包…"
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
                 if (!error.isNullOrBlank()) {
                     Text(error ?: "", color = MaterialTheme.colorScheme.error)
                 }
@@ -166,8 +198,9 @@ fun ExtractArchiveDialog(
                 onClick = {
                     running = true
                     error = null
-                    onConfirm(password) { result ->
+                    viewModel.extractArchive(entry, password) { result ->
                         running = false
+                        result.onSuccess { onDone() }
                         result.onFailure { error = it.message ?: "解压失败" }
                     }
                 }
@@ -176,11 +209,17 @@ fun ExtractArchiveDialog(
                     CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
                     Spacer(Modifier.width(6.dp))
                 }
-                Text("开始解压")
+                Text(if (running) "解压中…" else "开始解压")
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss, enabled = !running) { Text("取消") }
+            TextButton(
+                onClick = {
+                    viewModel.clearExtractProgress()
+                    onDismiss()
+                },
+                enabled = !running
+            ) { Text("取消") }
         }
     )
 }

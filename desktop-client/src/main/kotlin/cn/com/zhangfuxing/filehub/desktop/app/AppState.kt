@@ -18,6 +18,7 @@ import cn.com.zhangfuxing.filehub.desktop.data.DownloadStatus
 import cn.com.zhangfuxing.filehub.desktop.data.EmptyTrashRequest
 import cn.com.zhangfuxing.filehub.desktop.data.ExtractRequest
 import cn.com.zhangfuxing.filehub.desktop.data.ExtractResult
+import cn.com.zhangfuxing.filehub.desktop.data.ExtractTaskView
 import cn.com.zhangfuxing.filehub.desktop.data.FavoriteItem
 import cn.com.zhangfuxing.filehub.desktop.data.FavoriteRequest
 import cn.com.zhangfuxing.filehub.desktop.data.DownloadTask
@@ -68,6 +69,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -1306,7 +1308,11 @@ class AppState(
         return result
     }
 
-    suspend fun extractArchive(entry: FileEntry, password: String): Result<ExtractResult> {
+    suspend fun extractArchive(
+        entry: FileEntry,
+        password: String,
+        onProgress: (ExtractTaskView) -> Unit = {}
+    ): Result<ExtractResult> {
         if (entry.isDirectory()) {
             return Result.failure(IllegalArgumentException("只能解压普通文件"))
         }
@@ -1314,8 +1320,20 @@ class AppState(
             return Result.failure(ApiException(403, "当前共享目录没有写入权限"))
         }
         val trimmedPassword = password.trim().takeIf { it.isNotEmpty() }
+        val request = ExtractRequest(entry.root, entry.path, trimmedPassword)
         val result = runCatching {
-            apiCall { extract(ExtractRequest(entry.root, entry.path, trimmedPassword)) }
+            var task = apiCall { startExtract(request) }
+            onProgress(task)
+            while (task.state == "RUNNING") {
+                delay(350)
+                task = apiCall { extractTask(task.taskId) }
+                onProgress(task)
+            }
+            when (task.state) {
+                "SUCCESS" -> task.result ?: throw IllegalStateException("解压任务未返回结果")
+                "FAILED" -> throw IllegalStateException(task.error?.takeIf { it.isNotBlank() } ?: "解压失败")
+                else -> throw IllegalStateException("未知的解压任务状态：${task.state}")
+            }
         }.fold(
             onSuccess = { Result.success(it) },
             onFailure = { Result.failure(mapFailure(it)) }

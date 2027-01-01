@@ -5,6 +5,7 @@ import cn.com.zhangfuxing.filehub.config.RootPathRegistry;
 import cn.com.zhangfuxing.filehub.exception.DownloadLinkNotFoundException;
 import cn.com.zhangfuxing.filehub.exception.InvalidDownloadRequestException;
 import cn.com.zhangfuxing.filehub.exception.OperationFailedException;
+import jakarta.annotation.PreDestroy;
 import org.apache.commons.compress.archivers.tar.TarArchiveEntry;
 import org.apache.commons.compress.archivers.tar.TarArchiveInputStream;
 import org.apache.commons.compress.archivers.zip.ZipArchiveEntry;
@@ -17,6 +18,7 @@ import org.springframework.stereotype.Service;
 import java.io.BufferedInputStream;
 import java.io.BufferedOutputStream;
 import java.io.ByteArrayOutputStream;
+import java.io.FilterInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -42,7 +44,13 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.Consumer;
 
 /**
  * 压缩包解压：解压到压缩包同目录下的同名子文件夹（已存在时自动追加序号），保留原压缩包。
@@ -69,14 +77,30 @@ public class ArchiveExtractService {
             ".tar.gz", ".tar.bz2", ".tar.xz", ".tar.zst", ".tgz",
             ".zip", ".rar", ".7z", ".tar", ".gz", ".jar", ".war", ".bz2", ".xz", ".zst", ".iso", ".cab");
 
+    private static final int MAX_RETAINED_TASKS = 200;
+    private static final long TASK_RETENTION_MILLIS = 30L * 60 * 1000;
+    private static final long PROGRESS_POLL_INTERVAL_MILLIS = 250;
+
     private final RootPathRegistry rootPathRegistry;
     private final FileHubProperties properties;
+    private final ConcurrentHashMap<String, ExtractTask> tasks = new ConcurrentHashMap<>();
+    private final ExecutorService extractExecutor = Executors.newFixedThreadPool(2, r -> {
+        Thread thread = new Thread(r, "archive-extract-worker");
+        thread.setDaemon(true);
+        return thread;
+    });
 
     public ArchiveExtractService(RootPathRegistry rootPathRegistry, FileHubProperties properties) {
         this.rootPathRegistry = rootPathRegistry;
         this.properties = properties;
     }
 
+    @PreDestroy
+    public void shutdown() {
+        extractExecutor.shutdownNow();
+    }
+
+    /** 同步解压（兼容旧接口/调用方）：不跟踪进度，直接返回结果。 */
     public ExtractResult extract(String root, String path, String password) {
         if (root == null || root.isBlank()) {
             throw new InvalidDownloadRequestException("root 不能为空");
@@ -86,10 +110,117 @@ public class ArchiveExtractService {
         }
         String rootName = root.trim();
         String pwd = password == null ? "" : password;
-        return rootPathRegistry.withReadLock(() -> doExtract(rootName, path.trim(), pwd));
+        return rootPathRegistry.withReadLock(() -> doExtract(rootName, path.trim(), pwd, null));
     }
 
-    private ExtractResult doExtract(String rootName, String path, String password) {
+    /**
+     * 启动后台解压任务并立即返回任务快照；调用方通过 {@link #getTaskView(String)} 轮询进度与结果，
+     * 或查看 {@link ExtractTaskView#state()}（RUNNING / SUCCESS / FAILED）。
+     * 参数与文件校验在提交任务前同步完成，校验失败直接抛出对应异常（400/404）。
+     */
+    public ExtractTaskView startTask(String root, String path, String password,
+                                     Consumer<ExtractResult> onSuccess, Consumer<String> onFailure) {
+        if (root == null || root.isBlank()) {
+            throw new InvalidDownloadRequestException("root 不能为空");
+        }
+        if (path == null || path.isBlank()) {
+            throw new InvalidDownloadRequestException("path 不能为空");
+        }
+        String rootName = root.trim();
+        String sourcePath = path.trim();
+        String pwd = password == null ? "" : password;
+        // 同步校验（路径存在、普通文件、格式支持），并决定初始进度分母
+        long initialTotalBytes = rootPathRegistry.withReadLock(() -> {
+            Path source = rootPathRegistry.resolveExisting(rootName, sourcePath);
+            if (!Files.exists(source, LinkOption.NOFOLLOW_LINKS)) {
+                throw new DownloadLinkNotFoundException("压缩包不存在");
+            }
+            if (Files.isSymbolicLink(source) || !Files.isRegularFile(source, LinkOption.NOFOLLOW_LINKS)) {
+                throw new InvalidDownloadRequestException("只能解压普通文件");
+            }
+            String format = detectFormat(source.getFileName().toString());
+            if (format == null) {
+                throw new InvalidDownloadRequestException("不支持的压缩格式：" + source.getFileName());
+            }
+            boolean javaCapable = switch (format) {
+                case "zip", "tar", "tgz", "gz" -> true;
+                default -> false;
+            };
+            if (!javaCapable || !pwd.isEmpty()) {
+                return 0L; // 由 7-Zip 处理：等待预扫描得到解压后总大小
+            }
+            try {
+                return Files.size(source);
+            } catch (IOException e) {
+                throw new InvalidDownloadRequestException("无法读取压缩包大小：" + safeIoMessage(e));
+            }
+        });
+        purgeOldTasks();
+        ExtractTask task = new ExtractTask(UUID.randomUUID().toString().replace("-", ""),
+                rootName, sourcePath, initialTotalBytes);
+        tasks.put(task.id, task);
+        extractExecutor.submit(() -> {
+            try {
+                ExtractResult result = rootPathRegistry.withReadLock(
+                        () -> doExtract(rootName, sourcePath, pwd, task));
+                task.markSuccess(result);
+                if (onSuccess != null) {
+                    try {
+                        onSuccess.accept(result);
+                    } catch (RuntimeException e) {
+                        log.warn("解压成功回调执行失败: task={}, error={}", task.id, e.toString());
+                    }
+                }
+            } catch (Throwable e) {
+                String message = extractErrorMessage(e);
+                task.markFailure(message);
+                log.info("解压任务失败: root={}, path={}, error={}", rootName, sourcePath, message);
+                if (onFailure != null) {
+                    try {
+                        onFailure.accept(message);
+                    } catch (RuntimeException ex) {
+                        log.warn("解压失败回调执行失败: task={}, error={}", task.id, ex.toString());
+                    }
+                }
+            }
+        });
+        return task.toView();
+    }
+
+    /** 查询任务进度/结果快照；任务不存在或已清理时返回 null。 */
+    public ExtractTaskView getTaskView(String taskId) {
+        if (taskId == null || taskId.isBlank()) {
+            return null;
+        }
+        ExtractTask task = tasks.get(taskId.trim());
+        return task == null ? null : task.toView();
+    }
+
+    private void purgeOldTasks() {
+        long now = System.currentTimeMillis();
+        tasks.entrySet().removeIf(entry -> {
+            ExtractTask task = entry.getValue();
+            return task.finishedAt > 0 && now - task.finishedAt > TASK_RETENTION_MILLIS;
+        });
+        if (tasks.size() >= MAX_RETAINED_TASKS) {
+            tasks.values().stream()
+                    .filter(t -> t.finishedAt > 0)
+                    .sorted((a, b) -> Long.compare(a.finishedAt, b.finishedAt))
+                    .limit(Math.max(1, tasks.size() - MAX_RETAINED_TASKS + 1))
+                    .forEach(t -> tasks.remove(t.id));
+        }
+    }
+
+    private static String extractErrorMessage(Throwable e) {
+        if (e instanceof InvalidDownloadRequestException || e instanceof OperationFailedException
+                || e instanceof DownloadLinkNotFoundException) {
+            return e.getMessage() == null ? "解压失败" : e.getMessage();
+        }
+        String message = e.getMessage();
+        return "解压失败" + (message == null || message.isBlank() ? "" : "：" + message);
+    }
+
+    private ExtractResult doExtract(String rootName, String path, String password, ExtractTask task) {
         Path rootPath = rootPathRegistry.rootPath(rootName);
         Path source = rootPathRegistry.resolveExisting(rootName, path);
         if (!Files.exists(source, LinkOption.NOFOLLOW_LINKS)) {
@@ -111,12 +242,15 @@ public class ArchiveExtractService {
         String parentRel = rootPathRegistry.relativePath(rootPath, parent);
         String baseName = targetBaseName(fileName);
         String targetName = uniqueTargetName(parent, baseName);
+        if (task != null) {
+            task.targetName = targetName;
+        }
         Path target = parent.resolve(targetName);
         Path staging = parent.resolve(STAGING_PREFIX + UUID.randomUUID());
         boolean moved = false;
         try {
             Files.createDirectory(staging);
-            String engine = extractToStaging(format, source, staging, password);
+            String engine = extractToStaging(format, source, staging, password, task);
             FileHubProperties.Archive cfg = properties.getArchive();
             TreeStats stats = validateTree(staging, cfg.getMaxEntries(), cfg.getMaxTotalSize().toBytes());
             Files.move(staging, target);
@@ -180,14 +314,14 @@ public class ArchiveExtractService {
         return candidate;
     }
 
-    private String extractToStaging(String format, Path source, Path staging, String password) {
+    private String extractToStaging(String format, Path source, Path staging, String password, ExtractTask task) {
         boolean javaCapable = switch (format) {
             case "zip", "tar", "tgz", "gz" -> true;
             default -> false;
         };
         if (javaCapable && password.isEmpty()) {
             try {
-                extractWithJava(format, source, staging);
+                extractWithJava(format, source, staging, task);
                 return "java";
             } catch (InvalidDownloadRequestException e) {
                 // 超限、zip slip、符号链接等安全校验失败：直接拒绝，不回退
@@ -197,7 +331,7 @@ public class ArchiveExtractService {
                 clearDirectory(staging);
             }
         }
-        extractWithSevenZip(source, staging, password);
+        extractWithSevenZip(source, staging, password, task);
         return "7z";
     }
 
@@ -205,14 +339,14 @@ public class ArchiveExtractService {
     // 内置 Java 解析：zip / tar / tgz / gz
     // ------------------------------------------------------------------
 
-    private void extractWithJava(String format, Path source, Path staging) throws IOException {
+    private void extractWithJava(String format, Path source, Path staging, ExtractTask task) throws IOException {
         FileHubProperties.Archive cfg = properties.getArchive();
         long maxBytes = cfg.getMaxTotalSize().toBytes();
         int maxEntries = cfg.getMaxEntries();
         Counters counters = new Counters();
         switch (format) {
             case "zip" -> {
-                try (InputStream in = new BufferedInputStream(Files.newInputStream(source), BUFFER_SIZE);
+                try (InputStream in = new BufferedInputStream(openSource(source, task), BUFFER_SIZE);
                      ZipArchiveInputStream zip = new ZipArchiveInputStream(in, "GBK", true, true)) {
                     ZipArchiveEntry entry;
                     while ((entry = zip.getNextEntry()) != null) {
@@ -231,30 +365,30 @@ public class ArchiveExtractService {
                             continue;
                         }
                         Files.createDirectories(dest.getParent());
-                        copyToFile(zip, dest, counters, maxBytes);
+                        copyToFile(zip, dest, counters, maxBytes, task);
                     }
                 }
             }
             case "tar" -> {
-                try (InputStream in = new BufferedInputStream(Files.newInputStream(source), BUFFER_SIZE);
+                try (InputStream in = new BufferedInputStream(openSource(source, task), BUFFER_SIZE);
                      TarArchiveInputStream tar = new TarArchiveInputStream(in, "UTF-8")) {
-                    extractTar(tar, staging, counters, maxEntries, maxBytes);
+                    extractTar(tar, staging, counters, maxEntries, maxBytes, task);
                 }
             }
             case "tgz" -> {
-                try (InputStream in = new BufferedInputStream(Files.newInputStream(source), BUFFER_SIZE);
+                try (InputStream in = new BufferedInputStream(openSource(source, task), BUFFER_SIZE);
                      GzipCompressorInputStream gzip = new GzipCompressorInputStream(in);
                      TarArchiveInputStream tar = new TarArchiveInputStream(gzip, "UTF-8")) {
-                    extractTar(tar, staging, counters, maxEntries, maxBytes);
+                    extractTar(tar, staging, counters, maxEntries, maxBytes, task);
                 }
             }
             case "gz" -> {
                 String innerName = stripGzSuffix(source.getFileName().toString());
                 Path dest = staging.resolve(innerName);
                 countEntry(counters, maxEntries);
-                try (InputStream in = new BufferedInputStream(Files.newInputStream(source), BUFFER_SIZE);
+                try (InputStream in = new BufferedInputStream(openSource(source, task), BUFFER_SIZE);
                      GzipCompressorInputStream gzip = new GzipCompressorInputStream(in)) {
-                    copyToFile(gzip, dest, counters, maxBytes);
+                    copyToFile(gzip, dest, counters, maxBytes, task);
                 }
             }
             default -> throw new InvalidDownloadRequestException("不支持的压缩格式");
@@ -262,7 +396,7 @@ public class ArchiveExtractService {
     }
 
     private void extractTar(TarArchiveInputStream tar, Path staging, Counters counters,
-                            int maxEntries, long maxBytes) throws IOException {
+                            int maxEntries, long maxBytes, ExtractTask task) throws IOException {
         TarArchiveEntry entry;
         while ((entry = tar.getNextEntry()) != null) {
             countEntry(counters, maxEntries);
@@ -281,7 +415,7 @@ public class ArchiveExtractService {
                 continue;
             }
             Files.createDirectories(dest.getParent());
-            copyToFile(tar, dest, counters, maxBytes);
+            copyToFile(tar, dest, counters, maxBytes, task);
         }
     }
 
@@ -292,7 +426,8 @@ public class ArchiveExtractService {
         }
     }
 
-    private static void copyToFile(InputStream in, Path dest, Counters counters, long maxBytes) throws IOException {
+    private static void copyToFile(InputStream in, Path dest, Counters counters, long maxBytes,
+                                   ExtractTask task) throws IOException {
         long remaining = maxBytes - counters.bytes;
         if (remaining < 0) {
             throw sizeExceededError(maxBytes);
@@ -315,6 +450,51 @@ public class ArchiveExtractService {
         }
         counters.bytes += written;
         counters.files++;
+        if (task != null) {
+            task.addProcessedEntries(1);
+        }
+    }
+
+    /** 包装压缩包原始输入流：Java 引擎按已读取的归档字节数上报进度（分母为压缩包大小）。 */
+    private static InputStream openSource(Path source, ExtractTask task) throws IOException {
+        InputStream raw = Files.newInputStream(source);
+        return task == null ? raw : new CountingInputStream(raw, task);
+    }
+
+    private static final class CountingInputStream extends FilterInputStream {
+        private final ExtractTask task;
+
+        CountingInputStream(InputStream in, ExtractTask task) {
+            super(in);
+            this.task = task;
+        }
+
+        @Override
+        public int read() throws IOException {
+            int value = super.read();
+            if (value >= 0) {
+                task.addProcessedBytes(1);
+            }
+            return value;
+        }
+
+        @Override
+        public int read(byte[] buffer, int offset, int length) throws IOException {
+            int read = super.read(buffer, offset, length);
+            if (read > 0) {
+                task.addProcessedBytes(read);
+            }
+            return read;
+        }
+
+        @Override
+        public long skip(long count) throws IOException {
+            long skipped = super.skip(count);
+            if (skipped > 0) {
+                task.addProcessedBytes(skipped);
+            }
+            return skipped;
+        }
     }
 
     /**
@@ -369,7 +549,7 @@ public class ArchiveExtractService {
     // 7-Zip 命令行：rar / 7z / 加密 / 其他格式
     // ------------------------------------------------------------------
 
-    private void extractWithSevenZip(Path source, Path staging, String password) {
+    private void extractWithSevenZip(Path source, Path staging, String password, ExtractTask task) {
         FileHubProperties.Archive cfg = properties.getArchive();
         long maxBytes = cfg.getMaxTotalSize().toBytes();
         int maxEntries = cfg.getMaxEntries();
@@ -386,13 +566,67 @@ public class ArchiveExtractService {
         if (parsed.symlink()) {
             throw symlinkError();
         }
+        if (task != null) {
+            task.setTotals(parsed.entries(), parsed.totalBytes());
+        }
 
-        // 2) 解压到 staging
-        SevenZipOutput extract = runSevenZip(
-                List.of("x", "-y", pwdArg, "-o" + staging, "--", source.toString()), timeout);
+        // 2) 解压到 staging，同时轮询 staging 大小估算进度
+        ScheduledExecutorService monitor = null;
+        if (task != null) {
+            monitor = Executors.newSingleThreadScheduledExecutor(r -> {
+                Thread thread = new Thread(r, "archive-extract-progress");
+                thread.setDaemon(true);
+                return thread;
+            });
+            monitor.scheduleAtFixedRate(() -> scanStaging(staging, task), 100,
+                    PROGRESS_POLL_INTERVAL_MILLIS, TimeUnit.MILLISECONDS);
+        }
+        SevenZipOutput extract;
+        try {
+            extract = runSevenZip(
+                    List.of("x", "-y", pwdArg, "-o" + staging, "--", source.toString()), timeout);
+        } finally {
+            if (monitor != null) {
+                monitor.shutdownNow();
+            }
+        }
         if (extract.exitCode() != 0) {
             throw mapSevenZipError(extract, password);
         }
+    }
+
+    /** 7-Zip 解压过程中周期性扫描临时目录，按已写出条目数与文件大小估算进度。 */
+    private static void scanStaging(Path staging, ExtractTask task) {
+        if (!Files.isDirectory(staging)) {
+            return;
+        }
+        long[] totals = new long[2];
+        try {
+            Files.walkFileTree(staging, new SimpleFileVisitor<>() {
+                @Override
+                public FileVisitResult preVisitDirectory(Path dir, BasicFileAttributes attrs) {
+                    if (!dir.equals(staging)) {
+                        totals[0]++;
+                    }
+                    return FileVisitResult.CONTINUE;
+                }
+
+                @Override
+                public FileVisitResult visitFile(Path file, BasicFileAttributes attrs) {
+                    totals[0]++;
+                    totals[1] += attrs.size();
+                    return FileVisitResult.CONTINUE;
+                }
+
+                @Override
+                public FileVisitResult visitFileFailed(Path file, IOException exc) {
+                    return FileVisitResult.CONTINUE;
+                }
+            });
+        } catch (IOException e) {
+            return;
+        }
+        task.setProcessed(totals[0], totals[1]);
     }
 
     /** 按顺序尝试配置的 7-Zip 或常见安装位置；全部失败才报“未找到 7-Zip”。 */
@@ -554,7 +788,7 @@ public class ArchiveExtractService {
                 }
             }
         }
-        return new ParseListingResult(symlink);
+        return new ParseListingResult(symlink, entries, totalBytes);
     }
 
     private InvalidDownloadRequestException mapSevenZipError(SevenZipOutput out, String password) {
@@ -695,6 +929,90 @@ public class ArchiveExtractService {
                 + (rawName == null ? "" : "：" + rawName));
     }
 
+    private static final class ExtractTask {
+        private final String id;
+        private final String root;
+        private final String sourcePath;
+        private final long createdAt = System.currentTimeMillis();
+        private final AtomicLong processedBytes = new AtomicLong();
+        private final AtomicLong processedEntries = new AtomicLong();
+        private volatile String state = "RUNNING";
+        private volatile long totalEntries;
+        private volatile long totalBytes;
+        private volatile long finishedAt;
+        private volatile String targetName = "";
+        private volatile ExtractResult result;
+        private volatile String error;
+
+        private ExtractTask(String id, String root, String sourcePath, long initialTotalBytes) {
+            this.id = id;
+            this.root = root;
+            this.sourcePath = sourcePath;
+            this.totalBytes = initialTotalBytes;
+        }
+
+        void addProcessedBytes(long bytes) {
+            if (bytes > 0) {
+                processedBytes.addAndGet(bytes);
+            }
+        }
+
+        void addProcessedEntries(long entries) {
+            if (entries > 0) {
+                processedEntries.addAndGet(entries);
+            }
+        }
+
+        void setTotals(long entries, long bytes) {
+            this.totalEntries = entries;
+            this.totalBytes = bytes;
+        }
+
+        void setProcessed(long entries, long bytes) {
+            processedEntries.set(entries);
+            processedBytes.set(bytes);
+        }
+
+        void markSuccess(ExtractResult result) {
+            if (totalEntries <= 0) {
+                totalEntries = result.fileCount();
+            }
+            if (totalBytes <= 0) {
+                totalBytes = result.totalBytes();
+            }
+            processedEntries.set(totalEntries);
+            processedBytes.set(totalBytes);
+            this.result = result;
+            this.finishedAt = System.currentTimeMillis();
+            this.state = "SUCCESS";
+        }
+
+        void markFailure(String message) {
+            this.error = message;
+            this.finishedAt = System.currentTimeMillis();
+            this.state = "FAILED";
+        }
+
+        ExtractTaskView toView() {
+            long finished = finishedAt;
+            long elapsed = Math.max(0, (finished > 0 ? finished : System.currentTimeMillis()) - createdAt);
+            long doneBytes = processedBytes.get();
+            long doneEntries = processedEntries.get();
+            int percent;
+            if ("SUCCESS".equals(state)) {
+                percent = 100;
+            } else if (totalBytes > 0) {
+                percent = (int) Math.max(0, Math.min(99, doneBytes * 100 / totalBytes));
+            } else if (totalEntries > 0) {
+                percent = (int) Math.max(0, Math.min(99, doneEntries * 100 / totalEntries));
+            } else {
+                percent = 0;
+            }
+            return new ExtractTaskView(id, state, root, sourcePath, targetName, totalEntries, doneEntries,
+                    totalBytes, doneBytes, percent, elapsed, result, error);
+        }
+    }
+
     private static final class Counters {
         long entries;
         long files;
@@ -710,10 +1028,15 @@ public class ArchiveExtractService {
     private record SevenZipOutput(int exitCode, String output) {
     }
 
-    private record ParseListingResult(boolean symlink) {
+    private record ParseListingResult(boolean symlink, long entries, long totalBytes) {
     }
 
     public record ExtractResult(String root, String sourcePath, String targetPath, String targetName,
                                 long fileCount, long totalBytes, String engine) {
+    }
+
+    public record ExtractTaskView(String taskId, String state, String root, String sourcePath, String targetName,
+                                  long totalEntries, long processedEntries, long totalBytes, long processedBytes,
+                                  int percent, long elapsedMillis, ExtractResult result, String error) {
     }
 }

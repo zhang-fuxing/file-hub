@@ -68,6 +68,7 @@ import cn.com.zhangfuxing.filehub.desktop.app.AppState
 import cn.com.zhangfuxing.filehub.desktop.app.BrowserState
 import cn.com.zhangfuxing.filehub.desktop.app.TextPreviewData
 import cn.com.zhangfuxing.filehub.desktop.data.FavoriteItem
+import cn.com.zhangfuxing.filehub.desktop.data.ExtractTaskView
 import cn.com.zhangfuxing.filehub.desktop.data.FileEntry
 import cn.com.zhangfuxing.filehub.desktop.data.ShareItem
 import cn.com.zhangfuxing.filehub.desktop.data.TrashItem
@@ -219,6 +220,7 @@ fun ExtractArchiveDialog(state: AppState, entry: FileEntry, onDismiss: () -> Uni
     var password by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
+    var task by remember { mutableStateOf<ExtractTaskView?>(null) }
     ModalOverlay(onDismiss = { if (!busy) onDismiss() }) {
         Card(
             modifier = Modifier
@@ -253,6 +255,35 @@ fun ExtractArchiveDialog(state: AppState, entry: FileEntry, onDismiss: () -> Uni
                     visualTransformation = PasswordVisualTransformation(),
                     modifier = Modifier.fillMaxWidth()
                 )
+                if (busy) {
+                    val view = task
+                    val indeterminate = view == null || (view.totalBytes <= 0L && view.processedEntries <= 0L)
+                    if (indeterminate) {
+                        LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                    } else {
+                        LinearProgressIndicator(
+                            progress = { (view!!.percent.coerceIn(0, 100)) / 100f },
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                    Text(
+                        text = if (view != null && view.totalBytes > 0L) {
+                            buildString {
+                                append("正在解压：${view.percent}%（${formatSize(view.processedBytes)} / ${formatSize(view.totalBytes)}")
+                                if (view.totalEntries > 0L) {
+                                    append("，${view.processedEntries}/${view.totalEntries} 项")
+                                } else if (view.processedEntries > 0L) {
+                                    append("，已处理 ${view.processedEntries} 项")
+                                }
+                                append("）")
+                            }
+                        } else {
+                            "正在分析压缩包…"
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
                 if (error != null) {
                     Text(error!!, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
                 }
@@ -266,8 +297,9 @@ fun ExtractArchiveDialog(state: AppState, entry: FileEntry, onDismiss: () -> Uni
                             if (busy) return@Button
                             busy = true
                             error = null
+                            task = null
                             scope.launch {
-                                val result = state.extractArchive(entry, password)
+                                val result = state.extractArchive(entry, password) { view -> task = view }
                                 busy = false
                                 result.onSuccess { onDismiss() }
                                     .onFailure { error = it.message ?: "解压失败" }

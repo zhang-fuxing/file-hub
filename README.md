@@ -79,7 +79,7 @@ curl -X POST http://127.0.0.1:22222/api/download-links \
 ### 4. 体验安卓客户端
 
 1. 准备一台 Android 10（API 29）及以上的手机，与后端服务处于同一局域网；
-2. 安装 APK：如果已有构建产物，可直接安装共享目录中的 `data/files/file-hub-client-v1.33.0-release.apk`（该文件属于构建产物，不纳入 Git；其他机器从源码构建的方法见下文）；
+2. 安装 APK：如果已有构建产物，可直接安装共享目录中的 `data/files/file-hub-client-v1.34.0-release.apk`（该文件属于构建产物，不纳入 Git；其他机器从源码构建的方法见下文）；
 3. 首次启动填写服务器地址：直连后端填 `http://<电脑局域网IP>:22222`；如果经过单端口路径前缀代理填 `http://<域名或IP>:<端口>/file-hub`；
 4. 点击“测试连接”，通过后保存即可浏览共享目录、上传/下载文件、查看图片和播放视频。
 
@@ -160,9 +160,9 @@ export ANDROID_HOME=/path/to/android-sdk
 ./gradlew :app:testDebugUnitTest :app:assembleRelease :app:lintRelease
 ```
 
-- 发布 APK 输出：`android-client/app/build/outputs/apk/release/file-hub-client-v1.33.0-release.apk`；
+- 发布 APK 输出：`android-client/app/build/outputs/apk/release/file-hub-client-v1.34.0-release.apk`；
 - 版本号在 `android-client/app/build.gradle.kts` 的 `appVersionName` / `appVersionCode` 中修改，APK 文件名自动带版本号；
-- 真机安装：开启 USB 调试后执行 `adb install -r android-client\app\build\outputs\apk\release\file-hub-client-v1.33.0-release.apk`；
+- 真机安装：开启 USB 调试后执行 `adb install -r android-client\app\build\outputs\apk\release\file-hub-client-v1.34.0-release.apk`；
 - 如需通过共享目录分发 APK：把 APK 复制到 `data/files/`（例如 `Copy-Item ... D:\workspace\kingshine\file-hub\data\files\`），`data/` 不纳入 Git；
 - release 签名：`android-client/app/build.gradle.kts` 会在构建 release 时读取 `android-client/keystore.properties`（`storeFile`/`storePassword`/`keyAlias`/`keyPassword`），使用固定的 4096 位 RSA 密钥（`keystore/file-hub-release.jks`，别名 `file-hub`，有效期 30 年，已纳入 Git）签名并启用 v1/v2/v3 签名；缺少密钥文件时 release 构建会直接报错；以后发布新版本只需递增 `appVersionCode` 并执行 `:app:assembleRelease`；从早期 debug 签名版本切换过来时需先卸载旧应用（签名不同无法覆盖安装），之后同一密钥签名的版本可直接覆盖升级；
 - 客户端图片/视频播放依赖后端 `/api/admin/files/content`（inline + Range）、`/api/admin/files/thumbnail`，以及视频封面调整使用的 `/api/admin/files/thumbnail/meta` 与 `/api/admin/files/thumbnail/refresh` 接口，当前仓库后端代码已包含。
@@ -670,6 +670,7 @@ java -jar target/file-hub-0.1.2.jar --spring.main.web-application-type=none \
 - **重命名 / 移动到 / 复制到 / ZIP 打包下载**：Web、Android、桌面客户端均已接入；打包下载由服务端流式生成 ZIP（不落临时文件），多选后在客户端保存到系统下载目录。
 - **解压压缩包**：Web、Android、桌面客户端均支持在压缩包操作菜单中执行「解压到同名文件夹」——在当前目录下生成与压缩包同名的文件夹（已存在时自动追加 ` (2)`、` (3)`…），原压缩包保留；需要源文件 READ 且目标目录 WRITE 权限。zip/jar/war、tar、tar.gz/tgz 由内置 Java 实现；rar、7z 及带密码的压缩包调用 7-Zip 可执行文件（`file-hub.archive.seven-zip-executable`，留空时在 PATH 与常见安装目录查找）。支持密码（留空表示无密码）；拒绝路径穿越与符号链接，限制条目数 `archive.max-entries` 与解压后总大小 `archive.max-total-size`，7-Zip 调用超时 `archive.timeout`；失败时自动清理临时目录不留半成品。
   - 接口：`POST /api/admin/files/extract`，请求体 `{"root","path","password"(可选)}`，返回 `{root, sourcePath, targetPath, targetName, fileCount, totalBytes, engine}`（`engine` 为 `java` 或 `7z`）；审计动作 `FILE_EXTRACT`。
+  - **进度**：三端解压弹窗均实时显示进度条与百分比/已处理大小/条目数（7-Zip 预扫描阶段显示「正在分析压缩包…」）。实现为后台任务：`POST /api/admin/files/extract/tasks`（同请求体）立即返回任务快照 `{taskId, state, targetName, totalEntries, processedEntries, totalBytes, processedBytes, percent, elapsedMillis, result, error}`；`GET /api/admin/files/extract/tasks/{taskId}` 轮询（`state` 为 `RUNNING` / `SUCCESS` / `FAILED`，成功时 `result` 为解压结果，失败时 `error` 为原因，`percent` 成功恒为 100）；任务完成后保留 30 分钟（最多保留 200 个已结束任务）；同步接口继续保留以兼容旧客户端。
 - **回收站**：删除默认移入服务端 `根/.file-hub/trash/<id>`，在客户端「回收站」中可还原（原位置已存在会提示冲突）、永久删除或清空；过期条目在查询/删除时自动清理。关闭 `file-hub.trash.enabled` 后恢复直接删除。
 - **收藏与分享管理**：收藏按登录用户隔离；分享链接可设置有效期、可选提取密码（4-64 位，PBKDF2 哈希入库）并随时撤销。
 - **分享链接密码保护**：创建分享时传 `password`（Web 分享弹窗 / 安卓与桌面端分享面板均提供「提取密码（可选）」输入框，留空则无需密码）；列表与返回体用 `passwordProtected` 标记，不返回哈希。
@@ -796,7 +797,7 @@ location /file-hub/ {
 - **服务端**：`pom.xml` 中的 `<version>` 是唯一版本来源，当前为 `0.1.2`，采用语义化版本；发版时只修改这里并打对应 Git tag（如 `server-v0.1.2`）。Maven 构建会自动生成 `META-INF/build-info.properties`，不需要在代码里硬编码版本号。
 - **jpackage 打包**：三个平台的打包脚本在不传 `--app-version` 时自动读取 `pom.xml` 的版本号，避免安装包版本与 JAR 不一致；仍可用 `--app-version` 显式覆盖。
 - **桌面客户端**：`desktop-client/build.gradle.kts` 中的 `version` 和 `appVersionName` 同时修改（当前 `1.4.0`）。
-- **Android 客户端**：`android-client/app/build.gradle.kts` 中同时递增 `appVersionName` 和 `appVersionCode`（当前 `1.33.0` / `37`），APK 文件名自动带版本号。
+- **Android 客户端**：`android-client/app/build.gradle.kts` 中同时递增 `appVersionName` 和 `appVersionCode`（当前 `1.34.0` / `38`），APK 文件名自动带版本号。
 - **Git 提交号（可选）**：服务端启动时可通过 JVM 参数 `-Dfile-hub.build.git-commit=<短提交号>` 或环境变量 `FILE_HUB_BUILD_GIT_COMMIT=<短提交号>` 注入；未注入时接口返回 `gitCommit: null`。
 
 ### 服务端版本接口
@@ -849,7 +850,7 @@ Copy-Item '.\build\jpackage\dist\file-hub\*' 'D:\app\file-hub\dist' -Recurse -Fo
 Invoke-RestMethod http://127.0.0.1:22222/api/server-info
 ```
 
-- 客户端升级：桌面端执行 `desktop-client\gradlew.bat createDistributable` 后更新 `D:\app\FileHub Desktop`；Android 执行 `android-client\gradlew.bat :app:assembleRelease` 后把 `app\build\outputs\apk\release\file-hub-client-v1.33.0-release.apk` 复制到共享目录 `data/files/`（或通过 Web「系统设置 → 客户端更新」发布）。
+- 客户端升级：桌面端执行 `desktop-client\gradlew.bat createDistributable` 后更新 `D:\app\FileHub Desktop`；Android 执行 `android-client\gradlew.bat :app:assembleRelease` 后把 `app\build\outputs\apk\release\file-hub-client-v1.34.0-release.apk` 复制到共享目录 `data/files/`（或通过 Web「系统设置 → 客户端更新」发布）。
 - 服务升级后刷新 Web 或重启客户端即可在登录页、主页面底部或客户端底部状态栏看到新的服务端版本号，无需手工配置客户端。
 - 更完整的 WinSW 服务配置与升级注意事项见 `packaging/windows-service/README.md`；jpackage 参数说明见 `packaging/README.md`。
 
@@ -967,6 +968,6 @@ FileHub 已为 Web、桌面端与安卓端统一使用同一套定制图标（�
 
 Android 客户端所需 JDK 17 / Android SDK 35 / Gradle Wrapper 环境要求、命令行构建与测试命令、APK 输出路径及真机安装步骤见上文 [构建与运行](#构建与运行) 中的“Android 客户端”小节。
 
-- 发布 APK 输出：`android-client/app/build/outputs/apk/release/file-hub-client-v1.33.0-release.apk`（版本号由 `app/build.gradle.kts` 的 `appVersionName` / `appVersionCode` 控制，文件名自动带版本；使用固定的 release 签名密钥，`keystore.properties` 与 `keystore/file-hub-release.jks` 已纳入 Git，构建前无需额外配置）。
+- 发布 APK 输出：`android-client/app/build/outputs/apk/release/file-hub-client-v1.34.0-release.apk`（版本号由 `app/build.gradle.kts` 的 `appVersionName` / `appVersionCode` 控制，文件名自动带版本；使用固定的 release 签名密钥，`keystore.properties` 与 `keystore/file-hub-release.jks` 已纳入 Git，构建前无需额外配置）。
 - 运行单元测试与静态检查：`cd android-client` 后执行 `.\gradlew.bat :app:testDebugUnitTest :app:lintDebug`（Linux/macOS 使用 `./gradlew`）。
 - 当前验证环境无 Android 模拟器/真机，已完成 Gradle 构建、单元测试、Android Lint 以及后端接口契约联调；安装到真机后可直接在首次启动页填写服务地址使用。正式环境建议在服务端前加 HTTPS 反向代理，客户端默认允许 HTTP 仅用于内网联调。

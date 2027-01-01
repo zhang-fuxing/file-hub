@@ -1998,10 +1998,21 @@ async function submitRename() {
   }
 }
 
-// 解压压缩包
+// 解压压缩包（后台任务 + 进度轮询）
 const extractDialog = reactive({
-  visible: false, root: '', path: '', name: '', password: '', error: '', busy: false
+  visible: false, root: '', path: '', name: '', password: '', error: '', busy: false,
+  taskId: '', percent: 0, processedBytes: 0, totalBytes: 0, processedEntries: 0, totalEntries: 0
 })
+let extractPollTimer = null
+let extractPollToken = 0
+
+function stopExtractPolling() {
+  if (extractPollTimer) {
+    clearTimeout(extractPollTimer)
+    extractPollTimer = null
+  }
+  extractPollToken += 1
+}
 
 function isExtractableEntry(entry) {
   return Boolean(entry) && entry.type === 'file' && entryFileTypeKey(entry) === 'archive'
@@ -2009,6 +2020,7 @@ function isExtractableEntry(entry) {
 
 function openExtractDialog(entry) {
   if (!isExtractableEntry(entry)) return
+  stopExtractPolling()
   extractDialog.visible = true
   extractDialog.root = entryRoot(entry)
   extractDialog.path = entry.path
@@ -2016,28 +2028,82 @@ function openExtractDialog(entry) {
   extractDialog.password = ''
   extractDialog.error = ''
   extractDialog.busy = false
+  extractDialog.taskId = ''
+  extractDialog.percent = 0
+  extractDialog.processedBytes = 0
+  extractDialog.totalBytes = 0
+  extractDialog.processedEntries = 0
+  extractDialog.totalEntries = 0
 }
 
 function closeExtractDialog() {
   if (extractDialog.busy) return
+  stopExtractPolling()
   extractDialog.visible = false
+}
+
+function applyExtractProgress(task) {
+  if (!task) return
+  extractDialog.taskId = task.taskId || extractDialog.taskId
+  extractDialog.percent = Math.max(0, Math.min(100, Number(task.percent) || 0))
+  extractDialog.processedBytes = Number(task.processedBytes) || 0
+  extractDialog.totalBytes = Number(task.totalBytes) || 0
+  extractDialog.processedEntries = Number(task.processedEntries) || 0
+  extractDialog.totalEntries = Number(task.totalEntries) || 0
 }
 
 async function submitExtract() {
   if (extractDialog.busy) return
+  stopExtractPolling()
+  const token = extractPollToken
   extractDialog.busy = true
   extractDialog.error = ''
+  extractDialog.taskId = ''
+  extractDialog.percent = 0
+  extractDialog.processedBytes = 0
+  extractDialog.totalBytes = 0
+  extractDialog.processedEntries = 0
+  extractDialog.totalEntries = 0
   try {
-    const result = await adminApi.extractArchive(extractDialog.root, extractDialog.path, (extractDialog.password || '').trim())
-    extractDialog.visible = false
-    extractDialog.password = ''
-    showToast(`已解压到：${result?.targetName || '同名文件夹'}`, 'success')
-    await reloadEntries()
+    const started = await adminApi.startExtractTask(extractDialog.root, extractDialog.path, (extractDialog.password || '').trim())
+    if (token !== extractPollToken) return
+    applyExtractProgress(started)
+    await pollExtractTask(token)
   } catch (error) {
+    if (token !== extractPollToken) return
     extractDialog.error = error.message || '解压失败'
-  } finally {
     extractDialog.busy = false
   }
+}
+
+async function pollExtractTask(token) {
+  if (token !== extractPollToken) return
+  let task
+  try {
+    task = await adminApi.getExtractTask(extractDialog.taskId)
+  } catch (error) {
+    if (token !== extractPollToken) return
+    extractDialog.error = error.message || '读取解压进度失败'
+    extractDialog.busy = false
+    return
+  }
+  if (token !== extractPollToken) return
+  applyExtractProgress(task)
+  if (task.state === 'SUCCESS') {
+    extractDialog.busy = false
+    extractDialog.visible = false
+    extractDialog.password = ''
+    const name = task.result?.targetName || task.targetName || '同名文件夹'
+    showToast(`已解压到：${name}`, 'success')
+    reloadEntries().catch(() => {})
+    return
+  }
+  if (task.state === 'FAILED') {
+    extractDialog.busy = false
+    extractDialog.error = task.error || '解压失败'
+    return
+  }
+  extractPollTimer = setTimeout(() => { pollExtractTask(token) }, 400)
 }
 
 // 移动 / 复制
@@ -4092,6 +4158,21 @@ onBeforeUnmount(() => {
             @keyup.enter="submitExtract"
           />
           <p class="form-hint">rar/7z 与加密压缩包需要服务端安装 7-Zip；解压会校验子目录 WRITE 权限。</p>
+          <div v-if="extractDialog.busy" class="extract-progress">
+            <div class="progress-track">
+              <div
+                class="progress-bar"
+                :class="{ indeterminate: extractDialog.totalBytes === 0 && extractDialog.processedEntries === 0 }"
+                :style="extractDialog.totalBytes > 0 || extractDialog.processedEntries > 0 ? { width: extractDialog.percent + '%' } : null"
+              ></div>
+            </div>
+            <p class="form-hint">
+              <template v-if="extractDialog.totalBytes > 0">
+                正在解压：{{ extractDialog.percent }}%（{{ formatBytes(extractDialog.processedBytes) }} / {{ formatBytes(extractDialog.totalBytes) }}<template v-if="extractDialog.totalEntries > 0">，{{ extractDialog.processedEntries }}/{{ extractDialog.totalEntries }} 项</template><template v-else-if="extractDialog.processedEntries > 0">，已处理 {{ extractDialog.processedEntries }} 项</template>）
+              </template>
+              <template v-else>正在分析压缩包…</template>
+            </p>
+          </div>
           <p v-if="extractDialog.error" class="form-error">{{ extractDialog.error }}</p>
         </div>
         <div class="modal-actions">

@@ -37,6 +37,7 @@ import cn.com.zhangfuxing.filehub.client.data.DownloadTask
 import cn.com.zhangfuxing.filehub.client.data.EmptyTrashRequest
 import cn.com.zhangfuxing.filehub.client.data.ExtractRequest
 import cn.com.zhangfuxing.filehub.client.data.ExtractResult
+import cn.com.zhangfuxing.filehub.client.data.ExtractTaskView
 import cn.com.zhangfuxing.filehub.client.data.FavoriteItem
 import cn.com.zhangfuxing.filehub.client.data.FavoriteRequest
 import cn.com.zhangfuxing.filehub.client.data.FileEntry
@@ -82,6 +83,7 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -211,6 +213,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _browser = MutableStateFlow(BrowserState())
     val browser: StateFlow<BrowserState> = _browser.asStateFlow()
+
+    private val _extractProgress = MutableStateFlow<ExtractTaskView?>(null)
+    val extractProgress: StateFlow<ExtractTaskView?> = _extractProgress.asStateFlow()
 
     private val _uploadTasks = MutableStateFlow(graph.uploadTaskStore.load())
     val uploadTasks: StateFlow<List<UploadTask>> = _uploadTasks.asStateFlow()
@@ -1534,9 +1539,22 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
         val trimmed = password.trim().takeIf { it.isNotEmpty() }
+        val request = ExtractRequest(entry.root, entry.path, trimmed)
+        _extractProgress.value = null
         viewModelScope.launch {
             val result = runCatching {
-                apiCall { extract(ExtractRequest(entry.root, entry.path, trimmed)) }
+                var task = apiCall { startExtract(request) }
+                _extractProgress.value = task
+                while (task.state == "RUNNING") {
+                    delay(350)
+                    task = apiCall { extractTask(task.taskId) }
+                    _extractProgress.value = task
+                }
+                when (task.state) {
+                    "SUCCESS" -> task.result ?: throw IllegalStateException("解压任务未返回结果")
+                    "FAILED" -> throw IllegalStateException(task.error?.takeIf { it.isNotBlank() } ?: "解压失败")
+                    else -> throw IllegalStateException("未知的解压任务状态：${task.state}")
+                }
             }.fold(
                 onSuccess = { Result.success(it) },
                 onFailure = { Result.failure(mapFailure(it)) }
@@ -1548,6 +1566,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             }
             onResult(result)
         }
+    }
+
+    fun clearExtractProgress() {
+        _extractProgress.value = null
     }
 
     fun moveEntries(

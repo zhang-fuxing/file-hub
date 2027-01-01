@@ -128,6 +128,12 @@ interface FileHubApi {
     @POST("api/admin/files/extract")
     suspend fun extract(@Body request: ExtractRequest): ExtractResult
 
+    @POST("api/admin/files/extract/tasks")
+    suspend fun startExtract(@Body request: ExtractRequest): ExtractTaskView
+
+    @GET("api/admin/files/extract/tasks/{taskId}")
+    suspend fun extractTask(@Path("taskId") taskId: String): ExtractTaskView
+
     @GET("api/admin/files/content")
     suspend fun fileContent(
         @Query("root") root: String,

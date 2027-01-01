@@ -65,6 +65,24 @@ public class AuditService {
     }
 
     /**
+     * 捕获当前请求的用户身份，返回可在后台线程中安全记录审计日志的回调（不依赖请求线程上下文）。
+     */
+    public DeferredAudit defer() {
+        Actor actor = currentActor();
+        return (action, root, path, target, outcome, detail) -> {
+            if (!properties.getAudit().isEnabled()) {
+                return;
+            }
+            insert(actor.actor(), actor.role(), action, root, path, target, outcome, detail);
+        };
+    }
+
+    @FunctionalInterface
+    public interface DeferredAudit {
+        void record(String action, String root, String path, String target, String outcome, String detail);
+    }
+
+    /**
      * 以显式指定用户身份记录（用于登录成功/失败等尚无当前会话的场景）。
      */
     public void recordAs(String actor, String role, String action, String root, String path, String target,
