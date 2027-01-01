@@ -2,7 +2,7 @@
 
 > 面向后续接手本仓库的 AI / 开发者。**请先读完本文，再按“按任务找文件”只读相关文件，不要先全仓库扫描。**
 >
-> 本文以 2026-12-28 的代码状态为准：后端 `0.1.2`（Spring Boot `4.2.1` / Java 21），Android 客户端 `1.32.0`（versionCode `36`），桌面客户端 `1.4.0`。
+> 本文以 2026-12-28 的代码状态为准：后端 `0.1.2`（Spring Boot `4.2.1` / Java 21），Android 客户端 `1.33.0`（versionCode `37`），桌面客户端 `1.4.0`。
 
 ---
 
@@ -133,7 +133,7 @@ FileHub（原名 `download-service`，已重命名并迁移）不是一个单纯
 
 ## 4. 快速命令（Windows PowerShell 示例）
 
-> 版本管理约定：服务端只改 `pom.xml` 的 `<version>`（当前 `0.1.2`），jpackage 默认跟随该版本；桌面端改 `desktop-client/build.gradle.kts` 的 `version`/`appVersionName`（当前 `1.4.0`）；Android 同时递增 `android-client/app/build.gradle.kts` 的 `appVersionName`/`appVersionCode`（当前 `1.32.0`/`36`）。升级部署与 `GET /api/server-info` 说明见 `README.md`「版本管理与升级部署」。
+> 版本管理约定：服务端只改 `pom.xml` 的 `<version>`（当前 `0.1.2`），jpackage 默认跟随该版本；桌面端改 `desktop-client/build.gradle.kts` 的 `version`/`appVersionName`（当前 `1.4.0`）；Android 同时递增 `android-client/app/build.gradle.kts` 的 `appVersionName`/`appVersionCode`（当前 `1.33.0`/`37`）。升级部署与 `GET /api/server-info` 说明见 `README.md`「版本管理与升级部署」。
 
 ### 后端测试 / 打包
 
