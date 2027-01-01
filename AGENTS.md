@@ -93,7 +93,7 @@ FileHub（原名 `download-service`，已重命名并迁移）不是一个单纯
 - Vue `^3.5.13`、Vite `^6.0.7`、`@vitejs/plugin-vue`
 - 纯 JavaScript（非 TypeScript），没有 Pinia/Vue Router；页面状态集中在 `frontend/src/App.vue`，上传队列在 `uploadStore.js`
 - Vite `base: './'`，`outDir: ../src/main/resources/static/admin`，开发代理 `/api`、`/d` → `http://127.0.0.1:22222`
-- 样式集中在 `frontend/src/styles.css`（单文件较大，修改前先 Grep 选择器）
+- 样式集中在 `frontend/src/styles.css`（单文件较大，修改前先 Grep 选择器）；`frontend/src/theme.css` 为在 styles.css 之后加载的视觉升级主题层（只覆盖颜色/圆角/阴影/字体等视觉，不改虚拟列表等布局几何）；入口 `main.js` 依次引入两者；改完需 `npm run build` 提交 `static/admin` 产物
 
 ### Android 客户端
 
@@ -226,6 +226,7 @@ Copy-Item 'app\build\outputs\apk\debug\file-hub-client-v1.9.0-debug.apk' `
 
 - `frontend/src/App.vue`（核心页面、虚拟滚动、上传队列、根目录管理、搜索/排序）
 - `frontend/src/styles.css`
+- `frontend/src/theme.css`
 - `android-client/app/src/main/java/cn/com/zhangfuxing/filehub/client/ui/AppViewModel.kt`
 - `android-client/app/src/main/java/cn/com/zhangfuxing/filehub/client/ui/screens/BrowserScreen.kt`
 - `android-client/app/src/main/java/cn/com/zhangfuxing/filehub/client/ui/screens/VideoPlayerScreen.kt`
@@ -377,7 +378,7 @@ Android 客户端（用户对交互有明确要求）：
 - **已挂钩操作**：`AuthController`（LOGIN/LOGOUT/KEY_LOGIN/PASSWORD_CHANGE/KEY_REGISTER/KEY_DELETE）、`AdminUserController`（USER_CREATE/UPDATE/DELETE/RESET_PASSWORD/CLEAR_KEYS、PERMISSION_UPDATE）、`AdminFileController`（FOLDER_CREATE、FILE_DELETE/RENAME/MOVE/COPY/ARCHIVE，批量操作逐项记录成功与失败）、`AdminUploadController.complete`（FILE_UPLOAD）、`TrashController`（TRASH_RESTORE/PURGE/EMPTY）、`ShareController`（SHARE_CREATE/REVOKE）、`AdminRootController`（ROOT_CREATE/UPDATE/DELETE）、`AppUpdateController`（APP_UPDATE_PUBLISH/META/DELETE）、`AuditController.clear`（AUDIT_CLEAR）。
 - **查询与清理**：`GET /api/admin/audit`（仅管理员，`action/actor/root/outcome/from/to/keyword/page/size`，`size` 最大 200，`keyword` 模糊匹配 user/root/path/target/detail，`LIKE` 通配符已转义）；`DELETE /api/admin/audit[?before=毫秒]` 清空后补记一条 AUDIT_CLEAR；`AuditLogCleanupJob` 按 `file-hub.audit.retention-days`（`<=0` 不清理，默认 90 天）随 `file-hub.cleanup.cron` 清理。
 - **存储面板**：`StorageStatsService` 遍历各共享根（跳过根下 `.file-hub`，回收站单独统计 `trashSize/trashFiles`，不跟随符号链接，不可访问路径跳过；不存在的共享根 `available=false`），输出各根及汇总的 `size/files/directories/types`（类型使用 `FileTypes.classify`：image/video/audio/document/archive/other）、磁盘 `freeSpace/totalSpace` 与全局最大 10 个文件；结果按 `file-hub.storage.cache-seconds`（默认 60 秒）缓存，`GET /api/admin/storage/overview?refresh=true` 强制重算；仅管理员可访问。
-- **Web**：`frontend/src/App.vue` 顶栏次级入口统一收进「系统设置」下拉菜单：文件工具（回收站、分享链接）、系统管理（用户与权限、存储概览、数据备份、审计日志、客户端更新）、账号与安全（登录密钥、退出登录）；无认证时隐藏账号与用户管理，普通用户只保留文件工具与账号入口。菜单支持点击外部关闭、Esc 关闭并恢复焦点、方向键/Home/End 导航；`adminApi.storageOverview / audit / clearAudit` 保持不变；`AppIcon.vue` 新增 `settings`、`chevronDown` 图标。注意 `.topbar` 不要加 `backdrop-filter`，否则 Chromium 会裁剪顶栏内部的下拉菜单绘制区域。
+- **Web**：`frontend/src/App.vue` 顶栏次级入口统一收进「系统设置」下拉菜单：文件工具（回收站、分享链接）、系统管理（用户与权限、存储概览、数据备份、审计日志、客户端更新）、账号与安全（登录密钥、退出登录）；无认证时隐藏账号与用户管理，普通用户只保留文件工具与账号入口。菜单支持点击外部关闭、Esc 关闭并恢复焦点、方向键/Home/End 导航；`adminApi.storageOverview / audit / clearAudit` 保持不变；`AppIcon.vue` 新增 `settings`、`chevronDown` 图标。注意 `.topbar` 不要加 `backdrop-filter`，否则 Chromium 会裁剪顶栏内部的下拉菜单绘制区域。UI 2.0 主题层（`theme.css`）因此改用高不透明度纯色顶栏。
 
 ## 7. HTTP 接口速查
 
