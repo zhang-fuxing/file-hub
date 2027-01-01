@@ -1,5 +1,5 @@
 <script setup>
-import { computed, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { adminApi } from '../api.js'
 import AppIcon from './AppIcon.vue'
 
@@ -16,6 +16,9 @@ const IMAGE_EXTENSIONS = new Set(['jpg', 'jpeg', 'png', 'gif', 'bmp', 'webp', 'a
 const VIDEO_EXTENSIONS = new Set([
   'mp4', 'm4v', 'mov', 'mkv', 'webm', '3gp', 'avi', 'flv', 'ts', 'mpg', 'mpeg', 'wmv'
 ])
+// 大图缩略图在后台生成期间服务端返回 503（X-Thumbnail-Status: pending），此时应显示骨架屏并自动重试
+const MAX_PENDING_RETRIES = 25
+const PENDING_RETRY_DELAY_MS = 1200
 
 const isFolder = computed(() => props.entry?.type === 'directory')
 
@@ -32,19 +35,94 @@ const kind = computed(() => {
   return ''
 })
 
+const loaded = ref(false)
+const failed = ref(false)
+const retryNonce = ref(0)
+let retryCount = 0
+let retryTimer = null
+let retryController = null
+let disposed = false
+
 const src = computed(() => {
   if (!kind.value) return ''
   const version = `${props.entry.lastModified || ''}-${props.entry.size ?? ''}-${props.revision}`
   const root = props.root || props.entry.root || ''
-  return adminApi.thumbnailUrl(root, props.entry.path, props.size, version)
+  const url = adminApi.thumbnailUrl(root, props.entry.path, props.size, version)
+  return retryNonce.value ? `${url}&_r=${retryNonce.value}` : url
 })
 
-const loaded = ref(false)
-const failed = ref(false)
+const identity = computed(() => {
+  const entry = props.entry || {}
+  return `${props.root || entry.root || ''}|${entry.path || ''}|${entry.lastModified || ''}|${entry.size ?? ''}|${props.revision}`
+})
+
+function clearRetry() {
+  if (retryTimer) {
+    clearTimeout(retryTimer)
+    retryTimer = null
+  }
+  if (retryController) {
+    retryController.abort()
+    retryController = null
+  }
+}
+
+watch(identity, () => {
+  clearRetry()
+  retryCount = 0
+  retryNonce.value = 0
+  loaded.value = false
+  failed.value = false
+})
 
 watch(src, () => {
   loaded.value = false
-  failed.value = false
+})
+
+async function handleLoadError() {
+  if (disposed || failed.value) return
+  if (retryCount >= MAX_PENDING_RETRIES) {
+    failed.value = true
+    return
+  }
+  clearRetry()
+  const controller = new AbortController()
+  retryController = controller
+  try {
+    // <img> 的 error 事件不带状态码，用 HEAD 探测是“后台生成中(503)”还是真正失败
+    const response = await fetch(src.value, {
+      method: 'HEAD',
+      credentials: 'same-origin',
+      cache: 'no-store',
+      signal: controller.signal
+    })
+    if (disposed || controller.signal.aborted) return
+    if (response.status === 503) {
+      retryCount += 1
+      retryTimer = setTimeout(() => {
+        if (disposed) return
+        loaded.value = false
+        retryNonce.value += 1
+      }, PENDING_RETRY_DELAY_MS)
+      return
+    }
+    if (response.ok) {
+      // 后台已生成完成，加参数重新加载以绕过旧 URL 的失败状态
+      retryCount += 1
+      loaded.value = false
+      retryNonce.value += 1
+      return
+    }
+    failed.value = true
+  } catch {
+    if (controller.signal.aborted || disposed) return
+    failed.value = true
+  }
+}
+
+onBeforeUnmount(() => {
+  disposed = true
+  clearRetry()
 })
 
 const fallbackIcon = computed(() => {
@@ -69,7 +147,7 @@ const fallbackIcon = computed(() => {
       alt=""
       draggable="false"
       @load="loaded = true"
-      @error="failed = true"
+      @error="handleLoadError"
     />
     <span v-if="kind && kind !== 'folder' && !failed && !loaded" class="thumb-skeleton" aria-hidden="true"></span>
     <span v-if="kind === 'video' && loaded" class="thumb-play" aria-hidden="true">
