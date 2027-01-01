@@ -222,7 +222,7 @@ export ANDROID_HOME=/path/to/android-sdk
 | `file-hub.thumbnail.preview.enabled` | 是否启用大图预览变体（图片查看器/轮播按需生成长边 `size` 的 JPEG 并持久化到缩略图目录下的 `previews`）；关闭后 `/api/admin/files/preview` 返回 400，客户端回退加载原图 | `true` |
 | `file-hub.thumbnail.preview.size` | 大图预览基准最大边长（像素，范围 512–4096）；请求更小 `size` 时由基准变体即时缩放返回，更大时按该上限返回 | `2560` |
 | `file-hub.thumbnail.preview.quality` | 大图预览 JPEG 压缩质量（0–1，非法值回退 `0.85`）；内置解码时同时作用于缩略图 | `0.85` |
-| `file-hub.thumbnail.preview.max-concurrency` | 大图预览生成的最大并发数（独立线程池，避免与列表缩略图互相排队拖慢快速滑动） | `3` |
+| `file-hub.thumbnail.preview.max-concurrency` | 大图预览生成的最大并发数（独立线程池，任务队列后进先出，快速滑过时最新停留页的预览优先生成，避免与列表缩略图互相排队） | `3` |
 | `file-hub.thumbnail.preview.request-wait` | 预览图尚未生成时单个请求最多等待的时间（虚拟线程下阻塞等待成本低），超时返回 `503` + `Retry-After` 由客户端重试 | `20s` |
 | `file-hub.thumbnail.ffmpeg.enabled` | 是否启用外部 `ffmpeg`；开启后按 `priority` 顺序调用抽帧工具（关闭时固定使用内置 JCodec，仅支持 H.264），同时用于加速 JPEG 缩略图/大图预览生成（内置 ImageIO 解码一张 8700×11600 的 4:4:4 大图约 8–10 秒，ffmpeg 约 1.4 秒；失败自动回退内置解码） | `false` |
 | `file-hub.thumbnail.ffmpeg.executable` | `ffmpeg` 可执行文件路径（Windows 如 `D:/env/ffmpeg/bin/ffmpeg.exe`，Linux 如 `/usr/bin/ffmpeg`）；留空时按系统 `PATH` 查找 `ffmpeg` | 空 |

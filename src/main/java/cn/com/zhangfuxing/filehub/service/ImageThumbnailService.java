@@ -58,6 +58,8 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.LinkedBlockingDeque;
+import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
@@ -152,11 +154,20 @@ public class ImageThumbnailService {
             return thread;
         });
         int previewPoolSize = Math.max(1, Math.min(8, properties.getThumbnail().getPreview().getMaxConcurrency()));
-        this.previewExecutor = Executors.newFixedThreadPool(previewPoolSize, runnable -> {
-            Thread thread = new Thread(runnable, "image-preview-worker");
-            thread.setDaemon(true);
-            return thread;
-        });
+        // 预览生成队列按后进先出处理：快速滑动会连续提交多张图片的预览请求，
+        // 最新停留页面的请求应优先出队生成，而不是排在已划过页面的请求后面长时间等待。
+        LinkedBlockingDeque<Runnable> lifoPreviewQueue = new LinkedBlockingDeque<>() {
+            @Override
+            public boolean offer(Runnable task) {
+                return offerFirst(task);
+            }
+        };
+        this.previewExecutor = new ThreadPoolExecutor(previewPoolSize, previewPoolSize, 0L,
+                TimeUnit.MILLISECONDS, lifoPreviewQueue, runnable -> {
+                    Thread thread = new Thread(runnable, "image-preview-worker");
+                    thread.setDaemon(true);
+                    return thread;
+                });
         FileHubProperties.Ffmpeg ffmpeg = properties.getThumbnail().getFfmpeg();
         if (ffmpeg != null && ffmpeg.isEnabled()) {
             this.ffmpegScaler = new FfmpegImageScaler(ffmpeg.getExecutable(), ffmpeg.getTimeout());
