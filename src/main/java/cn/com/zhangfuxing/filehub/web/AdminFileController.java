@@ -276,6 +276,21 @@ public class AdminFileController {
     }
 
     /**
+     * 请求取消后台解压任务（终止 7-Zip 进程并清理临时目录）；需与起始请求相同的 READ/WRITE 权限。
+     * 返回取消请求发出后的任务快照，客户端可继续轮询直至状态变为 CANCELLED。
+     */
+    @PostMapping("/files/extract/tasks/{taskId}/cancel")
+    public ArchiveExtractService.ExtractTaskView cancelExtractTask(@PathVariable String taskId) {
+        ArchiveExtractService.ExtractTaskView view = archiveExtractService.cancelTask(taskId);
+        if (view == null) {
+            throw new DownloadLinkNotFoundException("解压任务不存在或已过期");
+        }
+        permissionService.requirePath(view.root(), view.sourcePath(), RootPermission.READ);
+        permissionService.requirePath(view.root(), parentPath(view.sourcePath()), RootPermission.WRITE);
+        return view;
+    }
+
+    /**
      * 多选批量下载：把选中的文件/目录流式打包为 ZIP（不落临时文件），单个文件也打包在内。
      */
     @PostMapping("/files/archive")

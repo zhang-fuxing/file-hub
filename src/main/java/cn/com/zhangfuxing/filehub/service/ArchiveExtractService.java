@@ -175,14 +175,27 @@ public class ArchiveExtractService {
                     }
                 }
             } catch (Throwable e) {
-                String message = extractErrorMessage(e);
-                task.markFailure(message);
-                log.info("解压任务失败: root={}, path={}, error={}", rootName, sourcePath, message);
-                if (onFailure != null) {
-                    try {
-                        onFailure.accept(message);
-                    } catch (RuntimeException ex) {
-                        log.warn("解压失败回调执行失败: task={}, error={}", task.id, ex.toString());
+                if (task.isCancelRequested()) {
+                    String message = "解压已取消";
+                    task.markCancelled(message);
+                    log.info("解压任务已取消: root={}, path={}", rootName, sourcePath);
+                    if (onFailure != null) {
+                        try {
+                            onFailure.accept(message);
+                        } catch (RuntimeException ex) {
+                            log.warn("解压取消回调执行失败: task={}, error={}", task.id, ex.toString());
+                        }
+                    }
+                } else {
+                    String message = extractErrorMessage(e);
+                    task.markFailure(message);
+                    log.info("解压任务失败: root={}, path={}, error={}", rootName, sourcePath, message);
+                    if (onFailure != null) {
+                        try {
+                            onFailure.accept(message);
+                        } catch (RuntimeException ex) {
+                            log.warn("解压失败回调执行失败: task={}, error={}", task.id, ex.toString());
+                        }
                     }
                 }
             }
@@ -197,6 +210,19 @@ public class ArchiveExtractService {
         }
         ExtractTask task = tasks.get(taskId.trim());
         return task == null ? null : task.toView();
+    }
+
+    /** 请求取消运行中的解压任务（终止 7-Zip 进程或中断内置解压循环）；任务不存在或已过期时返回 null。 */
+    public ExtractTaskView cancelTask(String taskId) {
+        if (taskId == null || taskId.isBlank()) {
+            return null;
+        }
+        ExtractTask task = tasks.get(taskId.trim());
+        if (task == null) {
+            return null;
+        }
+        task.requestCancel();
+        return task.toView();
     }
 
     private void purgeOldTasks() {
@@ -360,6 +386,7 @@ public class ArchiveExtractService {
                      ZipArchiveInputStream zip = new ZipArchiveInputStream(in, "GBK", true, true)) {
                     ZipArchiveEntry entry;
                     while ((entry = zip.getNextEntry()) != null) {
+                        checkCancelled(task);
                         countEntry(counters, maxEntries);
                         if (entry.isUnixSymlink()) {
                             throw symlinkError();
@@ -409,6 +436,7 @@ public class ArchiveExtractService {
                             int maxEntries, long maxBytes, ExtractTask task) throws IOException {
         TarArchiveEntry entry;
         while ((entry = tar.getNextEntry()) != null) {
+            checkCancelled(task);
             countEntry(counters, maxEntries);
             if (entry.isSymbolicLink() || entry.isLink()) {
                 throw symlinkError();
@@ -436,6 +464,12 @@ public class ArchiveExtractService {
         }
     }
 
+    private static void checkCancelled(ExtractTask task) {
+        if (task != null && task.isCancelRequested()) {
+            throw new InvalidDownloadRequestException("解压已取消");
+        }
+    }
+
     private static void copyToFile(InputStream in, Path dest, Counters counters, long maxBytes,
                                    ExtractTask task) throws IOException {
         long remaining = maxBytes - counters.bytes;
@@ -448,6 +482,9 @@ public class ArchiveExtractService {
                 StandardOpenOption.CREATE, StandardOpenOption.TRUNCATE_EXISTING, StandardOpenOption.WRITE), BUFFER_SIZE)) {
             int read;
             while ((read = in.read(buffer)) >= 0) {
+                if (task != null && task.isCancelRequested()) {
+                    throw new InvalidDownloadRequestException("解压已取消");
+                }
                 if (read == 0) {
                     continue;
                 }
@@ -568,7 +605,8 @@ public class ArchiveExtractService {
         String pwdArg = "-p" + password;
 
         // 1) 预扫描：统计条目数、解压后总大小，识别符号链接（防 zip bomb，加密头需要密码）
-        SevenZipOutput listing = runSevenZip(List.of("l", "-slt", pwdArg, "--", source.toString()), timeout);
+        checkCancelled(task);
+        SevenZipOutput listing = runSevenZip(List.of("l", "-slt", pwdArg, "--", source.toString()), timeout, task);
         if (listing.exitCode() != 0) {
             throw mapSevenZipError(listing, password);
         }
@@ -581,6 +619,7 @@ public class ArchiveExtractService {
         }
 
         // 2) 解压到 staging，同时轮询 staging 大小估算进度
+        checkCancelled(task);
         ScheduledExecutorService monitor = null;
         if (task != null) {
             monitor = Executors.newSingleThreadScheduledExecutor(r -> {
@@ -594,7 +633,7 @@ public class ArchiveExtractService {
         SevenZipOutput extract;
         try {
             extract = runSevenZip(
-                    List.of("x", "-y", pwdArg, "-o" + staging, "--", source.toString()), timeout);
+                    List.of("x", "-y", pwdArg, "-o" + staging, "--", source.toString()), timeout, task);
         } finally {
             if (monitor != null) {
                 monitor.shutdownNow();
@@ -640,7 +679,7 @@ public class ArchiveExtractService {
     }
 
     /** 按顺序尝试配置的 7-Zip 或常见安装位置；全部失败才报“未找到 7-Zip”。 */
-    private SevenZipOutput runSevenZip(List<String> args, Duration timeout) {
+    private SevenZipOutput runSevenZip(List<String> args, Duration timeout, ExtractTask task) {
         List<String> candidates = sevenZipCandidates();
         List<String> failures = new ArrayList<>();
         for (String exe : candidates) {
@@ -653,6 +692,9 @@ public class ArchiveExtractService {
             } catch (IOException e) {
                 failures.add(exe);
                 continue;
+            }
+            if (task != null) {
+                task.attachProcess(process);
             }
             try {
                 // 关闭 stdin：避免 7-Zip 在需要密码/确认时等待交互输入
@@ -669,6 +711,15 @@ public class ArchiveExtractService {
                 process.destroyForcibly();
                 Thread.currentThread().interrupt();
                 throw new OperationFailedException("解压被中断");
+            } finally {
+                if (task != null) {
+                    task.clearProcess(process);
+                }
+            }
+            if (task != null && task.isCancelRequested()
+                    && (!finished || process.exitValue() != 0)) {
+                process.destroyForcibly();
+                throw new InvalidDownloadRequestException("解压已取消");
             }
             if (!finished) {
                 process.destroyForcibly();
@@ -749,7 +800,9 @@ public class ArchiveExtractService {
         List<Map<String, String>> blocks = new ArrayList<>();
         for (String line : output.split("\\r?\\n")) {
             String trimmed = line.trim();
-            if (trimmed.length() >= 2 && trimmed.chars().allMatch(ch -> ch == '-')) {
+            // 7-Zip -slt 的条目之间以空行分隔，头部与条目之间以全 '-' 分隔线分隔；
+            // 遇到新的 Path 字段也视为新块开始，兼容省略空行的版本/本地化输出。
+            if (trimmed.isEmpty() || (trimmed.length() >= 2 && trimmed.chars().allMatch(ch -> ch == '-'))) {
                 if (!fields.isEmpty()) {
                     blocks.add(fields);
                     fields = new HashMap<>();
@@ -760,7 +813,11 @@ public class ArchiveExtractService {
             if (eq > 0) {
                 String key = line.substring(0, eq).trim();
                 String value = line.substring(eq + 3).trim();
-                fields.putIfAbsent(key, value);
+                if ("Path".equals(key) && fields.containsKey("Path")) {
+                    blocks.add(fields);
+                    fields = new HashMap<>();
+                }
+                fields.put(key, value);
             }
         }
         if (!fields.isEmpty()) {
@@ -953,6 +1010,8 @@ public class ArchiveExtractService {
         private volatile String targetName = "";
         private volatile ExtractResult result;
         private volatile String error;
+        private volatile Process activeProcess;
+        private volatile boolean cancelRequested;
 
         private ExtractTask(String id, String root, String sourcePath, long initialTotalBytes) {
             this.id = id;
@@ -1001,6 +1060,40 @@ public class ArchiveExtractService {
             this.error = message;
             this.finishedAt = System.currentTimeMillis();
             this.state = "FAILED";
+        }
+
+        void markCancelled(String message) {
+            this.error = message;
+            this.finishedAt = System.currentTimeMillis();
+            this.state = "CANCELLED";
+        }
+
+        void requestCancel() {
+            if (finishedAt > 0) {
+                return;
+            }
+            cancelRequested = true;
+            Process process = activeProcess;
+            if (process != null) {
+                process.destroyForcibly();
+            }
+        }
+
+        boolean isCancelRequested() {
+            return cancelRequested;
+        }
+
+        void attachProcess(Process process) {
+            this.activeProcess = process;
+            if (cancelRequested) {
+                process.destroyForcibly();
+            }
+        }
+
+        void clearProcess(Process process) {
+            if (this.activeProcess == process) {
+                this.activeProcess = null;
+            }
         }
 
         ExtractTaskView toView() {

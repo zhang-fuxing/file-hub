@@ -239,11 +239,13 @@ class ArchiveExtractApiTest {
         Path encDir = WORK.resolve("encsrc");
         Files.createDirectories(encDir);
         Files.writeString(encDir.resolve("secret.txt"), "top-secret");
+        Files.writeString(encDir.resolve("second.txt"), "second-file");
         Path zip = ROOT_A.resolve("t8/secret.zip");
         Files.createDirectories(zip.getParent());
         Process process;
         try {
-            process = new ProcessBuilder("7z", "a", "-tzip", "-psecret", zip.toString(), "secret.txt")
+            process = new ProcessBuilder("7z", "a", "-tzip", "-psecret", zip.toString(),
+                    "secret.txt", "second.txt")
                     .directory(encDir.toFile())
                     .redirectErrorStream(true)
                     .start();
@@ -265,8 +267,12 @@ class ArchiveExtractApiTest {
         assertThat(body).contains("\"state\":\"SUCCESS\"");
         assertThat(body).contains("\"engine\":\"7z\"");
         assertThat(body).contains("\"percent\":100");
-        assertThat(body).contains("\"totalEntries\":1");
+        // 7-Zip 列表输出按条目逐块统计，不能把多个条目合并成一个导致进度总量错误
+        assertThat(body).contains("\"totalEntries\":2");
+        assertThat(body).contains("\"processedEntries\":2");
+        assertThat(body).contains("\"totalBytes\":21");
         assertThat(Files.readString(ROOT_A.resolve("t8/secret/secret.txt"))).isEqualTo("top-secret");
+        assertThat(Files.readString(ROOT_A.resolve("t8/secret/second.txt"))).isEqualTo("second-file");
     }
 
     @Test
@@ -319,6 +325,14 @@ class ArchiveExtractApiTest {
                         .timeout(Duration.ofSeconds(10)).GET().build(),
                 HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
         assertThat(response.statusCode()).isEqualTo(404);
+
+        HttpResponse<String> cancel = HTTP.send(
+                HttpRequest.newBuilder(uri("/api/admin/files/extract/tasks/not-exist/cancel"))
+                        .timeout(Duration.ofSeconds(10))
+                        .POST(HttpRequest.BodyPublishers.noBody()).build(),
+                HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+        assertThat(cancel.statusCode()).isEqualTo(404);
+        assertThat(cancel.body()).contains("解压任务不存在");
     }
 
     private HttpResponse<String> startExtractTask(String root, String path, String password) throws Exception {
