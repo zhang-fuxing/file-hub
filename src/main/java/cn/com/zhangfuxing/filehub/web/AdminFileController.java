@@ -186,16 +186,7 @@ public class AdminFileController {
         if (request == null || request.items() == null || request.items().isEmpty()) {
             throw new InvalidDownloadRequestException("items 不能为空");
         }
-        permissionService.requirePath(request.targetRoot(), request.targetPath(), RootPermission.WRITE);
-        for (FileOperationService.Item item : request.items()) {
-            if (item == null || item.root() == null || item.root().isBlank()) {
-                throw new InvalidDownloadRequestException("每个操作项都需要 root 与 path");
-            }
-            permissionService.requirePathTree(item.root(), item.path(), RootPermission.WRITE);
-            permissionService.requirePathTree(item.root(), item.path(), RootPermission.DELETE);
-            permissionService.requirePath(request.targetRoot(),
-                    joinPath(request.targetPath(), item.path()), RootPermission.WRITE);
-        }
+        requireTransferPermissions(false, request.items(), request.targetRoot(), request.targetPath());
         FileOperationService.OperationResult result = fileOperationService.move(
                 request.items(), request.targetRoot(), request.targetPath());
         recordTransferred("FILE_MOVE", result, request.targetRoot(), request.targetPath());
@@ -210,19 +201,91 @@ public class AdminFileController {
         if (request == null || request.items() == null || request.items().isEmpty()) {
             throw new InvalidDownloadRequestException("items 不能为空");
         }
-        permissionService.requirePath(request.targetRoot(), request.targetPath(), RootPermission.WRITE);
-        for (FileOperationService.Item item : request.items()) {
-            if (item == null || item.root() == null || item.root().isBlank()) {
-                throw new InvalidDownloadRequestException("每个操作项都需要 root 与 path");
-            }
-            permissionService.requirePathTree(item.root(), item.path(), RootPermission.READ);
-            permissionService.requirePath(request.targetRoot(),
-                    joinPath(request.targetPath(), item.path()), RootPermission.WRITE);
-        }
+        requireTransferPermissions(true, request.items(), request.targetRoot(), request.targetPath());
         FileOperationService.OperationResult result = fileOperationService.copy(
                 request.items(), request.targetRoot(), request.targetPath());
         recordTransferred("FILE_COPY", result, request.targetRoot(), request.targetPath());
         return result;
+    }
+
+    /**
+     * 启动后台移动任务（立即返回任务快照，客户端轮询进度、支持取消）；权限与旧同步接口一致。
+     */
+    @PostMapping("/files/move/tasks")
+    public FileOperationService.TransferTaskView startMoveTask(@RequestBody FileItemsRequest request) {
+        if (request == null || request.items() == null || request.items().isEmpty()) {
+            throw new InvalidDownloadRequestException("items 不能为空");
+        }
+        requireTransferPermissions(false, request.items(), request.targetRoot(), request.targetPath());
+        AuditService.DeferredAudit audit = auditService.defer();
+        return fileOperationService.startTransfer(false, request.items(), request.targetRoot(), request.targetPath(),
+                result -> recordTransferred(audit, "FILE_MOVE", result, request.targetRoot(), request.targetPath()));
+    }
+
+    /**
+     * 启动后台复制任务（立即返回任务快照，客户端轮询进度、支持取消）；权限与旧同步接口一致。
+     */
+    @PostMapping("/files/copy/tasks")
+    public FileOperationService.TransferTaskView startCopyTask(@RequestBody FileItemsRequest request) {
+        if (request == null || request.items() == null || request.items().isEmpty()) {
+            throw new InvalidDownloadRequestException("items 不能为空");
+        }
+        requireTransferPermissions(true, request.items(), request.targetRoot(), request.targetPath());
+        AuditService.DeferredAudit audit = auditService.defer();
+        return fileOperationService.startTransfer(true, request.items(), request.targetRoot(), request.targetPath(),
+                result -> recordTransferred(audit, "FILE_COPY", result, request.targetRoot(), request.targetPath()));
+    }
+
+    /**
+     * 查询后台移动/复制任务进度与结果；需与起始请求相同的路径权限。
+     */
+    @GetMapping("/files/transfer/tasks/{taskId}")
+    public FileOperationService.TransferTaskView transferTask(@PathVariable String taskId) {
+        FileOperationService.TransferTaskView view = fileOperationService.getTransferTask(taskId);
+        if (view == null) {
+            throw new DownloadLinkNotFoundException("传输任务不存在或已过期");
+        }
+        FileOperationService.TransferTaskAccess access = fileOperationService.getTransferTaskAccess(taskId);
+        if (access == null) {
+            throw new DownloadLinkNotFoundException("传输任务不存在或已过期");
+        }
+        requireTransferPermissions(access.copy(), access.items(), access.targetRoot(), access.targetPath());
+        return view;
+    }
+
+    /**
+     * 请求取消后台移动/复制任务（当前项清理暂存，已完成项保留）；需与起始请求相同的路径权限。
+     */
+    @PostMapping("/files/transfer/tasks/{taskId}/cancel")
+    public FileOperationService.TransferTaskView cancelTransferTask(@PathVariable String taskId) {
+        FileOperationService.TransferTaskView view = fileOperationService.cancelTransferTask(taskId);
+        if (view == null) {
+            throw new DownloadLinkNotFoundException("传输任务不存在或已过期");
+        }
+        FileOperationService.TransferTaskAccess access = fileOperationService.getTransferTaskAccess(taskId);
+        if (access == null) {
+            throw new DownloadLinkNotFoundException("传输任务不存在或已过期");
+        }
+        requireTransferPermissions(access.copy(), access.items(), access.targetRoot(), access.targetPath());
+        return view;
+    }
+
+    private void requireTransferPermissions(boolean copy, List<FileOperationService.Item> items,
+                                            String targetRoot, String targetPath) {
+        permissionService.requirePath(targetRoot, targetPath, RootPermission.WRITE);
+        for (FileOperationService.Item item : items) {
+            if (item == null || item.root() == null || item.root().isBlank()) {
+                throw new InvalidDownloadRequestException("每个操作项都需要 root 与 path");
+            }
+            if (copy) {
+                permissionService.requirePathTree(item.root(), item.path(), RootPermission.READ);
+            } else {
+                permissionService.requirePathTree(item.root(), item.path(), RootPermission.WRITE);
+                permissionService.requirePathTree(item.root(), item.path(), RootPermission.DELETE);
+            }
+            permissionService.requirePath(targetRoot,
+                    joinPath(targetPath, item.path()), RootPermission.WRITE);
+        }
     }
 
     /**
@@ -368,12 +431,18 @@ public class AdminFileController {
 
     private void recordTransferred(String action, FileOperationService.OperationResult result,
                                    String targetRoot, String targetPath) {
+        recordTransferred(auditService::record, action, result, targetRoot, targetPath);
+    }
+
+    private void recordTransferred(AuditService.DeferredAudit audit, String action,
+                                   FileOperationService.OperationResult result,
+                                   String targetRoot, String targetPath) {
         String target = targetRoot + (targetPath == null || targetPath.isBlank() ? "" : "/" + targetPath);
         for (FileOperationService.CompletedItem item : result.completed()) {
-            auditService.record(action, item.root(), item.path(), target, AuditService.SUCCESS, null);
+            audit.record(action, item.root(), item.path(), target, AuditService.SUCCESS, null);
         }
         for (FileOperationService.FailedItem item : result.failed()) {
-            auditService.record(action, item.root(), item.path(), target, AuditService.FAILURE,
+            audit.record(action, item.root(), item.path(), target, AuditService.FAILURE,
                     item.code() + ": " + item.message());
         }
     }

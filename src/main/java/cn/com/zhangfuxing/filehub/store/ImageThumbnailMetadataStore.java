@@ -32,6 +32,8 @@ public class ImageThumbnailMetadataStore implements AutoCloseable {
     private final String deleteSql;
     private final String deleteByRootSql;
     private final String selectColumnsByRoot;
+    private final String selectColumnsByPrefix;
+    private final String deleteByPrefixSql;
 
     private final HikariDataSource dataSource;
     private final JdbcTemplate jdbcTemplate;
@@ -64,6 +66,10 @@ public class ImageThumbnailMetadataStore implements AutoCloseable {
                 FROM %s
                 """.formatted(tableName);
         this.selectColumnsByRoot = selectColumns + " WHERE root = ?";
+        this.selectColumnsByPrefix = selectColumns
+                + " WHERE root = ? AND substr(rel_path, 1, ?) = ?";
+        this.deleteByPrefixSql = "DELETE FROM " + tableName
+                + " WHERE root = ? AND substr(rel_path, 1, ?) = ?";
         this.updateSql = """
                 UPDATE %s
                 SET source_size = ?, source_mtime = ?, thumbnail_file = ?,
@@ -127,6 +133,23 @@ public class ImageThumbnailMetadataStore implements AutoCloseable {
                 selectColumnsByRoot, (rs, rowNum) -> mapRow(rs), root);
         if (!existing.isEmpty()) {
             jdbcTemplate.update(deleteByRootSql, root);
+        }
+        return existing;
+    }
+
+    /**
+     * 按相对路径前缀（目录树干，需带结尾斜杠，如 {@code dir/}）删除整棵子树的元数据。
+     * 使用 substr 精确比较前缀，避免 LIKE 的通配符与大小写不敏感问题。
+     */
+    public synchronized List<Metadata> deleteByPrefix(String root, String relPathPrefix) {
+        if (root == null || relPathPrefix == null || relPathPrefix.isEmpty()) {
+            return List.of();
+        }
+        int length = relPathPrefix.length();
+        List<Metadata> existing = jdbcTemplate.query(
+                selectColumnsByPrefix, (rs, rowNum) -> mapRow(rs), root, length, relPathPrefix);
+        if (!existing.isEmpty()) {
+            jdbcTemplate.update(deleteByPrefixSql, root, length, relPathPrefix);
         }
         return existing;
     }

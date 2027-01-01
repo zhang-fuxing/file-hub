@@ -340,6 +340,26 @@ public class VideoThumbnailService {
     }
 
     /**
+     * 清理某个目录及其全部子路径对应的视频封面元数据与封面文件；移动或重命名目录时调用。
+     * 使用一条前缀 SQL 批量清理，避免对目录内每个文件逐条查询数据库。
+     */
+    public void deleteMetadataTree(String root, String relativeDir) {
+        VideoThumbnailMetadataStore store = metadataStore;
+        if (!isEnabled() || store == null || root == null || relativeDir == null || relativeDir.isEmpty()) {
+            return;
+        }
+        String prefix = relativeDir.endsWith("/") ? relativeDir : relativeDir + "/";
+        cleanupLock.writeLock().lock();
+        try {
+            store.deleteByPrefix(root, prefix).forEach(row -> deleteCoverQuietly(row.thumbnailFile()));
+        } catch (RuntimeException e) {
+            log.warn("批量清理视频封面元数据失败: root={}, path={}, reason={}", root, relativeDir, e.getMessage());
+        } finally {
+            cleanupLock.writeLock().unlock();
+        }
+    }
+
+    /**
      * 清理某个共享目录下全部视频封面元数据与封面文件；动态共享目录修改或删除时调用。
      */
     public int deleteByRoot(String root) {

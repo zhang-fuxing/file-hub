@@ -137,6 +137,26 @@ public class VideoThumbnailMetadataStore implements AutoCloseable {
         return existing;
     }
 
+    /**
+     * 按相对路径前缀（目录树干，需带结尾斜杠，如 {@code dir/}）删除整棵子树的元数据。
+     * 使用 substr 精确比较前缀，避免 LIKE 的通配符与大小写不敏感问题。
+     */
+    public synchronized List<Metadata> deleteByPrefix(String root, String relPathPrefix) {
+        if (root == null || relPathPrefix == null || relPathPrefix.isEmpty()) {
+            return List.of();
+        }
+        int length = relPathPrefix.length();
+        List<Metadata> existing = jdbcTemplate.query(
+                SELECT_COLUMNS + " WHERE root = ? AND substr(rel_path, 1, ?) = ?",
+                (rs, rowNum) -> mapRow(rs), root, length, relPathPrefix);
+        if (!existing.isEmpty()) {
+            jdbcTemplate.update(
+                    "DELETE FROM video_thumbnail WHERE root = ? AND substr(rel_path, 1, ?) = ?",
+                    root, length, relPathPrefix);
+        }
+        return existing;
+    }
+
     public synchronized boolean isOpen() {
         return !dataSource.isClosed();
     }

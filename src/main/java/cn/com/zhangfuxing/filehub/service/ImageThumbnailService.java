@@ -629,6 +629,37 @@ public class ImageThumbnailService {
     }
 
     /**
+     * 清理某个目录及其全部子路径对应的缩略图与大图预览元数据/文件；移动或重命名目录时调用。
+     * 使用一条前缀 SQL 批量清理，避免对目录内每个文件逐条查询数据库。
+     */
+    public void deleteMetadataTree(String root, String relativeDir) {
+        if (!isEnabled() || root == null || relativeDir == null || relativeDir.isEmpty()) {
+            return;
+        }
+        ImageThumbnailMetadataStore store = metadataStore;
+        ImageThumbnailMetadataStore previewStore = previewMetadataStore;
+        if (store == null && previewStore == null) {
+            return;
+        }
+        String prefix = relativeDir.endsWith("/") ? relativeDir : relativeDir + "/";
+        cleanupLock.writeLock().lock();
+        try {
+            if (store != null) {
+                store.deleteByPrefix(root, prefix).forEach(
+                        row -> deleteThumbnailQuietly(imagesDirectory, row.thumbnailFile()));
+            }
+            if (previewStore != null) {
+                previewStore.deleteByPrefix(root, prefix).forEach(
+                        row -> deleteThumbnailQuietly(previewDirectory, row.thumbnailFile()));
+            }
+        } catch (RuntimeException e) {
+            log.warn("批量清理图片缩略图元数据失败: root={}, path={}, reason={}", root, relativeDir, e.getMessage());
+        } finally {
+            cleanupLock.writeLock().unlock();
+        }
+    }
+
+    /**
      * 清理某个共享目录下全部图片缩略图元数据与缩略图文件；动态共享目录修改或删除时调用。
      */
     public int deleteByRoot(String root) {
