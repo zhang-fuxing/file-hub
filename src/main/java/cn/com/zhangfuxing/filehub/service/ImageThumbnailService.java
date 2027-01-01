@@ -116,7 +116,10 @@ public class ImageThumbnailService {
             new ConcurrentHashMap<>();
     private final int requestPoolSize;
     private final ExecutorService requestExecutor;
+    private final ExecutorService previewExecutor;
     private final ExecutorService prefetchExecutor;
+    /** 启用外部 ffmpeg 时用于快速缩放 JPEG 缩略图/预览图；未启用或非 JPEG 时走内置 ImageIO。 */
+    private final FfmpegImageScaler ffmpegScaler;
     private final ExecutorService uploadExecutor = Executors.newSingleThreadExecutor(runnable -> {
         Thread thread = new Thread(runnable, "image-thumbnail-upload");
         thread.setDaemon(true);
@@ -148,6 +151,20 @@ public class ImageThumbnailService {
             thread.setDaemon(true);
             return thread;
         });
+        int previewPoolSize = Math.max(1, Math.min(8, properties.getThumbnail().getPreview().getMaxConcurrency()));
+        this.previewExecutor = Executors.newFixedThreadPool(previewPoolSize, runnable -> {
+            Thread thread = new Thread(runnable, "image-preview-worker");
+            thread.setDaemon(true);
+            return thread;
+        });
+        FileHubProperties.Ffmpeg ffmpeg = properties.getThumbnail().getFfmpeg();
+        if (ffmpeg != null && ffmpeg.isEnabled()) {
+            this.ffmpegScaler = new FfmpegImageScaler(ffmpeg.getExecutable(), ffmpeg.getTimeout());
+            log.info("图片缩略图/大图预览已启用外部 ffmpeg 快速缩放 JPEG: executable={}, timeout={}ms",
+                    ffmpegScaler.executable(), ffmpegScaler.timeoutMillis());
+        } else {
+            this.ffmpegScaler = null;
+        }
     }
 
     public boolean isEnabled() {
@@ -470,7 +487,7 @@ public class ImageThumbnailService {
         CompletableFuture<Optional<StoredThumbnail>> future = existing != null ? existing : created;
         if (existing == null) {
             try {
-                requestExecutor.execute(() -> {
+                previewExecutor.execute(() -> {
                     try {
                         created.complete(loadOrGenerateStored(store, previewDirectory, root, relativePath,
                                 imagePath, baseSize, quality));
@@ -486,7 +503,7 @@ public class ImageThumbnailService {
             }
         }
         try {
-            long waitMillis = Math.max(0L, requestWait().toMillis());
+            long waitMillis = Math.max(0L, previewWait().toMillis());
             Optional<StoredThumbnail> generated = future.get(waitMillis, TimeUnit.MILLISECONDS);
             if (generated.isEmpty()) {
                 return new ThumbnailLookup(LookupStatus.FAILED, null);
@@ -515,6 +532,11 @@ public class ImageThumbnailService {
 
     private Duration requestWait() {
         Duration configured = properties.getThumbnail().getRequestWait();
+        return configured == null || configured.isNegative() ? Duration.ZERO : configured;
+    }
+
+    private Duration previewWait() {
+        Duration configured = properties.getThumbnail().getPreview().getRequestWait();
         return configured == null || configured.isNegative() ? Duration.ZERO : configured;
     }
 
@@ -751,10 +773,12 @@ public class ImageThumbnailService {
     @PreDestroy
     public void close() {
         requestExecutor.shutdownNow();
+        previewExecutor.shutdownNow();
         prefetchExecutor.shutdownNow();
         uploadExecutor.shutdownNow();
         try {
             requestExecutor.awaitTermination(2, TimeUnit.SECONDS);
+            previewExecutor.awaitTermination(2, TimeUnit.SECONDS);
             prefetchExecutor.awaitTermination(1, TimeUnit.SECONDS);
             uploadExecutor.awaitTermination(1, TimeUnit.SECONDS);
         } catch (InterruptedException e) {
@@ -893,6 +917,21 @@ public class ImageThumbnailService {
      * 避免把 10MB+ 大图按原始分辨率完整解码进内存（例如 6000x4000 解码后约 96MB，降采样后仅几 MB）。
      */
     private EncodedImage encodeImageFile(Path imagePath, int targetSize, float quality, boolean preview) {
+        if (ffmpegScaler != null) {
+            Path fileName = imagePath.getFileName();
+            if (fileName != null && FfmpegImageScaler.isJpegFileName(fileName.toString())) {
+                // 超大 JPEG（如 8000x12000、4:4:4 采样）用 ImageIO 解码需 8~10 秒，ffmpeg 约 1.4 秒；
+                // 失败（超时、可执行文件缺失、输出异常）时回退内置 ImageIO 解码。
+                FfmpegImageScaler.ScaledJpeg fast = ffmpegScaler.scaleJpeg(imagePath, targetSize, quality);
+                if (fast != null) {
+                    return new EncodedImage(fast.bytes(), fast.width(), fast.height());
+                }
+            }
+        }
+        return encodeImageFileWithImageIo(imagePath, targetSize, quality, preview);
+    }
+
+    private EncodedImage encodeImageFileWithImageIo(Path imagePath, int targetSize, float quality, boolean preview) {
         try (ImageInputStream stream = new FileImageInputStream(imagePath.toFile())) {
             ImageReader reader = null;
             try {

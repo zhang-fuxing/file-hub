@@ -221,8 +221,10 @@ export ANDROID_HOME=/path/to/android-sdk
 | `file-hub.thumbnail.folder.recursive` | 文件夹内没有直接图片时是否递归子目录查找第一张图片；查找时跳过 `.file-hub` 和符号链接 | `true` |
 | `file-hub.thumbnail.preview.enabled` | 是否启用大图预览变体（图片查看器/轮播按需生成长边 `size` 的 JPEG 并持久化到缩略图目录下的 `previews`）；关闭后 `/api/admin/files/preview` 返回 400，客户端回退加载原图 | `true` |
 | `file-hub.thumbnail.preview.size` | 大图预览基准最大边长（像素，范围 512–4096）；请求更小 `size` 时由基准变体即时缩放返回，更大时按该上限返回 | `2560` |
-| `file-hub.thumbnail.preview.quality` | 大图预览 JPEG 压缩质量（0–1，非法值回退 `0.85`） | `0.85` |
-| `file-hub.thumbnail.ffmpeg.enabled` | 是否启用外部 `ffmpeg` 抽帧；关闭时固定使用内置 JCodec（仅支持 H.264），开启后按 `priority` 顺序调用抽帧工具 | `false` |
+| `file-hub.thumbnail.preview.quality` | 大图预览 JPEG 压缩质量（0–1，非法值回退 `0.85`）；内置解码时同时作用于缩略图 | `0.85` |
+| `file-hub.thumbnail.preview.max-concurrency` | 大图预览生成的最大并发数（独立线程池，避免与列表缩略图互相排队拖慢快速滑动） | `3` |
+| `file-hub.thumbnail.preview.request-wait` | 预览图尚未生成时单个请求最多等待的时间（虚拟线程下阻塞等待成本低），超时返回 `503` + `Retry-After` 由客户端重试 | `20s` |
+| `file-hub.thumbnail.ffmpeg.enabled` | 是否启用外部 `ffmpeg`；开启后按 `priority` 顺序调用抽帧工具（关闭时固定使用内置 JCodec，仅支持 H.264），同时用于加速 JPEG 缩略图/大图预览生成（内置 ImageIO 解码一张 8700×11600 的 4:4:4 大图约 8–10 秒，ffmpeg 约 1.4 秒；失败自动回退内置解码） | `false` |
 | `file-hub.thumbnail.ffmpeg.executable` | `ffmpeg` 可执行文件路径（Windows 如 `D:/env/ffmpeg/bin/ffmpeg.exe`，Linux 如 `/usr/bin/ffmpeg`）；留空时按系统 `PATH` 查找 `ffmpeg` | 空 |
 | `file-hub.thumbnail.ffmpeg.priority` | 抽帧工具优先级（逗号分隔或 YAML 列表），可选值 `ffmpeg`、`jcodec`，按顺序尝试、前一个失败自动回退下一个；配置未知值或空列表时启动报错 | `ffmpeg,jcodec` |
 | `file-hub.thumbnail.ffmpeg.timeout` | 单次 `ffmpeg` 抽帧超时时间，超时强制结束子进程并视为失败 | `30s` |
@@ -355,6 +357,8 @@ file-hub:
 ### 视频封面抽帧工具（ffmpeg）
 
 视频封面抽帧默认使用纯 Java 的 **JCodec**，只支持 **H.264** 编码的 MP4/MOV/MKV 等常见容器；HEVC（H.265）、AV1、10bit 等视频抽帧会失败并返回 400。可选启用外部 **ffmpeg** 抽帧以支持这些格式。
+
+同一个 `ffmpeg` 开关也用于**加速 JPEG 图片的缩略图与大图预览生成**：内置 ImageIO 的 JPEG 解码器对超大照片（如 8000×12000、4:4:4 采样）无论是否降采样都要完整解码，单张需 8–10 秒；启用后 JPEG 优先交给 ffmpeg 一次完成解码、缩放与 JPEG 编码（单张约 1.4 秒，预览图体积通常 0.3–0.6MB），失败（程序缺失、超时、非 JPEG 格式）时自动回退内置 ImageIO，不影响原有行为。
 
 #### 配置与优先级
 
@@ -561,7 +565,7 @@ npm run dev         # 可选：http://localhost:5173，/api 与 /d 代理到 127
 | `GET` / `HEAD` | `/api/admin/files/download?root=&path=` | 直接下载共享目录内文件，支持与 `/d/{code}` 相同的 `Range`（单段）、`If-Range`、`HEAD` 语义；`Content-Disposition: attachment`、`Cache-Control: no-store` |
 | `GET` / `HEAD` | `/api/admin/files/content?root=&path=` | 媒体内联访问接口（供安卓客户端图片查看器、视频播放器使用）：`Content-Disposition: inline`、`Cache-Control: private, no-cache`、`ETag`、`Last-Modified`，同样支持 `Range`（单段）、`If-Range`、`HEAD` |
 | `GET` | `/api/admin/files/thumbnail?root=&path=&size=320` | 服务端生成图片缩略图或视频封面（JPEG，`size` 范围 64–1024，按比例缩放）；启用 `file-hub.thumbnail.folder.enabled=true` 时 `path` 可指向文件夹，返回文件夹内自然排序第一张图片（直接子文件优先，再按 `recursive` 递归子目录）的缩略图，文件夹封面复用该封面图片自身的持久化缩略图；图片缩略图按 `root + 相对路径` 持久化到磁盘与 SQLite 元数据（`images/` + `image-metadata.db`，记录原图大小/修改时间，未变化时直接复用，变化或文件缺失时重新生成，无法解码的图片记录 `FAILED`，小文件回退原图、超过 `file-hub.thumbnail.fallback-max-bytes` 返回 400），不再使用内存 LRU，缩略图生成采用 `ImageReader` 按目标尺寸降采样解码（避免 10MB+ 大图按原分辨率解码占用百 MB 内存）；缺少缓存时由后台线程池（`file-hub.thumbnail.max-concurrency`，默认 2）生成、同一路径并发请求合并，请求最多等待 `file-hub.thumbnail.request-wait`（默认 8s），超时返回 `503` + `Retry-After: 1` 由客户端重试；解压压缩包完成后会在后台预生成解压目录内图片的缩略图；视频自动模式默认通过内置 JCodec 抽取约 1 秒处帧（失败时回退首帧），仅支持 H.264 编码的 MP4/MOV/MKV 等常见容器；启用 `file-hub.thumbnail.ffmpeg.enabled=true` 后按 `file-hub.thumbnail.ffmpeg.priority` 顺序调用外部 ffmpeg / JCodec（ffmpeg 支持 HEVC、AV1 等编码，前一个工具失败自动回退下一个），并发限制 2 个；视频封面按 `root + 相对路径` 持久化到磁盘与 SQLite 元数据（`covers/` + `metadata.db`，记录原视频大小/修改时间，未变化时直接复用，不再重复抽帧；失败结果也记录为 `FAILED` 避免反复探测，抽帧方案变化后重试一次）；响应 `Cache-Control: private, max-age=600`，ETag/缓存键包含图片/封面生成版本，源变化或重新抽帧后立即失效；不支持的图片格式或无法解码的图片在不超过 `file-hub.thumbnail.fallback-max-bytes`（默认 2MB）时回退原图，超出返回 400，无法抽帧的视频返回 400（客户端显示占位图标） |
-| `GET` | `/api/admin/files/preview?root=&path=&size=2560` | 服务端按需生成并缓存大图预览变体（JPEG，`size` 范围 512–4096，超过 `file-hub.thumbnail.preview.size` 按上限返回），供图片查看器/轮播作为默认加载源，避免直接下载、完整解码 20–40MB 原图；与图片缩略图共用降采样解码（`ImageReader` 取最接近目标尺寸的采样因子，解码位图不超过目标尺寸的 1.5 倍）、后台并发队列（默认 2）、同路径请求合并与 `file-hub.thumbnail.request-wait`（超时返回 `503` + `Retry-After: 1`，`X-Preview-Status: pending`）；预览图持久化到 `previews/<sha256(root + "\0" + 相对路径 + "|preview|" + 基准边长)>.jpg`，元数据保存在 `preview-metadata.db` 的 `image_preview` 表（按原图大小/修改时间失效，删除图片、删除共享目录或启动扫描清理时同步删除）；请求更小的 `size`（如 640/1280）由已存基准变体即时缩放，不重新生成文件；响应 `Cache-Control: private, max-age=600` 与 `ETag`（源变化自动失效），支持 `If-None-Match` 返回 `304`；功能关闭、不支持格式或无法解码返回 `400`，文件不存在返回 `404`，由客户端回退原图 |
+| `GET` | `/api/admin/files/preview?root=&path=&size=2560` | 服务端按需生成并缓存大图预览变体（JPEG，`size` 范围 512–4096，超过 `file-hub.thumbnail.preview.size` 按上限返回），供图片查看器/轮播作为默认加载源，避免直接下载、完整解码 20–40MB 原图；与图片缩略图共用降采样解码（`ImageReader` 取最接近目标尺寸的采样因子，解码位图不超过目标尺寸的 1.5 倍）、后台并发队列（默认 2）、同路径请求合并与 `file-hub.thumbnail.request-wait`（超时返回 `503` + `Retry-After: 1`，`X-Preview-Status: pending`）；预览图持久化到 `previews/<sha256(root + "\0" + 相对路径 + "|preview|" + 基准边长)>.jpg`，元数据保存在 `preview-metadata.db` 的 `image_preview` 表（按原图大小/修改时间失效，删除图片、删除共享目录或启动扫描清理时同步删除）；请求更小的 `size`（如 640/1280）由已存基准变体即时缩放，不重新生成文件；启用 `file-hub.thumbnail.ffmpeg` 时 JPEG 优先由 ffmpeg 缩放（失败回退 ImageIO）；响应 `Cache-Control: private, max-age=600` 与 `ETag`（源变化自动失效），支持 `If-None-Match` 返回 `304`；功能关闭、不支持格式或无法解码返回 `400`，文件不存在返回 `404`，由客户端回退原图 |
 | `GET` | `/api/admin/files/thumbnail/meta?root=&path=` | 查询视频封面当前元数据：`{status, width, height, frameTimeSeconds, customTime, generatedAt}`；`status` 可为 `READY` / `FAILED` / `MISSING`（尚未生成），`customTime=true` 表示该封面由用户指定时间抽取；非视频文件返回 `400`，文件不存在返回 `404` |
 | `POST` | `/api/admin/files/thumbnail/refresh` | 请求体 `{root, path, timeSeconds?}` 强制重新抽取视频封面并返回最新元数据（结构同上）；`timeSeconds` 省略或为 `null` 时恢复自动选帧（约 1 秒处，失败回退首帧），指定时必须是 `0`–`2592000` 的秒数（`0` 表示第一帧，超出视频时长时由当前抽帧工具取末尾帧或失败），指定时间会记录为手动封面，源视频变化后仍按该时间重抽；指定时间抽帧失败不会覆盖已有可用封面，返回 `400` 并带明确原因；非视频文件返回 `400`，文件不存在返回 `404` |
 | `POST` | `/api/admin/uploads` | 初始化上传：`{root, targetPath, fileName, size, overwrite?}`；`targetPath` 不存在时自动创建，`overwrite` 默认 `false`；目标已存在且不覆盖返回 `409`，超出 `max-file-size` 返回 `413` |

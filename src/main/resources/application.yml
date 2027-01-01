@@ -269,6 +269,10 @@ file-hub:
       size: ${FILE_HUB_THUMBNAIL_PREVIEW_SIZE:2560}
       # 预览图 JPEG 压缩质量（0~1）
       quality: ${FILE_HUB_THUMBNAIL_PREVIEW_QUALITY:0.85}
+      # 大图预览生成的最大并发数（独立于缩略图线程池，避免快速滑动时互相排队）
+      max-concurrency: ${FILE_HUB_THUMBNAIL_PREVIEW_MAX_CONCURRENCY:3}
+      # 预览图尚未生成时请求最多等待的时间；超时返回 503 + Retry-After 由客户端重试
+      request-wait: ${FILE_HUB_THUMBNAIL_PREVIEW_REQUEST_WAIT:20s}
     # 视频封面抽帧（可选）：默认内置 JCodec（仅 H.264）；启用 ffmpeg 后支持 HEVC/AV1 等
     # 按 priority 顺序依次调用，前一个失败自动尝试下一个
     ffmpeg:

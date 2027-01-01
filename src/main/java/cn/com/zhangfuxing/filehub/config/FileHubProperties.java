@@ -1009,6 +1009,12 @@ public class FileHubProperties {
         /** 预览图 JPEG 压缩质量（0~1） */
         private float quality = 0.85f;
 
+        /** 大图预览生成的最大并发数（独立线程池，避免与列表缩略图互相排队） */
+        private int maxConcurrency = 3;
+
+        /** 预览图尚未生成时请求最多等待的时间（虚拟线程下阻塞等待成本低；超时返回 503 由客户端重试） */
+        private Duration requestWait = Duration.ofSeconds(20);
+
         public boolean isEnabled() {
             return enabled;
         }
@@ -1031,6 +1037,22 @@ public class FileHubProperties {
 
         public void setQuality(float quality) {
             this.quality = quality;
+        }
+
+        public int getMaxConcurrency() {
+            return maxConcurrency;
+        }
+
+        public void setMaxConcurrency(int maxConcurrency) {
+            this.maxConcurrency = maxConcurrency;
+        }
+
+        public Duration getRequestWait() {
+            return requestWait;
+        }
+
+        public void setRequestWait(Duration requestWait) {
+            this.requestWait = requestWait;
         }
     }
 
