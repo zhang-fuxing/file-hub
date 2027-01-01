@@ -342,7 +342,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun login(username: String, password: String, forceAutoBind: Boolean = false) {
+    fun login(username: String, password: String, rememberDevice: Boolean = true) {
         if (_auth.value.submitting) return
         val trimmedUsername = username.trim()
         if (trimmedUsername.isEmpty() || password.isEmpty()) {
@@ -369,7 +369,17 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 )
                 _browser.value = BrowserState()
                 refreshRootsAndBrowse()
-                autoBindLocalKeyIfNeeded(force = forceAutoBind)
+                val loggedInUsername = result.user?.username?.takeIf { it.isNotBlank() } ?: trimmedUsername
+                if (rememberDevice) {
+                    // 用户明确同意（或从未拒绝过）：为本机绑定免密密钥；force 会清掉之前的跳过标记
+                    autoBindLocalKeyIfNeeded(force = true)
+                } else {
+                    // 用户在密码表单主动取消“在此设备记住我”：记录跳过标记，之后不再自动绑定
+                    graph.settingsStore.autoKeyBindSkipped =
+                        graph.settingsStore.autoKeyBindSkipped + autoBindIdentity(url, loggedInUsername)
+                }
+                touchLocalKeyLastUsed(loggedInUsername)
+                _auth.update { it.copy(localKeys = localKeysForCurrentServer()) }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -393,7 +403,36 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         return graph.settingsStore.loginKeys.filter { key ->
             key.keyId > 0L && key.username.isNotBlank() && key.keyAlias.isNotBlank() &&
                 runCatching { SettingsStore.normalizeBaseUrl(key.serverUrl) == currentServer }.getOrDefault(false)
-        }.sortedBy { it.username.lowercase() }
+        }.sortedWith(compareByDescending<LocalLoginKey> { it.lastUsedAt }.thenBy { it.username.lowercase() })
+    }
+
+    /** 当前用户名是否仍允许在密码登录成功后自动开启免密：用户主动取消“记住我”或清理过免密的账号返回 false。 */
+    fun shouldRememberAccount(usernameInput: String): Boolean {
+        val username = usernameInput.trim()
+        if (username.isEmpty()) return true
+        return autoBindIdentity(baseUrl.value, username) !in graph.settingsStore.autoKeyBindSkipped
+    }
+
+    /** 记录账号最近一次登录成功的时间，用于登录页免密账号列表的排序与“上次使用”展示。 */
+    private fun touchLocalKeyLastUsed(usernameInput: String) {
+        val username = usernameInput.trim()
+        if (username.isEmpty()) return
+        val currentServer = runCatching { SettingsStore.normalizeBaseUrl(baseUrl.value) }.getOrNull() ?: return
+        val now = System.currentTimeMillis()
+        var changed = false
+        val updated = graph.settingsStore.loginKeys.map { key ->
+            val sameAccount = key.username.equals(username, ignoreCase = true) &&
+                runCatching { SettingsStore.normalizeBaseUrl(key.serverUrl) == currentServer }.getOrDefault(false)
+            if (sameAccount) {
+                changed = true
+                key.copy(lastUsedAt = now)
+            } else {
+                key
+            }
+        }
+        if (changed) {
+            graph.settingsStore.loginKeys = updated
+        }
     }
 
     private fun findLocalKey(username: String): LocalLoginKey? {
@@ -449,6 +488,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     throw IllegalStateException("服务端未返回登录凭证")
                 }
                 graph.settingsStore.authToken = result.token
+                touchLocalKeyLastUsed(localKey.username)
                 _auth.value = AuthState(
                     checking = false,
                     enabled = true,
@@ -472,7 +512,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     _auth.update {
                         it.copy(
                             submitting = false,
-                            error = "本机登录密钥已失效，已清除「${localKey.username}」的本机记录；请使用密码登录后重新绑定",
+                            error = "「${localKey.username}」的免密登录已失效，已从本机移除；请用密码登录一次重新开启",
                             localKeys = localKeysForCurrentServer(),
                             keysError = null
                         )
@@ -537,7 +577,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     deviceName = created.name.ifBlank { name },
                     publicKeyBase64 = generated.publicKeyBase64,
                     fingerprint = created.fingerprint.ifBlank { generated.fingerprint },
-                    keyAlias = generated.alias
+                    keyAlias = generated.alias,
+                    lastUsedAt = System.currentTimeMillis()
                 )
                 val existingKeys = graph.settingsStore.loginKeys
                 val oldAlias = existingKeys.firstOrNull { existing ->
@@ -562,7 +603,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     )
                 }
                 postMessage(
-                    if (auto) "已为本机自动绑定登录密钥：${local.deviceName}，之后可免密登录"
+                    if (auto) "已为 $username 开启免密登录，下次在此设备可直接免密进入"
                     else "已为本机绑定登录密钥：${local.deviceName}"
                 )
             } catch (e: CancellationException) {

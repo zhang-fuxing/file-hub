@@ -82,7 +82,9 @@ data class LocalLoginKey(
     val deviceName: String = "",
     val publicKeyBase64: String = "",
     val fingerprint: String = "",
-    val keyAlias: String = ""
+    val keyAlias: String = "",
+    /** 本机最近一次使用该免密账号登录的时间（毫秒时间戳，0 表示尚未使用过），仅用于登录页排序与展示。 */
+    val lastUsedAt: Long = 0L
 )
 
 data class RootOptions(

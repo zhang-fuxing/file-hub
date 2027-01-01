@@ -135,8 +135,12 @@ class MainActivity : ComponentActivity() {
                                 auth = auth,
                                 baseUrl = baseUrl,
                                 serverInfo = serverInfo,
-                                onLogin = { username, password, ensureKey -> viewModel.login(username, password, ensureKey) },
+                                onLogin = { username, password, rememberDevice ->
+                                    viewModel.login(username, password, rememberDevice)
+                                },
                                 onKeyLogin = { username -> viewModel.loginWithKey(username) },
+                                onRemoveLocalAccount = { keyId -> viewModel.clearLocalLoginKeyRecord(keyId) },
+                                shouldRememberAccount = { username -> viewModel.shouldRememberAccount(username) },
                                 onClearError = { viewModel.clearAuthError() },
                                 onChangeServer = { showSettings = true }
                             )
