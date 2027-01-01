@@ -82,6 +82,25 @@ const scrollTop = ref(0)
 const viewportHeight = ref(600)
 const viewportWidth = ref(800)
 const headerHeight = ref(42)
+const scrollPositions = new Map()
+const MAX_SCROLL_POSITIONS = 100
+let restoringScroll = false
+let displayedScrollKey = '__none__'
+
+function directoryScrollKey() {
+  if (!currentRoot.value || activeQuery.keyword || activeQuery.scope !== 'directory' || activeQuery.fileType) return ''
+  return `${viewMode.value}|${activeQuery.sort}|${activeQuery.order}|${currentRoot.value}:${currentPath.value}`
+}
+
+function rememberCurrentScroll() {
+  const key = directoryScrollKey()
+  const container = scrollContainer.value
+  if (!key || !container || displayedScrollKey !== key) return
+  scrollPositions.set(key, container.scrollTop)
+  if (scrollPositions.size > MAX_SCROLL_POSITIONS) {
+    scrollPositions.delete(scrollPositions.keys().next().value)
+  }
+}
 
 const newFolderModal = ref(false)
 const newFolderName = ref('')
@@ -741,6 +760,7 @@ function onScroll(event) {
   const container = event.target
   scrollTop.value = container.scrollTop
   viewportHeight.value = container.clientHeight
+  if (!restoringScroll && !loadingInitial.value) rememberCurrentScroll()
   if (hasMore.value && !loadingInitial.value && !loadingMore.value && !loadMoreError.value) {
     const distanceToBottom = container.scrollHeight - container.scrollTop - container.clientHeight
     if (distanceToBottom < loadMoreThreshold()) {
@@ -792,6 +812,9 @@ async function setViewMode(mode) {
 }
 
 async function reloadEntries() {
+  if (!loadingInitial.value) rememberCurrentScroll()
+  const targetKey = directoryScrollKey()
+  const targetTop = targetKey ? (scrollPositions.get(targetKey) || 0) : 0
   if (!roots.value.length) {
     if (activeController) activeController.abort()
     browseToken++
@@ -816,12 +839,14 @@ async function reloadEntries() {
     errorMessage.value = ''
     clearSelection()
     scrollTop.value = 0
+    displayedScrollKey = '__none__'
     await nextTick()
     if (scrollContainer.value) scrollContainer.value.scrollTop = 0
     updateViewport()
     return
   }
   if (!currentRoot.value && activeQuery.scope !== 'all') {
+    displayedScrollKey = '__none__'
     entries.value = []
     total.value = 0
     hasMore.value = false
@@ -840,6 +865,7 @@ async function reloadEntries() {
   hasMore.value = false
   loadedPage.value = 0
   scrollTop.value = 0
+  displayedScrollKey = targetKey || '__none__'
   await nextTick()
   if (scrollContainer.value) scrollContainer.value.scrollTop = 0
   updateViewport()
@@ -862,6 +888,43 @@ async function reloadEntries() {
     if (token === browseToken) {
       loadingInitial.value = false
       await nextTick()
+      updateViewport()
+      if (targetTop > 0) {
+        await restoreScrollPosition(token, targetTop)
+      } else {
+        maybeLoadMore()
+      }
+    }
+  }
+}
+
+async function restoreScrollPosition(token, targetTop) {
+  if (!directoryScrollKey()) return
+  restoringScroll = true
+  try {
+    for (let attempt = 0; attempt < 60 && token === browseToken; attempt++) {
+      const container = scrollContainer.value
+      if (!container) break
+      await nextTick()
+      updateViewport()
+      const maxScroll = Math.max(0, container.scrollHeight - container.clientHeight)
+      if (maxScroll >= targetTop || !hasMore.value) {
+        container.scrollTop = Math.min(targetTop, maxScroll)
+        scrollTop.value = container.scrollTop
+        break
+      }
+      if (loadingMore.value) {
+        await new Promise((resolve) => setTimeout(resolve, 60))
+        continue
+      }
+      if (loadMoreError.value) break
+      await loadMore()
+    }
+  } finally {
+    restoringScroll = false
+    const container = scrollContainer.value
+    if (container) {
+      scrollTop.value = container.scrollTop
       updateViewport()
       maybeLoadMore()
     }
@@ -916,6 +979,8 @@ function ensureUploadsInitialized() {
 function resetWorkspaceState() {
   if (activeController) activeController.abort()
   browseToken++
+  scrollPositions.clear()
+  displayedScrollKey = '__none__'
   roots.value = []
   currentRoot.value = ''
   currentPath.value = ''
@@ -1581,6 +1646,7 @@ async function refreshView() {
 }
 
 async function navigateTo(rootName, path) {
+  rememberCurrentScroll()
   clearSelection()
   const goingToRoot = Boolean(rootName)
   currentRoot.value = goingToRoot ? rootName : ''
