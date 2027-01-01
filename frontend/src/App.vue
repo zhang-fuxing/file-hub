@@ -4380,7 +4380,7 @@ onBeforeUnmount(() => {
                 autocomplete="off"
                 :disabled="moveCopyDialog.creatingFolder"
                 @keyup.enter.stop="createMoveCopyFolder"
-                @keyup.esc.stop="cancelMoveCopyNewFolder"
+                @keydown.esc.stop="cancelMoveCopyNewFolder"
               />
               <button
                 class="btn primary"
