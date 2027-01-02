@@ -61,6 +61,7 @@ public class TrashService {
     private final VideoThumbnailService videoThumbnailService;
     private final ImageThumbnailService imageThumbnailService;
     private final FileBrowserService fileBrowserService;
+    private final FavoriteService favoriteService;
     private final ObjectMapper objectMapper;
     private final TrashRepository repository;
     private final Set<String> syncedRoots = ConcurrentHashMap.newKeySet();
@@ -72,6 +73,7 @@ public class TrashService {
                         VideoThumbnailService videoThumbnailService,
                         ImageThumbnailService imageThumbnailService,
                         FileBrowserService fileBrowserService,
+                        FavoriteService favoriteService,
                         ObjectMapper objectMapper,
                         MetadataDatabase metadataDatabase) {
         this.rootPathRegistry = rootPathRegistry;
@@ -79,6 +81,7 @@ public class TrashService {
         this.videoThumbnailService = videoThumbnailService;
         this.imageThumbnailService = imageThumbnailService;
         this.fileBrowserService = fileBrowserService;
+        this.favoriteService = favoriteService;
         this.objectMapper = objectMapper;
         this.repository = new TrashRepository(metadataDatabase);
     }
@@ -93,6 +96,7 @@ public class TrashService {
     public void delete(String root, String path, boolean recursive) {
         if (!isEnabled()) {
             fileBrowserService.delete(root, path, recursive);
+            cleanupFavoritesQuietly(root, path);
             return;
         }
         lock.lock();
@@ -100,6 +104,15 @@ public class TrashService {
             deleteLocked(root, path, recursive);
         } finally {
             lock.unlock();
+        }
+    }
+
+    /** 删除后清理指向原路径（含子路径）的失效收藏，失败不影响删除结果。 */
+    private void cleanupFavoritesQuietly(String root, String path) {
+        try {
+            favoriteService.removePath(root, path);
+        } catch (RuntimeException e) {
+            log.warn("清理失效收藏失败 root={} path={}: {}", root, path, e.getMessage());
         }
     }
 
@@ -165,6 +178,7 @@ public class TrashService {
             videoThumbnailService.deleteMetadata(rootName, relative);
             imageThumbnailService.deleteMetadata(rootName, relative);
         }
+        cleanupFavoritesQuietly(rootName, originalPath);
     }
 
     private Instant resolveExpiresAt(Instant deletedAt) {

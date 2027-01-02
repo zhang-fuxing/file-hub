@@ -58,6 +58,7 @@ public class FileOperationService {
     private final RootPathRegistry rootPathRegistry;
     private final VideoThumbnailService videoThumbnailService;
     private final ImageThumbnailService imageThumbnailService;
+    private final FavoriteService favoriteService;
     private final ConcurrentHashMap<String, TransferTask> transferTasks = new ConcurrentHashMap<>();
     private final ExecutorService transferExecutor = Executors.newFixedThreadPool(2, r -> {
         Thread thread = new Thread(r, "file-transfer-worker");
@@ -67,10 +68,12 @@ public class FileOperationService {
 
     public FileOperationService(RootPathRegistry rootPathRegistry,
                                 VideoThumbnailService videoThumbnailService,
-                                ImageThumbnailService imageThumbnailService) {
+                                ImageThumbnailService imageThumbnailService,
+                                FavoriteService favoriteService) {
         this.rootPathRegistry = rootPathRegistry;
         this.videoThumbnailService = videoThumbnailService;
         this.imageThumbnailService = imageThumbnailService;
+        this.favoriteService = favoriteService;
     }
 
     @PreDestroy
@@ -132,6 +135,12 @@ public class FileOperationService {
                     throw new IllegalStateException("重命名失败: " + e.getMessage(), e);
                 }
                 invalidateMetadata(rootName, oldRelative, directory);
+            }
+            String newRelative = rootPathRegistry.relativePath(rootPath, target);
+            try {
+                favoriteService.migratePath(rootName, oldRelative, rootName, newRelative);
+            } catch (RuntimeException e) {
+                log.warn("迁移收藏路径失败 root={} from={} to={}: {}", rootName, oldRelative, newRelative, e.getMessage());
             }
             try {
                 return toEntry(rootName, rootPath, target);
@@ -427,6 +436,7 @@ public class FileOperationService {
             try {
                 Files.move(plan.source(), plan.target());
                 invalidateMetadata(plan.itemRoot(), plan.sourceRelative(), plan.directory());
+                migrateFavorites(plan);
                 return;
             } catch (IOException moveError) {
                 if (!Files.exists(plan.source(), LinkOption.NOFOLLOW_LINKS)) {
@@ -445,6 +455,19 @@ public class FileOperationService {
         }
         deleteSourceAfterCopy(plan);
         invalidateMetadata(plan.itemRoot(), plan.sourceRelative(), plan.directory());
+        migrateFavorites(plan);
+    }
+
+    /** 移动完成后同步迁移收藏路径（失败不影响主流程）。 */
+    private void migrateFavorites(PlannedItem plan) {
+        try {
+            favoriteService.migratePath(plan.itemRoot(), plan.sourceRelative(),
+                    plan.targetRootName(), plan.targetRelative());
+        } catch (RuntimeException e) {
+            log.warn("迁移收藏路径失败 root={} from={} to={}/{}: {}",
+                    plan.itemRoot(), plan.sourceRelative(), plan.targetRootName(), plan.targetRelative(),
+                    e.getMessage());
+        }
     }
 
     private void copyToStaging(PlannedItem plan, TransferTask task, ItemProgress progress) throws IOException {

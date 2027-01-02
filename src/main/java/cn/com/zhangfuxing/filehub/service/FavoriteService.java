@@ -118,6 +118,110 @@ public class FavoriteService {
         jdbcTemplate.update("DELETE FROM favorite WHERE root = ?", rootName.trim());
     }
 
+    /**
+     * 重命名/移动后迁移收藏路径（覆盖所有用户，可在后台任务线程调用）：
+     * 精确匹配的收藏项更新路径与显示名称，目录下的子项按前缀替换路径，跨共享目录移动时同时更新 root。
+     *
+     * @return 受影响的收藏数量
+     */
+    public int migratePath(String fromRootInput, String fromPathInput,
+                           String toRootInput, String toPathInput) {
+        if (fromRootInput == null || fromRootInput.isBlank()
+                || fromPathInput == null || fromPathInput.isBlank()
+                || toRootInput == null || toRootInput.isBlank()
+                || toPathInput == null || toPathInput.isBlank()) {
+            return 0;
+        }
+        String fromRoot = fromRootInput.trim();
+        String toRoot = toRootInput.trim();
+        String from = trimPath(fromPathInput);
+        String to = trimPath(toPathInput);
+        if (from.isEmpty() || to.isEmpty()) {
+            return 0;
+        }
+        if (fromRoot.equals(toRoot) && from.equals(to)) {
+            return 0;
+        }
+        String fromLower = from.toLowerCase(Locale.ROOT);
+        String childPrefixLower = fromLower + "/";
+        String toName = lastSegment(to);
+        List<FavoriteEntry> rows = loadRootFavorites(fromRoot);
+        int updated = 0;
+        for (FavoriteEntry row : rows) {
+            String path = row.path();
+            String lower = path.toLowerCase(Locale.ROOT);
+            String newPath;
+            String newName = row.name();
+            if (lower.equals(fromLower)) {
+                newPath = to;
+                newName = toName;
+            } else if (lower.startsWith(childPrefixLower)) {
+                newPath = to + path.substring(from.length());
+            } else {
+                continue;
+            }
+            updated += jdbcTemplate.update("""
+                    UPDATE favorite SET root = ?, path = ?, name = ?
+                    WHERE user_key = ? AND root = ? AND path = ?
+                    """, toRoot, newPath, newName, row.user(), fromRoot, path);
+        }
+        return updated;
+    }
+
+    /** 删除文件/目录后清理指向该路径（及其子路径）的失效收藏。 */
+    public int removePath(String rootInput, String pathInput) {
+        if (rootInput == null || rootInput.isBlank() || pathInput == null || pathInput.isBlank()) {
+            return 0;
+        }
+        String rootName = rootInput.trim();
+        String target = trimPath(pathInput);
+        if (target.isEmpty()) {
+            return 0;
+        }
+        String lower = target.toLowerCase(Locale.ROOT);
+        String childPrefix = lower + "/";
+        List<FavoriteEntry> rows = loadRootFavorites(rootName);
+        int removed = 0;
+        for (FavoriteEntry row : rows) {
+            String rowLower = row.path().toLowerCase(Locale.ROOT);
+            if (!rowLower.equals(lower) && !rowLower.startsWith(childPrefix)) {
+                continue;
+            }
+            removed += jdbcTemplate.update(
+                    "DELETE FROM favorite WHERE user_key = ? AND root = ? AND path = ?",
+                    row.user(), rootName, row.path());
+        }
+        return removed;
+    }
+
+    private List<FavoriteEntry> loadRootFavorites(String rootName) {
+        return jdbcTemplate.query("""
+                SELECT user_key, root, path, name, is_directory, added_at FROM favorite
+                WHERE root = ?
+                """,
+                (rs, rowNum) -> new FavoriteEntry(
+                        rs.getString("user_key"), rs.getString("root"), rs.getString("path"),
+                        rs.getString("name"), rs.getInt("is_directory") != 0,
+                        Instant.ofEpochMilli(rs.getLong("added_at"))),
+                rootName);
+    }
+
+    private static String trimPath(String path) {
+        String value = path.trim().replace('\\', '/');
+        while (value.startsWith("/")) {
+            value = value.substring(1);
+        }
+        while (value.endsWith("/") && value.length() > 1) {
+            value = value.substring(0, value.length() - 1);
+        }
+        return value;
+    }
+
+    private static String lastSegment(String path) {
+        int index = path.lastIndexOf('/');
+        return index >= 0 ? path.substring(index + 1) : path;
+    }
+
     private String currentUserKey() {
         if (!authService.isEnabled()) {
             return DEFAULT_USER;

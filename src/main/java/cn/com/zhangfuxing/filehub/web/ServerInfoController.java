@@ -1,6 +1,7 @@
 package cn.com.zhangfuxing.filehub.web;
 
 import cn.com.zhangfuxing.filehub.FileHubApplication;
+import cn.com.zhangfuxing.filehub.config.FileHubProperties;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.boot.info.BuildProperties;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -17,9 +18,12 @@ public class ServerInfoController {
     private static final String APP_NAME = "FileHub";
 
     private final ObjectProvider<BuildProperties> buildPropertiesProvider;
+    private final FileHubProperties properties;
 
-    public ServerInfoController(ObjectProvider<BuildProperties> buildPropertiesProvider) {
+    public ServerInfoController(ObjectProvider<BuildProperties> buildPropertiesProvider,
+                                FileHubProperties properties) {
         this.buildPropertiesProvider = buildPropertiesProvider;
+        this.properties = properties;
     }
 
     @GetMapping("/api/server-info")
@@ -27,7 +31,8 @@ public class ServerInfoController {
         BuildProperties build = buildPropertiesProvider.getIfAvailable();
         String version = build != null ? build.getVersion() : fallbackVersion();
         String buildTime = build != null && build.getTime() != null ? build.getTime().toString() : null;
-        return new ServerInfoView(APP_NAME, version, buildTime, resolveGitCommit());
+        boolean trashEnabled = properties.getTrash().isEnabled();
+        return new ServerInfoView(APP_NAME, version, buildTime, resolveGitCommit(), trashEnabled);
     }
 
     private static String fallbackVersion() {
@@ -44,6 +49,7 @@ public class ServerInfoController {
         return value == null || value.isBlank() ? null : value.trim();
     }
 
-    public record ServerInfoView(String name, String version, String buildTime, String gitCommit) {
+    public record ServerInfoView(String name, String version, String buildTime, String gitCommit,
+                                 boolean trashEnabled) {
     }
 }

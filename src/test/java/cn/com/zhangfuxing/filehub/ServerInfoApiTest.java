@@ -61,7 +61,8 @@ class ServerInfoApiTest {
                 .contains("\"name\":\"FileHub\"")
                 .contains("\"version\":\"" + escapeJson(buildProperties.getVersion()) + "\"")
                 .contains("\"buildTime\":\"")
-                .contains("\"gitCommit\":");
+                .contains("\"gitCommit\":")
+                .contains("\"trashEnabled\":true");
     }
 
     private static String escapeJson(String value) {

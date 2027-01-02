@@ -687,7 +687,7 @@ java -jar target/file-hub-0.1.2.jar --spring.main.web-application-type=none \
   - 接口：`POST /api/admin/files/extract`，请求体 `{"root","path","password"(可选)}`，返回 `{root, sourcePath, targetPath, targetName, fileCount, totalBytes, engine}`（`engine` 为 `java` 或 `7z`）；审计动作 `FILE_EXTRACT`。
   - **进度**：三端解压弹窗均实时显示进度条与百分比/已处理大小/条目数（7-Zip 预扫描阶段显示「正在分析压缩包…」）。实现为后台任务：`POST /api/admin/files/extract/tasks`（同请求体）立即返回任务快照 `{taskId, state, targetName, totalEntries, processedEntries, totalBytes, processedBytes, percent, elapsedMillis, result, error}`；`GET /api/admin/files/extract/tasks/{taskId}` 轮询（`state` 为 `RUNNING` / `SUCCESS` / `FAILED` / `CANCELLED`，成功时 `result` 为解压结果，失败时 `error` 为原因，取消时 `error` 为「解压已取消」，`percent` 成功恒为 100）；`POST /api/admin/files/extract/tasks/{taskId}/cancel` 请求取消运行中的任务（终止 7-Zip 进程或中断内置解压循环，`finally` 清理临时目录，不产生半成品目录）；任务完成后保留 30 分钟（最多保留 200 个已结束任务）；同步接口继续保留以兼容旧客户端。Android/Flutter 客户端解压弹窗内联展示进度、目标文件夹与已用时，支持取消、失败保留密码重试、成功后一键打开目标文件夹；7-Zip 列表输出按空行/条目 `Path` 分块统计条目与总大小，进度不再在开始后立即卡在 99%。
 - **回收站**：删除默认移入服务端 `根/.file-hub/trash/<id>`，在客户端「回收站」中可还原（原位置已存在会提示冲突）、永久删除或清空；过期条目在查询/删除时自动清理。关闭 `file-hub.trash.enabled` 后恢复直接删除。
-- **收藏与分享管理**：收藏按登录用户隔离；分享链接可设置有效期、可选提取密码（4-64 位，PBKDF2 哈希入库）并随时撤销。
+- **收藏与分享管理**：收藏按登录用户隔离；文件/目录重命名、移动或复制后自动迁移对应收藏路径，删除或移入回收站后自动清理失效收藏；分享链接可设置有效期、可选提取密码（4-64 位，PBKDF2 哈希入库）并随时撤销。
 - **分享链接密码保护**：创建分享时传 `password`（Web 分享弹窗 / 安卓与桌面端分享面板均提供「提取密码（可选）」输入框，留空则无需密码）；列表与返回体用 `passwordProtected` 标记，不返回哈希。
   - 访问 `/d/{code}`（含 `HEAD`）时若未携带有效令牌：浏览器（`Accept` 含 `text/html`）显示解锁页输入密码；API/客户端返回 `401` JSON `{"code":"SHARE_PASSWORD_REQUIRED",...}`。
   - `POST /api/shares/{code}/unlock`（免登录）提交 `{"password":"..."}`：成功返回 `{"token","expiresAt"}` 并写入 `HttpOnly`、`SameSite=Lax`、`Path=/d/{code}` 的 `fh_share_<code>` Cookie；密码错误返回 `401 SHARE_PASSWORD_INVALID`，同一 IP 对同一分享连续失败 5 次后锁定 5 分钟（`429 TOO_MANY_ATTEMPTS`）。
@@ -824,12 +824,14 @@ location /file-hub/ {
   "name": "FileHub",
   "version": "0.1.2",
   "buildTime": "2026-12-28T02:49:40.439Z",
-  "gitCommit": null
+  "gitCommit": null,
+  "trashEnabled": true
 }
 ```
 
 - `version` 来自 Maven `build-info`（即 `pom.xml` 版本）；
 - `buildTime` 为构建时间（UTC）；
+- `trashEnabled` 表示服务端是否启用回收站（`file-hub.trash.enabled`），客户端据此显示「移入回收站」或「永久删除」确认文案；
 - `gitCommit` 为可选的构建提交号。
 
 三端展示位置：
